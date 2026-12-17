@@ -1,9 +1,5 @@
-# Sir Handicap · Captain 3 Points (MVP Phase 1)
+# Sir Handicap — Phase 2 (Market Book Map & Upgraded UI)
 
-Website phân tích thể thao định lượng (Bóng đá, NBA, NFL), chạy bằng Next.js 14 + Tailwind CSS + Supabase, deploy miễn phí trên Vercel.
-
-## Biến môi trường cần đặt trên Vercel
-- `NEXT_PUBLIC_SUPABASE_URL` = `https://otgxwxlnpzrbvlodcvvj.supabase.co`
-- `SUPABASE_SECRET_KEY` = khóa `sb_secret_...` từ Supabase > Settings > API Keys
-- `SYNC_SECRET` = mật khẩu ngẫu nhiên tự đặt (dùng trùng với Apps Script)
-- `PAYWALL_ENABLED` = `false` (Phase 1 kiểm tra dữ liệu; đổi `true` ở Phase 3)
+- Logo thương hiệu Sir Handicap (`public/logo.png` + `app/icon.png`)
+- Giao diện tối dễ đọc hơn (font lớn hơn, bố cục mobile-first)
+- Tab **Book Map**: Treemap toàn thị trường + Ma trận kịch bản 2D (Chi tiết & Gọn theo Line) + Phân rã đa sàn + Thanh Betting Splits + Xuất ảnh Card PNG

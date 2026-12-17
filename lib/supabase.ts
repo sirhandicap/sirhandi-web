@@ -29,7 +29,6 @@ export interface TeaserData {
 }
 
 export interface VipData {
-  // NBA / NFL Quant
   model_spread?: number | string | null;
   model_total?: number | string | null;
   proj_away?: number | string | null;
@@ -46,7 +45,6 @@ export interface VipData {
   note_tay?: string;
   inactives_t90?: string;
   delta_note?: string;
-  // Soccer 1X2 / Dixon-Coles / Quant O/U & AH
   o25_implied_1x?: number | null;
   o25_implied_pin?: number | null;
   labels_1x?: string;
@@ -70,6 +68,120 @@ export interface ResultData {
   over25?: string;
 }
 
+export interface MatrixCell {
+  prob: number;
+  ev_pl: number | null;
+  min_pl?: number | null;
+  max_pl?: number | null;
+  valid: boolean;
+}
+
+export interface DynamicUsMatrix {
+  type?: string;
+  fav_team?: string;
+  dog_team?: string;
+  fav_spread?: number | null;
+  total_line?: number | null;
+  has_ml?: boolean;
+  rows: Array<{ key: string; label: string; short: string }>;
+  cols: Array<{ key: string; label: string; range: string }>;
+  cells: MatrixCell[][];
+  worst?: { label: string; ev_pl: number; prob: number } | null;
+  best?: { label: string; ev_pl: number; prob: number } | null;
+}
+
+export interface StaticGridMatrix {
+  rows: Array<{ label: string; prob: number }>;
+  cols: Array<{ label: string; prob: number }>;
+  cells: MatrixCell[][];
+  best?: { label: string; ev_pl: number; prob: number } | null;
+  worst?: { label: string; ev_pl: number; prob: number } | null;
+}
+
+export interface SoccerDcGrid {
+  rows: Array<{ label: string; prob: number }>;
+  cols: Array<{ label: string; prob: number }>;
+  cells: Array<Array<{ prob: number; valid: boolean }>>;
+  o25_pct?: number | null;
+}
+
+export interface BookMapMatrix2D {
+  type?: string;
+  // Backwards-compatible Phase 1 fields
+  fav_team?: string;
+  fav_spread?: number | null;
+  total_line?: number | null;
+  has_ml?: boolean;
+  rows?: Array<{ key: string; label: string; short: string }>;
+  cols?: Array<{ key: string; label: string; range: string }>;
+  cells?: MatrixCell[][];
+  worst?: { label: string; ev_pl: number; prob: number } | null;
+  best?: { label: string; ev_pl: number; prob: number } | null;
+  // Phase 2 enriched US matrices
+  dynamic?: DynamicUsMatrix | null;
+  static_grid?: StaticGridMatrix | null;
+  // Phase 2 Soccer matrices
+  line?: number | null;
+  pl?: { H: number; X: number; A: number } | null;
+  ou?: { O: number; U: number } | null;
+  dc_grid?: SoccerDcGrid | null;
+}
+
+export interface VenueItem {
+  name: string;
+  stake_usd: number;
+  pl?: { H: number; X: number; A: number };
+  ou?: { O: number; U: number } | null;
+  odds?: string;
+  note?: string;
+}
+
+export interface BookMapSummary {
+  vegas_needs?: string;
+  spread_needs?: string;
+  total_needs?: string;
+  expected_pl?: number | null;
+  book_win_pct?: number | null;
+  book_loss_pct?: number | null;
+  swing?: number | null;
+  spd_money_home_pct?: number | null;
+  tot_money_over_pct?: number | null;
+  spd_bets_home_pct?: number | null;
+  tot_bets_over_pct?: number | null;
+  best_label?: string;
+  best_pl?: number | null;
+  best_prob?: number | null;
+  worst_label?: string;
+  worst_pl?: number | null;
+  worst_prob?: number | null;
+  // Soccer diagnostics
+  pin_h?: number | null;
+  pin_x?: number | null;
+  pin_a?: number | null;
+  prob_h?: number | null;
+  prob_x?: number | null;
+  prob_a?: number | null;
+  prob_o?: number | null;
+  pin_ah_line?: number | null;
+  pin_ah_home?: number | null;
+  pin_ah_away?: number | null;
+  pin_tot_line?: number | null;
+  pin_tot_over?: number | null;
+  pin_tot_under?: number | null;
+  diag_status?: 'AGREE' | 'CONFLICT' | 'DEEP' | 'SINGLE' | string;
+  diag_note?: string;
+}
+
+export interface BookMapRow {
+  match_key: string;
+  sport: Sport;
+  total_stake_usd: number;
+  venues: VenueItem[];
+  matrix_2d: BookMapMatrix2D;
+  summary: BookMapSummary;
+  updated_at: string;
+}
+
 export interface MatchRow {
   match_key: string;
   sport: Sport;
@@ -80,21 +192,11 @@ export interface MatchRow {
   status: string;
   signal_tier: string;
   teaser_data: TeaserData;
-  vip_data: VipData | null; // null when stripped by server paywall
+  vip_data: VipData | null;
   result_data: ResultData;
   updated_at: string;
   book_map_stake?: number;
   book_map_needs?: string;
-}
-
-export interface BookMapRow {
-  match_key: string;
-  sport: Sport;
-  total_stake_usd: number;
-  venues: Array<Record<string, unknown>>;
-  matrix_2d: Record<string, unknown>;
-  summary: Record<string, unknown>;
-  updated_at: string;
 }
 
 export function getSupabaseAdmin() {

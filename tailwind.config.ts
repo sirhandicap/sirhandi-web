@@ -9,12 +9,13 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        obsidian: '#080B11',
-        panel: '#101520',
-        panelSoft: '#161D2C',
+        obsidian: '#080C15',
+        navy: '#0D1429',
+        panel: '#101726',
+        panelSoft: '#172033',
         gold: '#D4AF37',
-        goldSoft: '#E9CF72',
-        silver: '#C4CAD4',
+        goldSoft: '#EED278',
+        silver: '#CBD5E1',
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],

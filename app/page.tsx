@@ -1,4 +1,9 @@
-import { getSupabaseAdmin, isPaywallEnabled, type MatchRow } from '@/lib/supabase';
+import {
+  getSupabaseAdmin,
+  isPaywallEnabled,
+  type BookMapRow,
+  type MatchRow,
+} from '@/lib/supabase';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
 export const dynamic = 'force-dynamic';
@@ -12,11 +17,11 @@ export default async function HomePage() {
     return (
       <MatchesDashboard
         matches={[]}
+        bookMaps={[]}
         lastUpdatedIso={null}
         serverNowIso={serverNowIso}
         paywallEnabled={paywallEnabled}
         connected={false}
-        bookMapCount={0}
         errorMessage="Chưa tìm thấy biến môi trường NEXT_PUBLIC_SUPABASE_URL hoặc SUPABASE_SECRET_KEY trên Vercel."
       />
     );
@@ -29,32 +34,41 @@ export default async function HomePage() {
         'match_key, sport, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, result_data, updated_at'
       )
       .order('kickoff_at', { ascending: true, nullsFirst: false })
-      .limit(200),
-    supabase.from('book_maps').select('match_key, total_stake_usd, summary'),
+      .limit(250),
+    supabase
+      .from('book_maps')
+      .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
+      .order('total_stake_usd', { ascending: false })
+      .limit(120),
   ]);
 
   if (matchErr) {
     return (
       <MatchesDashboard
         matches={[]}
+        bookMaps={[]}
         lastUpdatedIso={null}
         serverNowIso={serverNowIso}
         paywallEnabled={paywallEnabled}
         connected={false}
-        bookMapCount={0}
         errorMessage={`Lỗi truy vấn Supabase: ${matchErr.message}`}
       />
     );
   }
 
-  const bmByKey = new Map<string, { stake: number; needs: string }>();
-  for (const row of bmData || []) {
-    const summary = (row.summary || {}) as Record<string, unknown>;
-    const needs = String(summary.vegas_needs || '');
-    bmByKey.set(row.match_key, {
-      stake: Number(row.total_stake_usd) || 0,
-      needs,
-    });
+  const bookMaps: BookMapRow[] = (bmData || []).map((row) => ({
+    match_key: row.match_key,
+    sport: row.sport,
+    total_stake_usd: Number(row.total_stake_usd) || 0,
+    venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
+    matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
+    summary: (row.summary || {}) as BookMapRow['summary'],
+    updated_at: row.updated_at,
+  }));
+
+  const bmByKey = new Map<string, BookMapRow>();
+  for (const bm of bookMaps) {
+    bmByKey.set(bm.match_key, bm);
   }
 
   let latestUpdated: string | null = null;
@@ -73,23 +87,22 @@ export default async function HomePage() {
       status: row.status,
       signal_tier: row.signal_tier,
       teaser_data: (row.teaser_data || {}) as MatchRow['teaser_data'],
-      // Nếu bật paywall: cắt bỏ hoàn toàn vip_data ngay tại server trước khi gửi xuống trình duyệt
       vip_data: paywallEnabled ? null : ((row.vip_data || {}) as MatchRow['vip_data']),
       result_data: (row.result_data || {}) as MatchRow['result_data'],
       updated_at: row.updated_at,
-      book_map_stake: bm?.stake ?? 0,
-      book_map_needs: bm?.needs ?? '',
+      book_map_stake: bm?.total_stake_usd ?? 0,
+      book_map_needs: bm?.summary?.vegas_needs || bm?.summary?.diag_note || '',
     };
   });
 
   return (
     <MatchesDashboard
       matches={rows}
+      bookMaps={bookMaps}
       lastUpdatedIso={latestUpdated}
       serverNowIso={serverNowIso}
       paywallEnabled={paywallEnabled}
       connected={true}
-      bookMapCount={bmData?.length ?? 0}
     />
   );
 }
