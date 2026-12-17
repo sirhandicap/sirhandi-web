@@ -18,7 +18,7 @@ const config: Config = {
         silver: '#CBD5E1',
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['var(--font-be-vietnam)', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
       },
     },
   },

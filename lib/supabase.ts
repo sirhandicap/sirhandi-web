@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import type { SoccerEvalInternal, SoccerEvalPublic } from './soccerFormula';
 
 export type Sport = 'SOCCER' | 'NBA' | 'NFL';
 
@@ -60,6 +61,9 @@ export interface VipData {
   quant_ah?: string;
   note_sbobet?: string;
   top2_detail?: string;
+  // Kết quả chấm công thức Over 2.5 & AH từ bảng duyệt /admin/soccer
+  soccer_eval?: SoccerEvalPublic | null;
+  soccer_eval_internal?: SoccerEvalInternal | null; // Luôn cắt bỏ trước khi gửi xuống trang khách
 }
 
 export interface ResultData {
@@ -107,8 +111,8 @@ export interface SoccerDcGrid {
 
 export interface BookMapMatrix2D {
   type?: string;
-  // Backwards-compatible Phase 1 fields
   fav_team?: string;
+  dog_team?: string;
   fav_spread?: number | null;
   total_line?: number | null;
   has_ml?: boolean;
@@ -117,10 +121,8 @@ export interface BookMapMatrix2D {
   cells?: MatrixCell[][];
   worst?: { label: string; ev_pl: number; prob: number } | null;
   best?: { label: string; ev_pl: number; prob: number } | null;
-  // Phase 2 enriched US matrices
   dynamic?: DynamicUsMatrix | null;
   static_grid?: StaticGridMatrix | null;
-  // Phase 2 Soccer matrices
   line?: number | null;
   pl?: { H: number; X: number; A: number } | null;
   ou?: { O: number; U: number } | null;
@@ -154,7 +156,6 @@ export interface BookMapSummary {
   worst_label?: string;
   worst_pl?: number | null;
   worst_prob?: number | null;
-  // Soccer diagnostics
   pin_h?: number | null;
   pin_x?: number | null;
   pin_a?: number | null;

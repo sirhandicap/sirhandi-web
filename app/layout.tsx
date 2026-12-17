@@ -1,10 +1,18 @@
 import type { Metadata, Viewport } from 'next';
+import { Be_Vietnam_Pro } from 'next/font/google';
 import './globals.css';
 
+const beVietnam = Be_Vietnam_Pro({
+  subsets: ['latin', 'vietnamese'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-be-vietnam',
+  display: 'swap',
+});
+
 export const metadata: Metadata = {
-  title: 'Sir Handicap — Quant Sports Analytics & Market Book Map',
+  title: 'Sir Handicap — Dữ liệu thể thao & Market Book Map',
   description:
-    'Hệ thống phân tích thể thao định lượng, tín hiệu 1X2 / Tài 2.5, mô phỏng NBA và bản đồ dòng tiền thị trường.',
+    'Hệ thống phân tích dữ liệu thể thao, tín hiệu 1X2 / Over 2.5, mô phỏng NBA và bản đồ dòng tiền thị trường.',
 };
 
 export const viewport: Viewport = {
@@ -19,8 +27,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className="dark">
-      <body className="antialiased selection:bg-gold/30 selection:text-goldSoft">
+    <html lang="vi" className={`dark ${beVietnam.variable}`}>
+      <body className="font-sans selection:bg-gold/30 selection:text-goldSoft">
         {children}
       </body>
     </html>

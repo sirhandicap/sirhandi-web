@@ -4,6 +4,7 @@ import { useMemo, useState, type CSSProperties } from 'react';
 import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
 import { computeTreemap } from '@/lib/treemap';
 import { formatSignedUsd, formatUsd } from '@/lib/format';
+import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
 
 export interface BookMapItem {
   match: MatchRow;
@@ -72,7 +73,6 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
 
   return (
     <div className="space-y-4 rounded-2xl border border-slate-800 bg-panel/90 p-4 sm:p-5">
-      {/* Header controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white sm:text-xl">
@@ -109,7 +109,6 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
         </div>
       </div>
 
-      {/* Sport filter pills */}
       <div className="flex flex-wrap gap-2">
         {([
           ['ALL', `Tất cả (${items.length})`],
@@ -132,7 +131,6 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
         ))}
       </div>
 
-      {/* Treemap groups */}
       {groups.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-700 bg-obsidian/60 px-6 py-10 text-center text-sm text-slate-400">
           Chưa có trận nào trong nhóm này có dữ liệu Book Map.
@@ -144,7 +142,6 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
               1,
               ...grp.list.map((x) => Number(x.bookMap.total_stake_usd) || 0)
             );
-            // Đảm bảo trận nhỏ vẫn đủ diện tích bấm trên điện thoại (tối thiểu 18% của trận lớn nhất)
             const rects = computeTreemap(
               grp.list.map((it) => ({
                 id: it.match.match_key,
@@ -155,16 +152,16 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
               100
             );
             const containerHeight =
-              grp.list.length <= 2 ? 220 : grp.list.length <= 6 ? 320 : 420;
+              grp.list.length <= 2 ? 220 : grp.list.length <= 6 ? 320 : 440;
 
             return (
               <div
                 key={grp.sport}
                 className="overflow-hidden rounded-xl border border-slate-800 bg-obsidian/80"
               >
-                <div className="flex items-center justify-between border-b border-slate-800 bg-panelSoft/70 px-3.5 py-2 text-xs font-bold uppercase tracking-wider sm:text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panelSoft/70 px-3.5 py-2.5 text-sm font-bold">
                   <span className="text-silver">
-                    {grp.sport} · {grp.list.length} trận
+                    {grp.sport === 'SOCCER' ? 'Bóng đá' : grp.sport} · {grp.list.length} trận
                   </span>
                   <span className="text-goldSoft">
                     Thanh khoản: {formatUsd(grp.totalStake)}
@@ -172,23 +169,35 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
                   </span>
                 </div>
 
-                <div
-                  className="relative w-full"
-                  style={{ height: containerHeight }}
-                >
+                <div className="relative w-full" style={{ height: containerHeight }}>
                   {rects.map((rect) => {
                     const it = rect.data;
                     const isSelected = selectedKey === it.match.match_key;
                     const isSoccer = it.bookMap.sport === 'SOCCER';
-                    const title = isSoccer
-                      ? `${it.match.home_team} vs ${it.match.away_team}`
-                      : `${it.match.away_team} @ ${it.match.home_team}`;
+                    const compact = rect.w < 26 || rect.h < 28;
+                    const homeTxt = compact
+                      ? formatTeamShort(it.bookMap.sport, it.match.home_team)
+                      : formatTeamFull(it.bookMap.sport, it.match.home_team);
+                    const awayTxt = compact
+                      ? formatTeamShort(it.bookMap.sport, it.match.away_team)
+                      : formatTeamFull(it.bookMap.sport, it.match.away_team);
+                    const title = isSoccer ? `${homeTxt} vs ${awayTxt}` : `${awayTxt} @ ${homeTxt}`;
+
                     const ev = it.bookMap.summary?.expected_pl;
                     const primaryNum =
                       mode === 'STAKE' || ev === undefined || ev === null
                         ? formatUsd(it.bookMap.total_stake_usd)
                         : formatSignedUsd(ev);
-                    const compact = rect.w < 24 || rect.h < 28;
+
+                    const subText =
+                      mode === 'EXPOSURE'
+                        ? `Thanh khoản ${formatUsd(it.bookMap.total_stake_usd)}`
+                        : expandBettingText(
+                            it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || '',
+                            it.bookMap.sport,
+                            it.match.home_team,
+                            it.match.away_team
+                          );
 
                     return (
                       <button
@@ -222,11 +231,9 @@ export function TreemapBoard({ items, selectedKey, onSelect }: Props) {
                         >
                           {primaryNum}
                         </div>
-                        {!compact && (
-                          <div className="mt-0.5 max-w-full truncate text-[11px] text-white/80">
-                            {mode === 'EXPOSURE'
-                              ? `Vol ${formatUsd(it.bookMap.total_stake_usd)}`
-                              : it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || ''}
+                        {!compact && subText && (
+                          <div className="mt-0.5 max-w-full truncate text-xs text-white/80">
+                            {subText}
                           </div>
                         )}
                       </button>

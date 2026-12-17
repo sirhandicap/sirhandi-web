@@ -129,24 +129,24 @@ export function tierMeta(tier: string): { label: string; cls: string } {
   const t = String(tier || 'NONE').toUpperCase();
   if (t === 'SHARP') {
     return {
-      label: 'SHARP / ĐỒNG THUẬN',
+      label: 'Sharp · Đồng thuận',
       cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
     };
   }
   if (t === 'GOOD') {
     return {
-      label: 'TÍN HIỆU TỐT',
+      label: 'Tín hiệu tốt',
       cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
     };
   }
   if (t === 'WATCH') {
     return {
-      label: 'THEO DÕI / LỆCH',
+      label: 'Theo dõi',
       cls: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
     };
   }
   return {
-    label: 'CƠ BẢN',
+    label: 'Cơ bản',
     cls: 'bg-slate-700/40 text-slate-300 border-slate-600/50',
   };
 }

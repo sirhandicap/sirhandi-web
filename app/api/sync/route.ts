@@ -166,9 +166,37 @@ export async function POST(req: NextRequest) {
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  // Giữ nguyên kết quả chấm công thức bóng đá (soccer_eval) đã duyệt trên /admin/soccer
+  const incomingKeys = cleanMatches.map((m) => m.match_key);
+  const existingEvalMap = new Map<string, { vip: Record<string, unknown>; tier: string }>();
+  for (let i = 0; i < incomingKeys.length; i += 100) {
+    const keyChunk = incomingKeys.slice(i, i + 100);
+    const { data: prevRows } = await supabase
+      .from('matches')
+      .select('match_key, vip_data, signal_tier')
+      .in('match_key', keyChunk);
+    for (const pr of prevRows || []) {
+      const pv = (pr.vip_data || {}) as Record<string, unknown>;
+      if (pv.soccer_eval || pv.soccer_eval_internal) {
+        existingEvalMap.set(pr.match_key, { vip: pv, tier: String(pr.signal_tier || 'NONE') });
+      }
+    }
+  }
+
+  const mergedMatches = cleanMatches.map((m) => {
+    const prev = existingEvalMap.get(m.match_key);
+    if (!prev) return m;
+    const nextVip = { ...(m.vip_data as Record<string, unknown>) };
+    if (prev.vip.soccer_eval) nextVip.soccer_eval = prev.vip.soccer_eval;
+    if (prev.vip.soccer_eval_internal) nextVip.soccer_eval_internal = prev.vip.soccer_eval_internal;
+    const rank = (t: string) => (t === 'SHARP' ? 3 : t === 'GOOD' ? 2 : t === 'WATCH' ? 1 : 0);
+    const bestTier = rank(prev.tier) > rank(m.signal_tier) ? prev.tier : m.signal_tier;
+    return { ...m, vip_data: nextVip, signal_tier: bestTier };
+  });
+
   let matchesUpserted = 0;
-  for (let i = 0; i < cleanMatches.length; i += 100) {
-    const chunk = cleanMatches.slice(i, i + 100);
+  for (let i = 0; i < mergedMatches.length; i += 100) {
+    const chunk = mergedMatches.slice(i, i + 100);
     const { error } = await supabase
       .from('matches')
       .upsert(chunk, { onConflict: 'match_key' });

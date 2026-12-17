@@ -1,4 +1,4 @@
-export function BrandLogo({ size = 46 }: { size?: number }) {
+export function BrandLogo({ size = 48 }: { size?: number }) {
   return (
     <div
       style={{ width: size, height: size }}

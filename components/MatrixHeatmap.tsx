@@ -2,7 +2,8 @@
 
 import { useState, type CSSProperties } from 'react';
 import type { BookMapRow, MatchRow, MatrixCell } from '@/lib/supabase';
-import { formatProbBadge, formatSignedUsd } from '@/lib/format';
+import { formatProbBadge, formatSigned, formatSignedUsd } from '@/lib/format';
+import { formatTeamShort } from '@/lib/teams';
 
 interface Props {
   match: MatchRow;
@@ -45,6 +46,14 @@ function getProbHeatStyle(prob: number, maxProb: number): CSSProperties {
     backgroundColor: `rgba(212, 175, 55, ${alpha.toFixed(2)})`,
     borderColor: `rgba(238, 210, 120, ${(0.18 + 0.38 * ratio).toFixed(2)})`,
   };
+}
+
+function expandDynamicColLabel(label: string): string {
+  return label
+    .replace(/\bU xa\b/g, 'Under sâu')
+    .replace(/\bU sát\b/g, 'Under sát')
+    .replace(/\bO sát\b/g, 'Over sát')
+    .replace(/\bO xa\b/g, 'Over sâu');
 }
 
 export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Props) {
@@ -102,7 +111,7 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-semibold uppercase tracking-wider text-goldSoft">
+            <h4 className="text-base font-bold text-goldSoft">
               Ma trận kịch bản Bóng đá
             </h4>
             <p className="text-xs text-slate-400">
@@ -114,16 +123,16 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
               <button
                 type="button"
                 onClick={() => setSoccerSubTab('pl')}
-                className={`rounded-lg px-3 py-1.5 font-medium ${
+                className={`rounded-lg px-3 py-1.5 font-semibold ${
                   soccerSubTab === 'pl' ? 'bg-gold/20 text-goldSoft' : 'text-slate-300'
                 }`}
               >
-                P/L Nhà cái (1X2 × O/U)
+                P/L Nhà cái (1X2 × Over/Under)
               </button>
               <button
                 type="button"
                 onClick={() => setSoccerSubTab('dc')}
-                className={`rounded-lg px-3 py-1.5 font-medium ${
+                className={`rounded-lg px-3 py-1.5 font-semibold ${
                   soccerSubTab === 'dc' ? 'bg-gold/20 text-goldSoft' : 'text-slate-300'
                 }`}
               >
@@ -137,8 +146,8 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
           <div className="overflow-x-auto pb-1">
             <table className="w-full min-w-[440px] border-separate border-spacing-1.5 text-center">
               <thead>
-                <tr className="text-xs font-semibold uppercase tracking-wider text-silver">
-                  <th className="w-40 py-2 text-left pl-2">Kết cục</th>
+                <tr className="text-sm font-semibold text-silver">
+                  <th className="w-44 py-2 text-left pl-2">Kết cục</th>
                   {ou && <th className="py-2">Under {line}</th>}
                   {ou && <th className="py-2">Over {line}</th>}
                   <th className="py-2">Riêng 1X2</th>
@@ -160,7 +169,7 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
                         <div className="text-sm font-semibold text-slate-100">{rowLabels[k]}</div>
                         {probK != null && (
                           <div className="text-xs text-slate-400">
-                            XS Pin: {Math.round(Number(probK) * 100)}%
+                            Xác suất thị trường: {Math.round(Number(probK) * 100)}%
                           </div>
                         )}
                       </td>
@@ -173,12 +182,12 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
                             {formatSignedUsd(pU)}
                           </div>
                           {bestKey === `${k}_U` && (
-                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-emerald-200">
                               ▲ Tốt nhất
                             </span>
                           )}
                           {worstKey === `${k}_U` && (
-                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-rose-200">
+                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-rose-200">
                               ▼ Tệ nhất
                             </span>
                           )}
@@ -193,12 +202,12 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
                             {formatSignedUsd(pO)}
                           </div>
                           {bestKey === `${k}_O` && (
-                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-emerald-200">
                               ▲ Tốt nhất
                             </span>
                           )}
                           {worstKey === `${k}_O` && (
-                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-rose-200">
+                            <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-rose-200">
                               ▼ Tệ nhất
                             </span>
                           )}
@@ -212,12 +221,12 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
                           {formatSignedUsd(pl[k])}
                         </div>
                         {!ou && bestKey === `${k}_1X2` && (
-                          <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                          <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-emerald-200">
                             ▲ Tốt nhất
                           </span>
                         )}
                         {!ou && worstKey === `${k}_1X2` && (
-                          <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-rose-200">
+                          <span className="mt-1 inline-block rounded bg-black/30 px-1.5 py-0.5 text-xs font-semibold text-rose-200">
                             ▼ Tệ nhất
                           </span>
                         )}
@@ -240,8 +249,8 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
               return (
                 <table className="w-full min-w-[460px] border-separate border-spacing-1.5 text-center">
                   <thead>
-                    <tr className="text-xs font-semibold text-goldSoft">
-                      <th className="w-36 py-2 text-left pl-2 text-silver">Hiệu số \ Tổng bàn</th>
+                    <tr className="text-sm font-semibold text-goldSoft">
+                      <th className="w-40 py-2 text-left pl-2 text-silver">Hiệu số \ Tổng bàn</th>
                       {dcGrid.cols.map((c) => (
                         <th key={c.label} className="py-2">
                           <div>{c.label}</div>
@@ -300,6 +309,41 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
   const dynMatrix = m2d.dynamic || (m2d.rows && m2d.cols && m2d.cells ? m2d : null);
   const activeMode = viewMode === 'static' && staticGrid ? 'static' : 'dynamic';
 
+  const homeShort = formatTeamShort(bookMap.sport, match.home_team);
+  const awayShort = formatTeamShort(bookMap.sport, match.away_team);
+  const favCode = dynMatrix?.fav_team || match.home_team;
+  const dogCode =
+    dynMatrix?.dog_team ||
+    (favCode === match.home_team ? match.away_team : match.home_team);
+  const favShort = formatTeamShort(bookMap.sport, favCode);
+  const dogShort = formatTeamShort(bookMap.sport, dogCode);
+  const favLine = dynMatrix?.fav_spread;
+  const dogLine = favLine !== null && favLine !== undefined ? -favLine : null;
+
+  const mapDynamicRowLabel = (key: string, fallback: string): string => {
+    if (key === 'DOG_COV') {
+      return `${dogShort}${dogLine != null ? ` ${formatSigned(dogLine)}` : ''} cover`;
+    }
+    if (key === 'FAV_COV') {
+      return `${favShort}${favLine != null ? ` ${formatSigned(favLine)}` : ''} cover`;
+    }
+    if (key === 'DOG_WIN') {
+      return `${dogShort} thắng`;
+    }
+    if (key === 'FAV_WIN_NO_COV') {
+      return `${favShort} thắng, không cover`;
+    }
+    return fallback
+      .replace(/^Cửa dưới\b/, dogShort)
+      .replace(/^Cửa trên\b/, favShort);
+  };
+
+  const mapStaticRowLabel = (label: string): string => {
+    return label
+      .replace(/^Chủ\b/, homeShort)
+      .replace(/^Khách\b/, awayShort);
+  };
+
   const renderCells = (
     rows: Array<{ label: string; prob?: number }>,
     cols: Array<{ label: string; prob?: number; range?: string }>,
@@ -315,13 +359,13 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
 
     return (
       <div className="overflow-x-auto pb-1">
-        <div className="mb-1.5 text-center text-xs font-semibold uppercase tracking-widest text-goldSoft/90">
+        <div className="mb-2 text-center text-sm font-semibold text-goldSoft">
           Tổng điểm 2 đội (Total Combined Points)
         </div>
-        <table className="w-full min-w-[540px] border-separate border-spacing-1.5 text-center">
+        <table className="w-full min-w-[560px] border-separate border-spacing-1.5 text-center">
           <thead>
             <tr>
-              <th className="w-36 px-2 py-2 text-left text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <th className="w-44 px-2 py-2 text-left text-sm font-semibold text-slate-300">
                 Cách biệt
               </th>
               {cols.map((c) => (
@@ -338,7 +382,7 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
           <tbody>
             {rows.map((r, i) => (
               <tr key={r.label}>
-                <td className="rounded-xl bg-panelSoft/70 px-3 py-2.5 text-left">
+                <td className="rounded-xl bg-panelSoft/75 px-3 py-2.5 text-left">
                   <div className="text-sm font-semibold leading-snug text-slate-100">{r.label}</div>
                   {r.prob !== undefined && (
                     <div className="mt-0.5 text-xs font-medium text-slate-400">
@@ -393,11 +437,21 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
     );
   };
 
+  const formattedStaticRows = staticGrid
+    ? staticGrid.rows.map((r) => ({ ...r, label: mapStaticRowLabel(r.label) }))
+    : [];
+  const formattedDynRows = dynMatrix?.rows
+    ? dynMatrix.rows.map((r) => ({ label: mapDynamicRowLabel(r.key, r.label) }))
+    : [];
+  const formattedDynCols = dynMatrix?.cols
+    ? dynMatrix.cols.map((c) => ({ ...c, label: expandDynamicColLabel(c.label) }))
+    : [];
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h4 className="text-sm font-semibold uppercase tracking-wider text-goldSoft">
+          <h4 className="text-base font-bold text-goldSoft">
             Ma trận kịch bản 2D (Exposure Heatmap)
           </h4>
           <p className="text-xs text-slate-400">
@@ -410,7 +464,7 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
             <button
               type="button"
               onClick={() => onViewModeChange('static')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
                 activeMode === 'static'
                   ? 'bg-gold/20 text-goldSoft'
                   : 'text-slate-300 hover:text-white'
@@ -421,7 +475,7 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
             <button
               type="button"
               onClick={() => onViewModeChange('dynamic')}
-              className={`rounded-lg px-3 py-1.5 font-medium transition ${
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
                 activeMode === 'dynamic'
                   ? 'bg-gold/20 text-goldSoft'
                   : 'text-slate-300 hover:text-white'
@@ -434,12 +488,12 @@ export function MatrixHeatmap({ match, bookMap, viewMode, onViewModeChange }: Pr
       </div>
 
       {activeMode === 'static' && staticGrid
-        ? renderCells(staticGrid.rows, staticGrid.cols, staticGrid.cells)
-        : dynMatrix && dynMatrix.rows && dynMatrix.cols && dynMatrix.cells
-        ? renderCells(dynMatrix.rows, dynMatrix.cols, dynMatrix.cells)
+        ? renderCells(formattedStaticRows, staticGrid.cols, staticGrid.cells)
+        : dynMatrix && dynMatrix.cells
+        ? renderCells(formattedDynRows, formattedDynCols, dynMatrix.cells)
         : (
           <div className="rounded-xl border border-slate-800 bg-obsidian/70 p-4 text-sm text-slate-400">
-            Hãy chạy lại syncWebNow() từ bản Web_Sync_Hub Phase 2 để nạp ma trận chi tiết.
+            Hãy chạy lại syncWebNow() trong Apps Script để nạp ma trận chi tiết.
           </div>
         )}
     </div>

@@ -16,6 +16,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
+import type { PillarStatus } from '@/lib/soccerFormula';
 import {
   addDaysVN,
   formatDecimal,
@@ -28,6 +29,7 @@ import {
   tierMeta,
   tierRank,
 } from '@/lib/format';
+import { expandBettingText, formatTeamFull } from '@/lib/teams';
 import { BrandLogo } from './BrandLogo';
 import { BookMapView } from './BookMapView';
 
@@ -51,6 +53,12 @@ const SPORT_LABELS: Record<Sport, { icon: string; name: string }> = {
   NBA: { icon: '🏀', name: 'NBA' },
   NFL: { icon: '🏈', name: 'NFL' },
 };
+
+function pillarDot(status: PillarStatus): string {
+  if (status === 'GREEN') return 'bg-emerald-400';
+  if (status === 'YELLOW') return 'bg-amber-400';
+  return 'bg-rose-400';
+}
 
 export function MatchesDashboard({
   matches,
@@ -106,7 +114,9 @@ export function MatchesDashboard({
       }
 
       if (q) {
-        const hay = `${m.home_team} ${m.away_team} ${m.league || ''} ${m.teaser_data?.agreement || ''}`.toLowerCase();
+        const homeFull = formatTeamFull(m.sport, m.home_team);
+        const awayFull = formatTeamFull(m.sport, m.away_team);
+        const hay = `${m.home_team} ${m.away_team} ${homeFull} ${awayFull} ${m.league || ''} ${m.teaser_data?.agreement || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -143,12 +153,12 @@ export function MatchesDashboard({
               <h1 className="bg-gradient-to-r from-goldSoft via-gold to-silver bg-clip-text text-xl font-extrabold tracking-tight text-transparent sm:text-2xl">
                 SIR HANDICAP
               </h1>
-              <span className="rounded-md border border-gold/40 bg-gold/15 px-2 py-0.5 text-xs font-semibold uppercase tracking-wider text-goldSoft">
+              <span className="rounded-md border border-gold/40 bg-gold/15 px-2 py-0.5 text-xs font-semibold text-goldSoft">
                 Book Map
               </span>
             </div>
             <p className="mt-0.5 text-sm text-silver/85">
-              Quant Signals &amp; Market Intelligence
+              Thông số trận đấu &amp; Dòng tiền thị trường
             </p>
           </div>
         </div>
@@ -219,13 +229,13 @@ export function MatchesDashboard({
       {/* KPI Strip */}
       <section className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <KpiCard label="Tổng trận đã nạp" value={String(counts.ALL)} sub={`Cập nhật: ${formatUpdatedVN(lastUpdatedIso)}`} />
-        <KpiCard label="Bóng đá" value={String(counts.SOCCER)} sub="1X2 / O2.5 / Quant" />
-        <KpiCard label="NBA · NFL" value={`${counts.NBA} · ${counts.NFL}`} sub="Sim + Splits + Poly" />
+        <KpiCard label="Bóng đá" value={String(counts.SOCCER)} sub="1X2 · Over 2.5 · Handicap" />
+        <KpiCard label="NBA · NFL" value={`${counts.NBA} · ${counts.NFL}`} sub="Mô phỏng · Splits · Dòng tiền" />
         <KpiCard
           label="Book Map sẵn sàng"
           value={String(bookMaps.length)}
           accent="gold"
-          sub={`Sharp: ${counts.SHARP} trận`}
+          sub={`Tín hiệu Sharp: ${counts.SHARP} trận`}
         />
       </section>
 
@@ -328,11 +338,11 @@ export function MatchesDashboard({
             <span className="inline-flex items-center gap-1.5">
               {paywallEnabled ? (
                 <>
-                  <Lock className="h-3.5 w-3.5 text-gold" /> Đang bật chế độ khóa VIP (Server-side)
+                  <Lock className="h-3.5 w-3.5 text-gold" /> Đang bật chế độ khóa VIP
                 </>
               ) : (
                 <>
-                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> Chế độ kiểm tra Phase 2 (mở hết để đối chiếu)
+                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> Chế độ kiểm tra (mở toàn bộ thông số)
                 </>
               )}
             </span>
@@ -347,7 +357,7 @@ export function MatchesDashboard({
                   : 'Không có trận nào khớp bộ lọc hiện tại'}
               </p>
               <p className="mx-auto max-w-md text-sm leading-relaxed text-slate-400">
-                Thử bấm &quot;Tất cả ngày&quot; hoặc tắt bộ lọc &quot;Tín hiệu mạnh&quot; để xem toàn bộ danh sách trận đang lưu trong Supabase.
+                Thử bấm &quot;Tất cả ngày&quot; hoặc tắt bộ lọc &quot;Tín hiệu mạnh&quot; để xem toàn bộ danh sách trận đang lưu trong hệ thống.
               </p>
             </div>
           ) : (
@@ -370,7 +380,7 @@ export function MatchesDashboard({
 
       {/* Footer */}
       <footer className="mt-12 border-t border-slate-800/80 pt-5 text-center text-xs text-slate-500 sm:text-sm">
-        Sir Handicap — Quant Sports Analytics &amp; Market Book Map
+        Sir Handicap — Dữ liệu thể thao &amp; Market Book Map
       </footer>
     </div>
   );
@@ -429,9 +439,18 @@ function MatchCard({
   const isLocked = paywallEnabled && !v;
 
   const isSoccer = match.sport === 'SOCCER';
-  const matchupTitle = isSoccer
-    ? `${match.home_team} vs ${match.away_team}`
-    : `${match.away_team} @ ${match.home_team}`;
+  const homeFull = formatTeamFull(match.sport, match.home_team);
+  const awayFull = formatTeamFull(match.sport, match.away_team);
+  const matchupTitle = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
+
+  // Bóng đá: chỉ lấy 1 tỷ lệ tham khảo, ưu tiên 1xBet -> Pinnacle (không ghi tên nhà cái)
+  const refOdds = t.odds_1x || t.odds_pin || null;
+  const refO25 = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
+  const refFav = v?.fav_1x || v?.fav_pin || '';
+  const refFavOdds = v?.fav_1x ? v?.fav_odds_1x : v?.fav_odds_pin;
+  const refLabels = v?.labels_1x || v?.labels_pin || '';
+
+  const sEval = v?.soccer_eval || null;
 
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-800/90 bg-panel/95 transition hover:border-slate-700">
@@ -445,8 +464,8 @@ function MatchCard({
             <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-0.5 font-semibold text-silver">
               {sp.icon} {sp.name}
             </span>
-            {match.league && (
-              <span className="max-w-[230px] truncate font-medium text-slate-300">
+            {match.league && match.league !== match.sport && (
+              <span className="max-w-[240px] truncate font-medium text-slate-300">
                 {match.league}
               </span>
             )}
@@ -456,7 +475,7 @@ function MatchCard({
             </span>
           </div>
 
-          <span className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${tier.cls}`}>
+          <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${tier.cls}`}>
             {tier.label}
           </span>
         </div>
@@ -468,16 +487,16 @@ function MatchCard({
             </h2>
             {r.score_ft && (
               <p className="mt-1 text-sm font-semibold text-goldSoft">
-                KQ FT: {r.score_ft}
+                Kết quả FT: {r.score_ft}
                 {r.btts ? ` · BTTS: ${r.btts}` : ''}
-                {r.over25 ? ` · O2.5: ${r.over25}` : ''}
+                {r.over25 ? ` · Over 2.5: ${r.over25}` : ''}
               </p>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400 sm:text-sm">
             <span className="hidden sm:inline">
-              {isOpen ? 'Thu gọn' : isLocked ? 'Xem Teaser' : 'Chi tiết Quant'}
+              {isOpen ? 'Thu gọn' : isLocked ? 'Xem trước' : 'Chi tiết thông số'}
             </span>
             {isOpen ? (
               <ChevronUp className="h-5 w-5 text-goldSoft" />
@@ -506,22 +525,30 @@ function MatchCard({
           )}
           {t.splits_flag && (
             <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-amber-200">
-              {t.splits_flag}
+              {expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team)}
             </span>
           )}
-          {isSoccer && t.odds_1x && (
-            <span className="rounded-lg bg-slate-800/90 px-2.5 py-1 text-silver">
-              1x: {formatDecimal(t.odds_1x.h)}-{formatDecimal(t.odds_1x.d)}-{formatDecimal(t.odds_1x.a)}
-            </span>
-          )}
-          {isSoccer && t.odds_pin && (
+          {isSoccer && refOdds && (
             <span className="rounded-lg bg-slate-800/90 px-2.5 py-1 text-goldSoft">
-              Pin: {formatDecimal(t.odds_pin.h)}-{formatDecimal(t.odds_pin.d)}-{formatDecimal(t.odds_pin.a)}
+              1X2: {formatDecimal(refOdds.h)} – {formatDecimal(refOdds.d)} – {formatDecimal(refOdds.a)}
+            </span>
+          )}
+          {isSoccer && sEval && (
+            <span
+              className={`rounded-lg border px-2.5 py-1 font-semibold ${
+                sEval.o25_verdict === 'PASS'
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                  : sEval.o25_verdict === 'PASS LỎNG'
+                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-300'
+              }`}
+            >
+              Over 2.5: {sEval.o25_verdict === 'PASS' ? 'Đạt chuẩn' : sEval.o25_verdict === 'PASS LỎNG' ? 'Cân nhắc' : 'Bỏ qua'}
             </span>
           )}
           {t.poly_vol60 ? (
             <span className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-sky-200">
-              Poly {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví)
+              Polymarket {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví)
             </span>
           ) : null}
           {t.top2_summary && (
@@ -537,7 +564,7 @@ function MatchCard({
         </div>
       </button>
 
-      {/* VIP / QUANT LAYER */}
+      {/* VIP / DATA LAYER */}
       {isOpen && (
         <div className="border-t border-slate-800/80 bg-obsidian/75 px-4 py-4 sm:px-5">
           {isLocked ? (
@@ -547,15 +574,15 @@ function MatchCard({
                 Nội dung VIP đã được khóa trên máy chủ
               </p>
               <p className="mt-1 max-w-md text-sm text-slate-400">
-                Kèo chốt, tỉ lệ O2.5 ẩn (Dixon-Coles), chỉ số Quant O/U &amp; AH và mô phỏng NBA chỉ mở cho thành viên VIP.
+                Kèo chốt, tỉ lệ Over 2.5 ẩn, thông số Tài/Xỉu &amp; Asian Handicap và mô phỏng NBA chỉ mở cho thành viên VIP.
               </p>
             </div>
           ) : (
             <div className="space-y-3.5 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-goldSoft">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-goldSoft">
                   <ShieldCheck className="h-4 w-4" />
-                  Lớp dữ liệu VIP / Quant
+                  Chi tiết dữ liệu phân tích
                 </div>
                 {hasBookMap && (
                   <button
@@ -571,41 +598,120 @@ function MatchCard({
 
               {isSoccer ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InfoBox title="1X2 &amp; Dixon-Coles O2.5 ẩn">
-                    <div>• 1xBet O2.5 ẩn: <strong>{v?.o25_implied_1x != null ? `${v.o25_implied_1x}%` : '—'}</strong>{v?.fav_1x ? ` · Fav ${v.fav_1x} (${formatDecimal(v.fav_odds_1x)}) · D-Dog ${formatSigned(v.gap_1x)}` : ''}</div>
-                    <div>• Pinnacle O2.5 ẩn: <strong>{v?.o25_implied_pin != null ? `${v.o25_implied_pin}%` : '—'}</strong>{v?.fav_pin ? ` · Fav ${v.fav_pin} (${formatDecimal(v.fav_odds_pin)}) · D-Dog ${formatSigned(v.gap_pin)}` : ''}</div>
-                    {v?.labels_1x && <div>• Nhãn 1xBet: <span className="text-emerald-300 font-medium">{v.labels_1x}</span></div>}
-                    {v?.labels_pin && <div>• Nhãn Pinnacle: <span className="text-emerald-300 font-medium">{v.labels_pin}</span></div>}
-                    {!v?.labels_1x && !v?.labels_pin && v?.detail && (
-                      <div>• Chi tiết: {v.detail}</div>
+                  <InfoBox title="Thông số 1X2 & Over 2.5 ẩn">
+                    <div>
+                      • Tỉ lệ Over 2.5 ẩn:{' '}
+                      <strong className="text-goldSoft">
+                        {refO25 != null ? `${refO25}%` : '—'}
+                      </strong>
+                      {refFav ? ` · Cửa trên: ${refFav === 'Home' ? homeFull : awayFull} (${formatDecimal(refFavOdds)})` : ''}
+                    </div>
+                    {refLabels && (
+                      <div>
+                        • Tín hiệu bộ lọc: <span className="text-emerald-300 font-medium">{refLabels}</span>
+                      </div>
                     )}
+                    {t.poly_vol60 ? (
+                      <div>
+                        • Dòng tiền Polymarket: {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví)
+                        {t.poly_move ? ` · ${t.poly_move}` : ''}
+                      </div>
+                    ) : null}
                   </InfoBox>
 
-                  <InfoBox title="Quant O/U, AH &amp; Polymarket">
-                    <div>• Quant O/U: <strong>{v?.quant_ou || '—'}</strong></div>
-                    <div>• Quant AH: <strong>{v?.quant_ah || '—'}</strong></div>
-                    <div>• Poly hướng/biến động: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}</div>
-                    {t.poly_score !== undefined && t.poly_score !== '' && t.poly_score !== null && (
-                      <div>• Poly Score: <strong>{t.poly_score}</strong> · Max lệnh: {formatUsd(t.poly_max_order)}</div>
+                  <InfoBox title="Phân tích Over 2.5 & Asian Handicap">
+                    {sEval ? (
+                      <div className="space-y-2">
+                        <div>
+                          • <strong>Over 2.5:</strong>{' '}
+                          <span
+                            className={
+                              sEval.o25_verdict === 'PASS'
+                                ? 'font-bold text-emerald-300'
+                                : sEval.o25_verdict === 'PASS LỎNG'
+                                ? 'font-bold text-amber-300'
+                                : 'text-slate-300'
+                            }
+                          >
+                            {sEval.o25_label}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xg)}`} />
+                            Tổng xG: <strong>{sEval.tong_xg}</strong>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xga)}`} />
+                            Tổng xGA: <strong>{sEval.tong_xga}</strong>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.cs)}`} />
+                            Tổng CS: <strong>{sEval.tong_cs}%</strong>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.fts)}`} />
+                            Tổng FTS: <strong>{sEval.tong_fts}%</strong>
+                          </span>
+                        </div>
+                        <div>
+                          • <strong>Asian Handicap:</strong> Kèo hợp lý <strong>{sEval.fair_ah}</strong>
+                          {sEval.ah_line !== null
+                            ? ` · Thị trường ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${sEval.ah_verdict}`
+                            : ` → ${sEval.ah_verdict}`}
+                        </div>
+                        {sEval.deep_trap && (
+                          <div className="text-xs font-semibold text-rose-300">
+                            ⚠️ Cảnh báo kèo chấp sâu (Deep Trap) — cần thận trọng khi chọn cửa dưới.
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div>• Over 2.5: <strong>{v?.quant_ou || 'Đang chờ duyệt thông số'}</strong></div>
+                        <div>• Asian Handicap: <strong>{v?.quant_ah || 'Đang chờ duyệt thông số'}</strong></div>
+                        {v?.note_sbobet && <div className="text-amber-200">• Ghi chú: {v.note_sbobet}</div>}
+                      </>
                     )}
-                    {v?.note_sbobet && <div className="text-amber-200">• Ghi chú: {v.note_sbobet}</div>}
                   </InfoBox>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InfoBox title="Mô phỏng / Fair Line &amp; Edge">
-                    <div>• Model Spread: <strong>{formatSigned(v?.model_spread)}</strong> | Edge: <strong className="text-goldSoft">{formatSigned(v?.edge_spd)}</strong></div>
-                    <div>• Model Total: <strong>{v?.model_total || '—'}</strong> | Edge: <strong className="text-goldSoft">{formatSigned(v?.edge_tot)}</strong></div>
-                    <div>• Home Win%: <strong>{formatPct(v?.home_win_prob)}</strong>{v?.proj_away && v?.proj_home ? ` · Dự kiến: ${v.proj_away}–${v.proj_home}` : ''}</div>
-                    {v?.sim_id && <div>• Sim ID: <span className="text-slate-300">{v.sim_id}</span></div>}
+                  <InfoBox title="Mô phỏng / Fair Line & Edge">
+                    <div>
+                      • Model Spread: <strong>{formatSigned(v?.model_spread)}</strong> | Edge:{' '}
+                      <strong className="text-goldSoft">{formatSigned(v?.edge_spd)}</strong>
+                    </div>
+                    <div>
+                      • Model Total: <strong>{v?.model_total || '—'}</strong> | Edge:{' '}
+                      <strong className="text-goldSoft">{formatSigned(v?.edge_tot)}</strong>
+                    </div>
+                    <div>
+                      • Xác suất {homeFull} thắng: <strong>{formatPct(v?.home_win_prob)}</strong>
+                      {v?.proj_away && v?.proj_home ? ` · Dự kiến: ${v.proj_away}–${v.proj_home}` : ''}
+                    </div>
+                    {v?.sim_id && <div>• Mã mô phỏng: <span className="text-slate-300">{v.sim_id}</span></div>}
                   </InfoBox>
 
-                  <InfoBox title="Splits, Poly &amp; Vegas Needs">
-                    <div>• Spread Splits (Home): {formatPct(v?.spd_bets_home)} vé / {formatPct(v?.spd_money_home)} tiền</div>
+                  <InfoBox title="Betting Splits, Polymarket & Vegas Needs">
+                    <div>• Spread Splits ({homeFull}): {formatPct(v?.spd_bets_home)} vé / {formatPct(v?.spd_money_home)} tiền</div>
                     <div>• Total Splits (Over): {formatPct(v?.tot_bets_over)} vé / {formatPct(v?.tot_money_over)} tiền</div>
-                    <div>• Polymarket: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''} {t.poly_odds_dec ? `· Dec ${t.poly_odds_dec}` : ''}</div>
+                    <div>
+                      • Polymarket: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}{' '}
+                      {t.poly_odds_dec ? `· Odds ${t.poly_odds_dec}` : ''}
+                    </div>
                     {match.book_map_needs && (
-                      <div className="text-emerald-300">• Vegas Needs: <strong>{match.book_map_needs}</strong></div>
+                      <div className="text-emerald-300">
+                        • Vegas Needs:{' '}
+                        <strong>
+                          {expandBettingText(
+                            match.book_map_needs,
+                            match.sport,
+                            match.home_team,
+                            match.away_team
+                          )}
+                        </strong>
+                      </div>
                     )}
                   </InfoBox>
                 </div>
@@ -613,10 +719,10 @@ function MatchCard({
 
               {(t.lineup_status || v?.inactives_t90 || v?.note_tay || v?.delta_note) && (
                 <div className="rounded-xl border border-slate-800 bg-panelSoft/60 px-3.5 py-2.5 text-slate-300">
-                  {t.lineup_status && <div>• Lineup: {t.lineup_status}</div>}
+                  {t.lineup_status && <div>• Đội hình: {t.lineup_status}</div>}
                   {v?.inactives_t90 && <div>• Inactives T-90: {v.inactives_t90}</div>}
-                  {v?.note_tay && <div>• Ghi chú tay: {v.note_tay}</div>}
-                  {v?.delta_note && <div>• Delta note: {v.delta_note}</div>}
+                  {v?.note_tay && <div>• Ghi chú: {v.note_tay}</div>}
+                  {v?.delta_note && <div>• Ghi chú chênh lệch: {v.delta_note}</div>}
                 </div>
               )}
             </div>
@@ -630,7 +736,7 @@ function MatchCard({
 function InfoBox({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5 rounded-xl border border-slate-800 bg-panel/85 p-3.5 leading-relaxed text-slate-200">
-      <div className="mb-1.5 text-xs font-bold uppercase tracking-wider text-silver">{title}</div>
+      <div className="mb-1.5 text-xs font-bold text-silver">{title}</div>
       {children}
     </div>
   );

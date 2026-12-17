@@ -1,5 +1,6 @@
-# Sir Handicap — Phase 2 (Market Book Map & Upgraded UI)
+# Sir Handicap — Phase 2.5 (UI Polish + Công thức Over 2.5 / AH + Bảng duyệt Admin)
 
-- Logo thương hiệu Sir Handicap (`public/logo.png` + `app/icon.png`)
-- Giao diện tối dễ đọc hơn (font lớn hơn, bố cục mobile-first)
-- Tab **Book Map**: Treemap toàn thị trường + Ma trận kịch bản 2D (Chi tiết & Gọn theo Line) + Phân rã đa sàn + Thanh Betting Splits + Xuất ảnh Card PNG
+- Font Be Vietnam Pro sắc nét cho tiếng Việt, tắt làm mờ trên Windows, bỏ IN HOA trên nhãn nhỏ.
+- Tên đội bóng đầy đủ (NBA & NFL), viết rõ Spread / Total / Under sâu / Under sát / Over sát / Over sâu.
+- Bóng đá: 1 tỷ lệ 1X2 tham khảo (ưu tiên 1xBet, dự phòng Pinnacle), bỏ từ Quant.
+- Bảng duyệt trận bóng đá riêng tại `/admin/soccer` (dán nhanh MakeYourStats + Bookmarklet 1-click), tự tính công thức Over 2.5 & AH và ẩn các nhãn nội bộ (Ngòi nổ, Monster Carry, Chân Gỗ) ở phía khách hàng.

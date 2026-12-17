@@ -3,6 +3,7 @@ import {
   isPaywallEnabled,
   type BookMapRow,
   type MatchRow,
+  type VipData,
 } from '@/lib/supabase';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
@@ -77,6 +78,15 @@ export default async function HomePage() {
       latestUpdated = row.updated_at;
     }
     const bm = bmByKey.get(row.match_key);
+
+    // Luôn tách bỏ lớp đánh giá nội bộ trước khi gửi xuống trang khách
+    let safeVip: VipData | null = null;
+    if (!paywallEnabled) {
+      const rawVip = { ...((row.vip_data || {}) as VipData) };
+      delete rawVip.soccer_eval_internal;
+      safeVip = rawVip;
+    }
+
     return {
       match_key: row.match_key,
       sport: row.sport,
@@ -87,7 +97,7 @@ export default async function HomePage() {
       status: row.status,
       signal_tier: row.signal_tier,
       teaser_data: (row.teaser_data || {}) as MatchRow['teaser_data'],
-      vip_data: paywallEnabled ? null : ((row.vip_data || {}) as MatchRow['vip_data']),
+      vip_data: safeVip,
       result_data: (row.result_data || {}) as MatchRow['result_data'],
       updated_at: row.updated_at,
       book_map_stake: bm?.total_stake_usd ?? 0,

@@ -20,6 +20,7 @@ import {
   formatUsd,
   parsePctNumber,
 } from '@/lib/format';
+import { expandBettingText, formatTeamFull } from '@/lib/teams';
 import { MatrixHeatmap } from './MatrixHeatmap';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
@@ -42,22 +43,42 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
   const v = match.vip_data;
   const dyn = bookMap.matrix_2d?.dynamic || bookMap.matrix_2d;
 
+  const homeFull = formatTeamFull(bookMap.sport, match.home_team);
+  const awayFull = formatTeamFull(bookMap.sport, match.away_team);
   const matchupTitle = isSoccer
-    ? `${match.home_team} vs ${match.away_team}`
-    : `${match.away_team} @ ${match.home_team}`;
+    ? `${homeFull} vs ${awayFull}`
+    : `${awayFull} @ ${homeFull}`;
 
-  const bestLabel = sum.best_label || dyn?.best?.label || bookMap.matrix_2d?.static_grid?.best?.label;
+  const bestLabelRaw = sum.best_label || dyn?.best?.label || bookMap.matrix_2d?.static_grid?.best?.label;
+  const bestLabel = expandBettingText(bestLabelRaw, bookMap.sport, match.home_team, match.away_team);
   const bestPl = sum.best_pl ?? dyn?.best?.ev_pl ?? bookMap.matrix_2d?.static_grid?.best?.ev_pl ?? null;
   const bestProb = sum.best_prob ?? dyn?.best?.prob ?? bookMap.matrix_2d?.static_grid?.best?.prob ?? null;
 
-  const worstLabel = sum.worst_label || dyn?.worst?.label || bookMap.matrix_2d?.static_grid?.worst?.label;
+  const worstLabelRaw = sum.worst_label || dyn?.worst?.label || bookMap.matrix_2d?.static_grid?.worst?.label;
+  const worstLabel = expandBettingText(worstLabelRaw, bookMap.sport, match.home_team, match.away_team);
   const worstPl = sum.worst_pl ?? dyn?.worst?.ev_pl ?? bookMap.matrix_2d?.static_grid?.worst?.ev_pl ?? null;
   const worstProb = sum.worst_prob ?? dyn?.worst?.prob ?? bookMap.matrix_2d?.static_grid?.worst?.prob ?? null;
+
+  const vegasNeedsDisplay = expandBettingText(
+    sum.vegas_needs || sum.diag_note || 'Cân bằng',
+    bookMap.sport,
+    match.home_team,
+    match.away_team
+  );
 
   const spdBets = parsePctNumber(sum.spd_bets_home_pct ?? v?.spd_bets_home);
   const spdMoney = parsePctNumber(sum.spd_money_home_pct ?? v?.spd_money_home);
   const totBets = parsePctNumber(sum.tot_bets_over_pct ?? v?.tot_bets_over);
   const totMoney = parsePctNumber(sum.tot_money_over_pct ?? v?.tot_money_over);
+
+  // Soccer: ưu tiên 1xBet, nếu trống thì lấy Pinnacle (không ghi tên nhà cái)
+  const refSoccerOdds =
+    t.odds_1x ||
+    t.odds_pin ||
+    (sum.pin_h && sum.pin_x && sum.pin_a
+      ? { h: sum.pin_h, d: sum.pin_x, a: sum.pin_a }
+      : null);
+  const refO25Pct = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
 
   const handleExport = async () => {
     setExporting(true);
@@ -77,11 +98,13 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
       {/* Top Teaser Bar */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="rounded-md bg-gold/15 px-2.5 py-1 font-semibold text-goldSoft">
-              {bookMap.sport}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 sm:text-sm">
+            <span className="rounded-md bg-gold/15 px-2.5 py-0.5 font-semibold text-goldSoft">
+              {bookMap.sport === 'SOCCER' ? 'Bóng đá' : bookMap.sport}
             </span>
-            {match.league && <span className="text-silver font-medium">{match.league}</span>}
+            {match.league && match.league !== bookMap.sport && (
+              <span className="text-silver font-medium">{match.league}</span>
+            )}
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5" />
               {formatKickoffVN(match.kickoff_at)} +07
@@ -107,11 +130,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryTile
           label="Vegas Needs"
-          value={
-            paywallEnabled && !v
-              ? '🔒 Mở khóa VIP'
-              : sum.vegas_needs || sum.diag_note || 'Cân bằng'
-          }
+          value={paywallEnabled && !v ? '🔒 Mở khóa VIP' : vegasNeedsDisplay}
           accent="gold"
           sub={`Tổng tiền đếm: ${formatUsd(bookMap.total_stake_usd)}`}
         />
@@ -120,22 +139,31 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
           value={
             isSoccer
               ? sum.pin_ah_line != null
-                ? `AH ${formatSigned(sum.pin_ah_line)} · O/U ${sum.pin_tot_line ?? '—'}`
-                : t.line_move || '—'
+                ? `Handicap ${formatSigned(sum.pin_ah_line)} · Total ${sum.pin_tot_line ?? '—'}`
+                : refSoccerOdds
+                ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
+                : '—'
               : t.spd_now != null
-              ? `Spd ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} | Tot ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
+              ? `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
               : '—'
           }
-          sub={t.splits_flag || t.agreement || 'Theo dõi thị trường'}
+          sub={
+            expandBettingText(
+              t.splits_flag || t.agreement || 'Theo dõi thị trường',
+              bookMap.sport,
+              match.home_team,
+              match.away_team
+            )
+          }
         />
         <SummaryTile
-          label="Best Outcome (Nhà cái lời nhất)"
+          label="Kịch bản tốt nhất (Nhà cái lời nhất)"
           value={bestPl !== null ? formatSignedUsd(bestPl) : '—'}
           accent="emerald"
           sub={bestLabel ? `${bestLabel}${bestProb != null ? ` (${formatProbBadge(bestProb)})` : ''}` : '—'}
         />
         <SummaryTile
-          label="Worst Outcome (Nhà cái lỗ nhất)"
+          label="Kịch bản tệ nhất (Nhà cái lỗ nhất)"
           value={worstPl !== null ? formatSignedUsd(worstPl) : '—'}
           accent="rose"
           sub={worstLabel ? `${worstLabel}${worstProb != null ? ` (${formatProbBadge(worstProb)})` : ''}` : '—'}
@@ -150,7 +178,10 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
               Vegas lỗ: {Math.round(sum.book_loss_pct)}%
             </span>
             <span className="text-slate-300">
-              Expected P/L: <strong className={Number(sum.expected_pl) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>{formatSignedUsd(sum.expected_pl)}</strong>
+              Expected P/L:{' '}
+              <strong className={Number(sum.expected_pl) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                {formatSignedUsd(sum.expected_pl)}
+              </strong>
             </span>
             <span className="text-emerald-300">
               Vegas lời: {Math.round(sum.book_win_pct)}%
@@ -185,7 +216,16 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
             <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
           )}
           <div>
-            <strong>{sum.diag_status === 'AGREE' ? 'ĐỒNG THUẬN ĐA SÀN' : sum.diag_status === 'CONFLICT' ? 'LỆCH PHA GIỮA CÁC SÀN' : sum.diag_status === 'DEEP' ? 'KÈO CHẤP SÂU' : 'THAM KHẢO 1 SÀN'}:</strong>{' '}
+            <strong>
+              {sum.diag_status === 'AGREE'
+                ? 'Đồng thuận đa sàn'
+                : sum.diag_status === 'CONFLICT'
+                ? 'Lệch pha giữa các sàn'
+                : sum.diag_status === 'DEEP'
+                ? 'Kèo chấp sâu'
+                : 'Tham khảo 1 sàn'}
+              :
+            </strong>{' '}
             {sum.diag_note}
           </div>
         </div>
@@ -203,18 +243,17 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
 
       {/* Multi-Venue Breakdown + Betting Splits */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Venue Table */}
         <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-silver">
+          <div className="mb-3 flex items-center gap-2 text-sm font-bold text-silver">
             <Layers className="h-4 w-4 text-goldSoft" />
-            Phân rã thanh khoản &amp; Nhà cái
+            Phân rã thanh khoản thị trường
           </div>
           {bookMap.venues && bookMap.venues.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-800 text-xs text-slate-400">
-                    <th className="py-2 pr-2">Nguồn / Sàn</th>
+                    <th className="py-2 pr-2">Nguồn thanh khoản</th>
                     <th className="py-2 px-2 text-right">Khối lượng</th>
                     {isSoccer && <th className="py-2 pl-2 text-right">P/L 1 / X / 2</th>}
                   </tr>
@@ -239,44 +278,30 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
               </table>
             </div>
           ) : (
-            <p className="text-sm text-slate-400">Chưa có chi tiết từng sàn cho trận này.</p>
+            <p className="text-sm text-slate-400">Chưa có chi tiết thanh khoản cho trận này.</p>
           )}
 
-          {/* Pinnacle vs 1xBet Odds strip for Soccer */}
-          {isSoccer && (t.odds_pin || t.odds_1x || sum.pin_h) && (
-            <div className="mt-3 space-y-1.5 border-t border-slate-800 pt-3 text-sm text-slate-300">
-              {(t.odds_pin || sum.pin_h) && (
-                <div>
-                  • <strong>Pinnacle 1X2:</strong>{' '}
-                  {formatDecimal(t.odds_pin?.h ?? sum.pin_h)} –{' '}
-                  {formatDecimal(t.odds_pin?.d ?? sum.pin_x)} –{' '}
-                  {formatDecimal(t.odds_pin?.a ?? sum.pin_a)}
-                </div>
-              )}
-              {t.odds_1x && (
-                <div>
-                  • <strong>1xBet 1X2:</strong>{' '}
-                  {formatDecimal(t.odds_1x.h)} – {formatDecimal(t.odds_1x.d)} –{' '}
-                  {formatDecimal(t.odds_1x.a)}
-                </div>
-              )}
+          {isSoccer && refSoccerOdds && (
+            <div className="mt-3 border-t border-slate-800 pt-3 text-sm text-slate-300">
+              • <strong>Tỷ lệ 1X2 tham khảo:</strong>{' '}
+              {formatDecimal(refSoccerOdds.h)} – {formatDecimal(refSoccerOdds.d)} –{' '}
+              {formatDecimal(refSoccerOdds.a)}
             </div>
           )}
         </div>
 
-        {/* Betting Splits Dual Bar OR Quant Snapshot */}
         <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-silver">
+          <div className="mb-3 flex items-center gap-2 text-sm font-bold text-silver">
             <TrendingUp className="h-4 w-4 text-emerald-400" />
-            {isSoccer ? 'Tín hiệu dòng tiền & Quant' : 'Betting Splits (% Vé vs % Tiền)'}
+            {isSoccer ? 'Thông số Tài/Xỉu & Dòng tiền' : 'Betting Splits (% Vé vs % Tiền)'}
           </div>
 
           {!isSoccer ? (
             <div className="space-y-4">
               <SplitsBar
-                title={`Spread (${match.home_team} ${formatSigned(t.spd_now)})`}
-                leftLabel={match.home_team}
-                rightLabel={match.away_team}
+                title={`Spread (${homeFull} ${formatSigned(t.spd_now)})`}
+                leftLabel={homeFull}
+                rightLabel={awayFull}
                 betsPct={spdBets}
                 moneyPct={spdMoney}
               />
@@ -300,15 +325,22 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
               {paywallEnabled && !v ? (
                 <div className="flex items-center gap-2 rounded-lg border border-gold/30 bg-gold/5 p-3 text-goldSoft">
                   <Lock className="h-4 w-4" />
-                  Chỉ số Dixon-Coles O2.5 ẩn &amp; Quant O/U thuộc lớp VIP.
+                  Thông số Over 2.5 ẩn &amp; kèo chấp thuộc lớp VIP.
                 </div>
               ) : (
                 <>
                   <div>• <strong>Trạng thái đồng thuận:</strong> {t.agreement || '—'}</div>
-                  <div>• <strong>O2.5 ẩn (Pin / 1x):</strong> {v?.o25_implied_pin != null ? `${v.o25_implied_pin}%` : '—'} / {v?.o25_implied_1x != null ? `${v.o25_implied_1x}%` : '—'}</div>
-                  <div>• <strong>Quant O/U &amp; AH:</strong> {v?.quant_ou || '—'} · {v?.quant_ah || '—'}</div>
+                  <div>• <strong>Tỉ lệ Over 2.5 ẩn:</strong> {refO25Pct != null ? `${refO25Pct}%` : '—'}</div>
+                  {v?.soccer_eval ? (
+                    <>
+                      <div>• <strong>Đánh giá Over 2.5:</strong> <strong className="text-emerald-300">{v.soccer_eval.o25_label}</strong></div>
+                      <div>• <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} · {v.soccer_eval.ah_verdict}</div>
+                    </>
+                  ) : (
+                    <div>• <strong>Thông số Over/Under &amp; Handicap:</strong> {v?.quant_ou || 'Chờ cập nhật'}</div>
+                  )}
                   {t.poly_vol60 ? (
-                    <div>• <strong>Polymarket 60p:</strong> {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví · Score {t.poly_score || '—'})</div>
+                    <div>• <strong>Polymarket 60 phút:</strong> {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví · Score {t.poly_score || '—'})</div>
                   ) : null}
                 </>
               )}
@@ -341,7 +373,7 @@ function SummaryTile({
       : 'text-white';
   return (
     <div className="rounded-xl border border-slate-800 bg-obsidian/70 p-3.5">
-      <div className="text-xs font-medium uppercase tracking-wider text-slate-400">{label}</div>
+      <div className="text-xs font-semibold text-slate-400">{label}</div>
       <div className={`mt-1 text-base font-bold sm:text-lg ${valCls}`}>{value}</div>
       <div className="mt-0.5 truncate text-xs text-slate-400" title={sub}>
         {sub}
@@ -369,7 +401,7 @@ function SplitsBar({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-xs sm:text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-1 text-xs sm:text-sm">
         <span className="font-semibold text-slate-200">{title}</span>
         {isSharp && gap !== null && (
           <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200">
@@ -378,11 +410,10 @@ function SplitsBar({
         )}
       </div>
 
-      {/* Bets row */}
       <div className="space-y-1">
-        <div className="flex justify-between text-xs text-slate-400">
-          <span>% Vé: {leftLabel} {betsPct !== null ? `${Math.round(betsPct)}%` : '—'}</span>
-          <span>{rightLabel} {betsPct !== null ? `${100 - Math.round(betsPct)}%` : '—'}</span>
+        <div className="flex justify-between gap-2 text-xs text-slate-400">
+          <span className="truncate">% Vé: {leftLabel} {betsPct !== null ? `${Math.round(betsPct)}%` : '—'}</span>
+          <span className="shrink-0">{rightLabel} {betsPct !== null ? `${100 - Math.round(betsPct)}%` : '—'}</span>
         </div>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
           <div
@@ -392,11 +423,10 @@ function SplitsBar({
         </div>
       </div>
 
-      {/* Money row */}
       <div className="space-y-1">
-        <div className="flex justify-between text-xs text-slate-300">
-          <span>% Tiền: {leftLabel} {moneyPct !== null ? `${Math.round(moneyPct)}%` : '—'}</span>
-          <span>{rightLabel} {moneyPct !== null ? `${100 - Math.round(moneyPct)}%` : '—'}</span>
+        <div className="flex justify-between gap-2 text-xs text-slate-300">
+          <span className="truncate">% Tiền: {leftLabel} {moneyPct !== null ? `${Math.round(moneyPct)}%` : '—'}</span>
+          <span className="shrink-0">{rightLabel} {moneyPct !== null ? `${100 - Math.round(moneyPct)}%` : '—'}</span>
         </div>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
           <div

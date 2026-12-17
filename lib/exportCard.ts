@@ -1,5 +1,6 @@
 import type { BookMapRow, MatchRow } from './supabase';
 import { formatKickoffVN, formatProbBadge, formatSignedUsd, formatUsd } from './format';
+import { expandBettingText, formatTeamFull, formatTeamShort } from './teams';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -43,6 +44,14 @@ function heatFill(val: number | null, maxAbs: number): string {
   return '#1F2937';
 }
 
+function formatColLabel(raw: string): string {
+  return raw
+    .replace(/\bU xa\b/g, 'Under sâu')
+    .replace(/\bU sát\b/g, 'Under sát')
+    .replace(/\bO sát\b/g, 'Over sát')
+    .replace(/\bO xa\b/g, 'Over sâu');
+}
+
 export async function downloadMatchBookMapCard(
   match: MatchRow,
   bm: BookMapRow,
@@ -68,18 +77,15 @@ export async function downloadMatchBookMapCard(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Background
   ctx.fillStyle = '#080C15';
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle gold radial glow
   const grad = ctx.createRadialGradient(W / 2, 0, 50, W / 2, 0, 750);
   grad.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
   grad.addColorStop(1, 'rgba(8, 12, 21, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
-  // Header box
   drawRoundedRect(ctx, 40, 36, W - 80, 118, 20);
   ctx.fillStyle = '#101726';
   ctx.fill();
@@ -102,7 +108,7 @@ export async function downloadMatchBookMapCard(
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 20px system-ui, -apple-system, sans-serif';
-  ctx.fillText('MARKET BOOK MAP · QUANT EXPOSURE INTELLIGENCE', 160, 124);
+  ctx.fillText('Market Book Map · Phân tích dòng tiền thị trường', 160, 124);
 
   const sportBadge = `${bm.sport} · ${formatUsd(bm.total_stake_usd)}`;
   ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
@@ -115,12 +121,11 @@ export async function downloadMatchBookMapCard(
   ctx.fillStyle = '#EED278';
   ctx.fillText(sportBadge, W - 64 - bw + 18, 100);
 
-  // Matchup title
-  const title = isSoccer
-    ? `${match.home_team} vs ${match.away_team}`
-    : `${match.away_team} @ ${match.home_team}`;
+  const homeFull = formatTeamFull(bm.sport, match.home_team);
+  const awayFull = formatTeamFull(bm.sport, match.away_team);
+  const title = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
   ctx.fillStyle = '#F8FAFC';
-  ctx.font = 'bold 42px system-ui, -apple-system, sans-serif';
+  ctx.font = title.length > 36 ? 'bold 34px system-ui, -apple-system, sans-serif' : 'bold 40px system-ui, -apple-system, sans-serif';
   ctx.fillText(title, 44, 214);
 
   ctx.fillStyle = '#94A3B8';
@@ -131,9 +136,9 @@ export async function downloadMatchBookMapCard(
     250
   );
 
-  // Summary Pills Row
   const sum = bm.summary || {};
-  const needsText = sum.vegas_needs || sum.diag_note || 'Đang theo dõi';
+  const needsRaw = sum.vegas_needs || sum.diag_note || 'Đang theo dõi';
+  const needsText = expandBettingText(needsRaw, bm.sport, match.home_team, match.away_team);
   drawRoundedRect(ctx, 44, 274, W - 88, 92, 16);
   ctx.fillStyle = '#121C2E';
   ctx.fill();
@@ -143,11 +148,11 @@ export async function downloadMatchBookMapCard(
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '600 18px system-ui, -apple-system, sans-serif';
-  ctx.fillText('VEGAS NEEDS / TÍN HIỆU THỊ TRƯỜNG', 68, 306);
+  ctx.fillText('Vegas Needs · Tín hiệu thị trường', 68, 306);
 
   ctx.fillStyle = '#EED278';
-  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-  ctx.fillText(needsText.slice(0, 56), 68, 344);
+  ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+  ctx.fillText(needsText.slice(0, 62), 68, 344);
 
   if (sum.book_win_pct != null && sum.book_loss_pct != null) {
     const wlText = `Lời ${Math.round(sum.book_win_pct)}% · Lỗ ${Math.round(sum.book_loss_pct)}%`;
@@ -157,9 +162,8 @@ export async function downloadMatchBookMapCard(
     ctx.fillText(wlText, W - 68 - wlw, 338);
   }
 
-  // Matrix Drawing
   const startY = 400;
-  const labelW = 210;
+  const labelW = 225;
   const gridX = 44 + labelW;
   const gridW = W - 88 - labelW;
 
@@ -170,9 +174,9 @@ export async function downloadMatchBookMapCard(
     const cols = ou ? [`Under ${line}`, `Over ${line}`, '1X2 Riêng'] : ['1X2 P/L'];
     const rowKeys: Array<'H' | 'X' | 'A'> = ['H', 'X', 'A'];
     const rowLabels = {
-      H: `${match.home_team.slice(0, 12)} thắng`,
+      H: `${homeFull.slice(0, 14)} thắng`,
       X: 'Hòa (Draw)',
-      A: `${match.away_team.slice(0, 12)} thắng`,
+      A: `${awayFull.slice(0, 14)} thắng`,
     };
     const vals: number[] = [];
     rowKeys.forEach((k) => {
@@ -195,7 +199,7 @@ export async function downloadMatchBookMapCard(
     rowKeys.forEach((k, i) => {
       const y = startY + i * cellH;
       ctx.fillStyle = '#E2E8F0';
-      ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+      ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
       ctx.fillText(rowLabels[k], 48, y + cellH / 2 + 8);
 
       const rowCells = ou ? [pl[k] + ou.U, pl[k] + ou.O, pl[k]] : [pl[k]];
@@ -212,14 +216,27 @@ export async function downloadMatchBookMapCard(
       });
     });
   } else {
+    const favShort = formatTeamShort(bm.sport, dyn?.fav_team || match.home_team);
+    const dogShort = formatTeamShort(
+      bm.sport,
+      dyn?.dog_team || (dyn?.fav_team === match.home_team ? match.away_team : match.home_team)
+    );
     const rawRows: Array<{ label: string }> =
       mode === 'static' && staticGrid
-        ? staticGrid.rows
-        : dyn?.rows || [];
+        ? staticGrid.rows.map((r) => ({
+            label: r.label
+              .replace(/^Chủ\b/, formatTeamShort(bm.sport, match.home_team))
+              .replace(/^Khách\b/, formatTeamShort(bm.sport, match.away_team)),
+          }))
+        : (dyn?.rows || []).map((r) => ({
+            label: r.label
+              .replace(/^Cửa trên\b/, favShort)
+              .replace(/^Cửa dưới\b/, dogShort),
+          }));
     const rawCols: Array<{ label: string }> =
       mode === 'static' && staticGrid
         ? staticGrid.cols
-        : dyn?.cols || [];
+        : (dyn?.cols || []).map((c) => ({ label: formatColLabel(c.label) }));
     const rawCells =
       mode === 'static' && staticGrid
         ? staticGrid.cells
@@ -246,7 +263,7 @@ export async function downloadMatchBookMapCard(
         const y = startY + i * cellH;
         ctx.fillStyle = '#E2E8F0';
         ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-        ctx.fillText(r.label.slice(0, 18), 46, y + cellH / 2 + 6);
+        ctx.fillText(r.label.slice(0, 20), 46, y + cellH / 2 + 6);
 
         rawCols.forEach((_, j) => {
           const cell = rawCells[i]?.[j];
@@ -280,7 +297,6 @@ export async function downloadMatchBookMapCard(
     }
   }
 
-  // Footer
   ctx.fillStyle = '#64748B';
   ctx.font = '500 19px system-ui, -apple-system, sans-serif';
   ctx.fillText('sirhandi-web.vercel.app  ·  Mô hình ước lượng exposure thị trường (tham khảo)', 44, H - 36);
