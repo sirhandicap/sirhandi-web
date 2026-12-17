@@ -1,0 +1,55 @@
+import { NextResponse } from 'next/server';
+import { getSupabaseAdmin, isPaywallEnabled } from '@/lib/supabase';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  const envStatus = {
+    supabase_url: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
+    supabase_secret: Boolean(
+      process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
+    ),
+    sync_secret: Boolean(process.env.SYNC_SECRET),
+    paywall_enabled: isPaywallEnabled(),
+  };
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: 'Thiếu biến môi trường Supabase trên Vercel.',
+        env: envStatus,
+      },
+      { status: 500 }
+    );
+  }
+
+  const [{ count: matchCount, error: matchErr }, { count: bmCount, error: bmErr }] =
+    await Promise.all([
+      supabase.from('matches').select('*', { count: 'exact', head: true }),
+      supabase.from('book_maps').select('*', { count: 'exact', head: true }),
+    ]);
+
+  if (matchErr || bmErr) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: 'Không kết nối được bảng Supabase.',
+        error: matchErr?.message || bmErr?.message,
+        env: envStatus,
+      },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    env: envStatus,
+    counts: {
+      matches: matchCount ?? 0,
+      book_maps: bmCount ?? 0,
+    },
+    server_time: new Date().toISOString(),
+  });
+}
