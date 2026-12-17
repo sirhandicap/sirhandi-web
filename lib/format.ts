@@ -150,3 +150,58 @@ export function tierMeta(tier: string): { label: string; cls: string } {
     cls: 'bg-slate-700/40 text-slate-300 border-slate-600/50',
   };
 }
+
+/**
+ * Ẩn hoàn toàn tên quy tắc bộ lọc nội bộ (Iddaa1, Tight, Draw thấp nhất...) ở đầu khách hàng.
+ * Chỉ trả về nhãn gọn: 'Tài 2.5' hoặc 'Tài 2.5 hoặc BTTS'.
+ */
+export function sanitizeSoccerSignalLabel(raw: string | null | undefined): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/BTTS|Iddaa1|Tight|LaLiga2|Ekstraklasa|UNL|UWCL|SuperLig|SaudiD1/i.test(s)) {
+    return 'Tài 2.5 hoặc BTTS';
+  }
+  if (/Tài\s*2\.5|Over\s*2\.5|Draw\s*thấp\s*nhất/i.test(s)) {
+    return 'Tài 2.5';
+  }
+  return 'Tài 2.5';
+}
+
+/**
+ * Chuẩn hóa tên đội bóng đá (xử lý cả chữ Ba Lan ł/Ł, tiếng Việt đ/Đ, tiền tố KKS/FC/PFC/SK...)
+ * để tự động gộp trùng trận khi 2 nguồn ghi tên hơi khác nhau (vd Wisła Płock vs Wisla Plock).
+ */
+export function normSoccerTeamKey(raw: string | null | undefined): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/[øØ]/g, 'o')
+    .replace(/ß/g, 'ss')
+    .replace(/[æÆ]/g, 'ae')
+    .replace(/[œŒ]/g, 'oe');
+  s = s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(fc|sc|cf|ac|afc|club|kks|mks|gks|rks|zks|ks|pfc|fk|sk|sv|nk|gnk|hnk|tsg|fsv|vfb|vfl|cd|ud|sd|rc|as|ss|us|de|al)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s;
+}
+
+export function soccerPairSignature(
+  home: string,
+  away: string,
+  kickoffIso: string | null
+): string {
+  const h = normSoccerTeamKey(home);
+  const a = normSoccerTeamKey(away);
+  const pair = [h, a].sort().join('_vs_');
+  const dayBucket = kickoffIso
+    ? String(Math.floor(Date.parse(kickoffIso) / (12 * 3600000)))
+    : 'nodate';
+  return `${pair}|${dayBucket}`;
+}

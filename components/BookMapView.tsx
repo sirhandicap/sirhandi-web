@@ -80,6 +80,7 @@ export function BookMapView({
       {activeItem && (
         <div ref={detailRef} className="scroll-mt-4">
           <BookMapDetail
+            key={activeItem.match.match_key}
             match={activeItem.match}
             bookMap={activeItem.bookMap}
             paywallEnabled={paywallEnabled}

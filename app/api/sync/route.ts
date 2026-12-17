@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
+import { revalidatePath } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+export const fetchCache = 'force-no-store';
 
 const VALID_SPORTS = new Set(['SOCCER', 'NBA', 'NFL']);
 
@@ -261,6 +264,8 @@ export async function POST(req: NextRequest) {
       bookMapsUpserted += chunk.length;
     }
   }
+
+  revalidatePath('/');
 
   return NextResponse.json({
     ok: true,

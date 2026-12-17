@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
+import { revalidatePath } from 'next/cache';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { evaluateSoccerFormula, type SoccerFormulaInput } from '@/lib/soccerFormula';
+import { soccerPairSignature } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+export const fetchCache = 'force-no-store';
 
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'utf8');
@@ -40,7 +44,28 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, matches: data || [] });
+  const deduped: Array<Record<string, unknown>> = [];
+  const seenSig = new Map<string, number>();
+  for (const row of data || []) {
+    const sig = soccerPairSignature(
+      String(row.home_team || ''),
+      String(row.away_team || ''),
+      row.kickoff_at ? String(row.kickoff_at) : null
+    );
+    const idx = seenSig.get(sig);
+    if (idx === undefined) {
+      seenSig.set(sig, deduped.length);
+      deduped.push(row as Record<string, unknown>);
+    } else {
+      const prev = deduped[idx];
+      const prevHasEval = Boolean((prev.vip_data as Record<string, unknown> | null)?.soccer_eval);
+      const curHasEval = Boolean((row.vip_data as Record<string, unknown> | null)?.soccer_eval);
+      if (curHasEval && !prevHasEval) {
+        deduped[idx] = row as Record<string, unknown>;
+      }
+    }
+  }
+  return NextResponse.json({ ok: true, matches: deduped });
 }
 
 export async function POST(req: NextRequest) {
@@ -138,6 +163,8 @@ export async function POST(req: NextRequest) {
   if (updErr) {
     return NextResponse.json({ ok: false, error: updErr.message }, { status: 500 });
   }
+
+  revalidatePath('/');
 
   return NextResponse.json({
     ok: true,

@@ -26,6 +26,7 @@ import {
   formatUpdatedVN,
   formatUsd,
   getDateKeyVN,
+  sanitizeSoccerSignalLabel,
   tierMeta,
   tierRank,
 } from '@/lib/format';
@@ -448,7 +449,8 @@ function MatchCard({
   const refO25 = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
   const refFav = v?.fav_1x || v?.fav_pin || '';
   const refFavOdds = v?.fav_1x ? v?.fav_odds_1x : v?.fav_odds_pin;
-  const refLabels = v?.labels_1x || v?.labels_pin || '';
+  const refLabelsRaw = v?.labels_1x || v?.labels_pin || v?.detail || '';
+  const refSignalLabel = sanitizeSoccerSignalLabel(refLabelsRaw);
 
   const sEval = v?.soccer_eval || null;
 
@@ -574,7 +576,7 @@ function MatchCard({
                 Nội dung VIP đã được khóa trên máy chủ
               </p>
               <p className="mt-1 max-w-md text-sm text-slate-400">
-                Kèo chốt, tỉ lệ Over 2.5 ẩn, thông số Tài/Xỉu &amp; Asian Handicap và mô phỏng NBA chỉ mở cho thành viên VIP.
+                Kèo chốt, tỉ lệ Over 2.5, thông số Tài/Xỉu &amp; Asian Handicap và mô phỏng NBA chỉ mở cho thành viên VIP.
               </p>
             </div>
           ) : (
@@ -598,17 +600,17 @@ function MatchCard({
 
               {isSoccer ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InfoBox title="Thông số 1X2 & Over 2.5 ẩn">
+                  <InfoBox title="Thông số 1X2 & Over 2.5">
                     <div>
-                      • Tỉ lệ Over 2.5 ẩn:{' '}
+                      • Tỉ lệ Over 2.5:{' '}
                       <strong className="text-goldSoft">
                         {refO25 != null ? `${refO25}%` : '—'}
                       </strong>
                       {refFav ? ` · Cửa trên: ${refFav === 'Home' ? homeFull : awayFull} (${formatDecimal(refFavOdds)})` : ''}
                     </div>
-                    {refLabels && (
+                    {refSignalLabel && (
                       <div>
-                        • Tín hiệu bộ lọc: <span className="text-emerald-300 font-medium">{refLabels}</span>
+                        • Gợi ý thị trường: <span className="text-emerald-300 font-semibold">{refSignalLabel}</span>
                       </div>
                     )}
                     {t.poly_vol60 ? (

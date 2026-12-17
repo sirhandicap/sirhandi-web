@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import {
   ArrowLeft,
   Bookmark,
@@ -284,13 +283,13 @@ export function AdminSoccerPanel() {
           </div>
         </div>
 
-        <Link
+        <a
           href="/"
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-panelSoft px-3.5 py-2 text-sm font-semibold text-silver hover:border-gold/50 hover:text-goldSoft"
         >
           <ArrowLeft className="h-4 w-4" />
           Về trang chủ
-        </Link>
+        </a>
       </header>
 
       {/* Auth Gate */}

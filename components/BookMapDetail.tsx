@@ -20,7 +20,7 @@ import {
   formatUsd,
   parsePctNumber,
 } from '@/lib/format';
-import { expandBettingText, formatTeamFull } from '@/lib/teams';
+import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
 import { MatrixHeatmap } from './MatrixHeatmap';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
@@ -49,13 +49,30 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
     ? `${homeFull} vs ${awayFull}`
     : `${awayFull} @ ${homeFull}`;
 
+  const favCode = dyn?.fav_team || match.home_team;
+  const dogCode = dyn?.dog_team || (favCode === match.home_team ? match.away_team : match.home_team);
+  const favShort = formatTeamShort(bookMap.sport, favCode);
+  const dogShort = formatTeamShort(bookMap.sport, dogCode);
+  const homeShort = formatTeamShort(bookMap.sport, match.home_team);
+  const awayShort = formatTeamShort(bookMap.sport, match.away_team);
+
+  const cleanOutcomeLabel = (raw?: string | null) => {
+    const base = expandBettingText(raw, bookMap.sport, match.home_team, match.away_team);
+    if (isSoccer) return base;
+    return base
+      .replace(/Cửa trên/g, favShort)
+      .replace(/Cửa dưới/g, dogShort)
+      .replace(/^Chủ\b/g, homeShort)
+      .replace(/^Khách\b/g, awayShort);
+  };
+
   const bestLabelRaw = sum.best_label || dyn?.best?.label || bookMap.matrix_2d?.static_grid?.best?.label;
-  const bestLabel = expandBettingText(bestLabelRaw, bookMap.sport, match.home_team, match.away_team);
+  const bestLabel = cleanOutcomeLabel(bestLabelRaw);
   const bestPl = sum.best_pl ?? dyn?.best?.ev_pl ?? bookMap.matrix_2d?.static_grid?.best?.ev_pl ?? null;
   const bestProb = sum.best_prob ?? dyn?.best?.prob ?? bookMap.matrix_2d?.static_grid?.best?.prob ?? null;
 
   const worstLabelRaw = sum.worst_label || dyn?.worst?.label || bookMap.matrix_2d?.static_grid?.worst?.label;
-  const worstLabel = expandBettingText(worstLabelRaw, bookMap.sport, match.home_team, match.away_team);
+  const worstLabel = cleanOutcomeLabel(worstLabelRaw);
   const worstPl = sum.worst_pl ?? dyn?.worst?.ev_pl ?? bookMap.matrix_2d?.static_grid?.worst?.ev_pl ?? null;
   const worstProb = sum.worst_prob ?? dyn?.worst?.prob ?? bookMap.matrix_2d?.static_grid?.worst?.prob ?? null;
 
@@ -325,12 +342,12 @@ export function BookMapDetail({ match, bookMap, paywallEnabled }: Props) {
               {paywallEnabled && !v ? (
                 <div className="flex items-center gap-2 rounded-lg border border-gold/30 bg-gold/5 p-3 text-goldSoft">
                   <Lock className="h-4 w-4" />
-                  Thông số Over 2.5 ẩn &amp; kèo chấp thuộc lớp VIP.
+                  Thông số Over 2.5 &amp; kèo chấp thuộc lớp VIP.
                 </div>
               ) : (
                 <>
                   <div>• <strong>Trạng thái đồng thuận:</strong> {t.agreement || '—'}</div>
-                  <div>• <strong>Tỉ lệ Over 2.5 ẩn:</strong> {refO25Pct != null ? `${refO25Pct}%` : '—'}</div>
+                  <div>• <strong>Tỉ lệ Over 2.5:</strong> {refO25Pct != null ? `${refO25Pct}%` : '—'}</div>
                   {v?.soccer_eval ? (
                     <>
                       <div>• <strong>Đánh giá Over 2.5:</strong> <strong className="text-emerald-300">{v.soccer_eval.o25_label}</strong></div>

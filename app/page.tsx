@@ -1,3 +1,4 @@
+import { unstable_noStore as noStore } from 'next/cache';
 import {
   getSupabaseAdmin,
   isPaywallEnabled,
@@ -5,11 +6,53 @@ import {
   type MatchRow,
   type VipData,
 } from '@/lib/supabase';
+import { soccerPairSignature, tierRank } from '@/lib/format';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+export const fetchCache = 'force-no-store';
+
+function deduplicateSoccerRows(rows: MatchRow[]): MatchRow[] {
+  const out: MatchRow[] = [];
+  const soccerIndexBySig = new Map<string, number>();
+
+  const scoreRow = (m: MatchRow): number => {
+    let sc = 0;
+    if (m.vip_data?.soccer_eval) sc += 100;
+    if (m.book_map_stake && m.book_map_stake > 0) sc += 30;
+    if (m.teaser_data?.poly_vol60 && m.teaser_data.poly_vol60 > 0) sc += 20;
+    if (m.teaser_data?.odds_1x && m.teaser_data?.odds_pin) sc += 10;
+    sc += tierRank(m.signal_tier) * 5;
+    return sc;
+  };
+
+  for (const row of rows) {
+    if (row.sport !== 'SOCCER') {
+      out.push(row);
+      continue;
+    }
+    const sig = soccerPairSignature(row.home_team, row.away_team, row.kickoff_at);
+    const existingIdx = soccerIndexBySig.get(sig);
+    if (existingIdx === undefined) {
+      soccerIndexBySig.set(sig, out.length);
+      out.push(row);
+    } else {
+      const prev = out[existingIdx];
+      const winner = scoreRow(row) > scoreRow(prev) ? row : prev;
+      const loser = winner === row ? prev : row;
+      // Gộp thêm kết quả soccer_eval nếu bản còn lại có mà bản thắng chưa có
+      if (winner.vip_data && !winner.vip_data.soccer_eval && loser.vip_data?.soccer_eval) {
+        winner.vip_data = { ...winner.vip_data, soccer_eval: loser.vip_data.soccer_eval };
+      }
+      out[existingIdx] = winner;
+    }
+  }
+  return out;
+}
 
 export default async function HomePage() {
+  noStore();
   const serverNowIso = new Date().toISOString();
   const paywallEnabled = isPaywallEnabled();
   const supabase = getSupabaseAdmin();
@@ -73,7 +116,7 @@ export default async function HomePage() {
   }
 
   let latestUpdated: string | null = null;
-  const rows: MatchRow[] = (matchData || []).map((row) => {
+  const rawRows: MatchRow[] = (matchData || []).map((row) => {
     if (!latestUpdated || (row.updated_at && row.updated_at > latestUpdated)) {
       latestUpdated = row.updated_at;
     }
@@ -104,6 +147,8 @@ export default async function HomePage() {
       book_map_needs: bm?.summary?.vegas_needs || bm?.summary?.diag_note || '',
     };
   });
+
+  const rows = deduplicateSoccerRows(rawRows);
 
   return (
     <MatchesDashboard
