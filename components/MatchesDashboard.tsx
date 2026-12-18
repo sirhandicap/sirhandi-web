@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -26,11 +26,18 @@ import {
   formatUpdatedVN,
   formatUsd,
   getDateKeyVN,
-  sanitizeSoccerSignalLabel,
   tierMeta,
   tierRank,
 } from '@/lib/format';
 import { expandBettingText, formatTeamFull } from '@/lib/teams';
+import {
+  LANG_OPTIONS,
+  tr,
+  translateSoccerO25Verdict,
+  translateSoccerSignal,
+  translateTierLabel,
+  type Lang,
+} from '@/lib/i18n';
 import { BrandLogo } from './BrandLogo';
 import { BookMapView } from './BookMapView';
 
@@ -46,14 +53,8 @@ interface Props {
 
 type MainTab = 'TIPS' | 'BOOKMAP';
 type SportFilter = 'ALL' | Sport;
-type DateFilter = 'UPCOMING' | 'TODAY' | 'TOMORROW' | 'ALL';
+type DateFilter = 'UPCOMING' | 'RECENT_24H' | 'TODAY' | 'TOMORROW' | 'ALL';
 type SortBy = 'KICKOFF' | 'SIGNAL';
-
-const SPORT_LABELS: Record<Sport, { icon: string; name: string }> = {
-  SOCCER: { icon: '⚽', name: 'Bóng đá' },
-  NBA: { icon: '🏀', name: 'NBA' },
-  NFL: { icon: '🏈', name: 'NFL' },
-};
 
 function pillarDot(status: PillarStatus): string {
   if (status === 'GREEN') return 'bg-emerald-400';
@@ -70,6 +71,7 @@ export function MatchesDashboard({
   connected,
   errorMessage,
 }: Props) {
+  const [lang, setLang] = useState<Lang>('vi');
   const [activeTab, setActiveTab] = useState<MainTab>('TIPS');
   const [selectedBookMapKey, setSelectedBookMapKey] = useState<string | null>(null);
 
@@ -79,6 +81,24 @@ export function MatchesDashboard({
   const [onlySharp, setOnlySharp] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('sh_lang') as Lang | null;
+      if (saved === 'en' || saved === 'vi' || saved === 'zh') setLang(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const changeLang = (next: Lang) => {
+    setLang(next);
+    try {
+      window.localStorage.setItem('sh_lang', next);
+    } catch {
+      // ignore
+    }
+  };
 
   const todayVN = useMemo(() => getDateKeyVN(serverNowIso), [serverNowIso]);
   const tomorrowVN = useMemo(() => addDaysVN(serverNowIso, 1), [serverNowIso]);
@@ -112,6 +132,11 @@ export function MatchesDashboard({
         if (dateFilter === 'UPCOMING' && !Number.isNaN(koMs) && koMs < nowMs - 3 * 3600000) {
           return false;
         }
+        if (dateFilter === 'RECENT_24H') {
+          if (Number.isNaN(koMs) || koMs > nowMs || koMs < nowMs - 24 * 3600000) {
+            return false;
+          }
+        }
       }
 
       if (q) {
@@ -130,6 +155,11 @@ export function MatchesDashboard({
         return (Date.parse(a.kickoff_at || '') || 0) - (Date.parse(b.kickoff_at || '') || 0);
       });
     }
+    if (dateFilter === 'RECENT_24H') {
+      return [...list].sort(
+        (a, b) => (Date.parse(b.kickoff_at || '') || 0) - (Date.parse(a.kickoff_at || '') || 0)
+      );
+    }
     return list;
   }, [matches, sport, onlySharp, dateFilter, query, sortBy, todayVN, tomorrowVN, nowMs]);
 
@@ -144,29 +174,47 @@ export function MatchesDashboard({
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-3.5 pb-16 pt-4 sm:px-6">
+    <div className="mx-auto max-w-6xl px-3 pb-16 pt-4 sm:px-6">
       {/* Header */}
-      <header className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-panel/95 px-4 py-4 backdrop-blur">
-        <div className="flex items-center gap-3.5">
-          <BrandLogo size={50} />
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-panel/95 px-4 py-3.5 backdrop-blur">
+        <div className="flex items-center gap-3">
+          <BrandLogo size={48} />
           <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="bg-gradient-to-r from-goldSoft via-gold to-silver bg-clip-text text-xl font-extrabold tracking-tight text-transparent sm:text-2xl">
+            <div className="flex items-center gap-2">
+              <h1 className="bg-gradient-to-r from-goldSoft via-gold to-silver bg-clip-text text-lg font-extrabold tracking-tight text-transparent sm:text-2xl">
                 SIR HANDICAP
               </h1>
-              <span className="rounded-md border border-gold/40 bg-gold/15 px-2 py-0.5 text-xs font-semibold text-goldSoft">
+              <span className="rounded-md border border-gold/40 bg-gold/15 px-2 py-0.5 text-[11px] font-semibold text-goldSoft">
                 Book Map
               </span>
             </div>
-            <p className="mt-0.5 text-sm text-silver/85">
-              Thông số trận đấu &amp; Dòng tiền thị trường
+            <p className="mt-0.5 text-xs text-silver/85 sm:text-sm">
+              {tr(lang, 'brandSubtitle')}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs sm:text-sm">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Language Switcher EN | VI | 中文 */}
+          <div className="inline-flex rounded-full border border-slate-700 bg-obsidian p-0.5">
+            {LANG_OPTIONS.map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => changeLang(opt.code)}
+                className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                  lang === opt.code
+                    ? 'bg-gold/25 text-goldSoft border border-gold/50'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <span
-            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
               connected
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                 : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
@@ -177,15 +225,16 @@ export function MatchesDashboard({
                 connected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
               }`}
             />
-            {connected ? 'Live Sync' : 'Lỗi DB'}
+            {connected ? tr(lang, 'liveSync') : tr(lang, 'dbError')}
           </span>
+
           <a
             href="/api/health"
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-panelSoft px-3 py-1.5 font-medium text-silver hover:border-gold/40 hover:text-goldSoft"
+            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-slate-700 bg-panelSoft px-2.5 py-1 font-medium text-silver hover:border-gold/40 hover:text-goldSoft"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3 w-3" />
             Health
           </a>
         </div>
@@ -203,7 +252,7 @@ export function MatchesDashboard({
           }`}
         >
           <ListFilter className="h-4 w-4 sm:h-5 sm:w-5" />
-          Tín hiệu (Tips · {counts.ALL})
+          {tr(lang, 'tabTips')} · {counts.ALL}
         </button>
 
         <button
@@ -216,27 +265,39 @@ export function MatchesDashboard({
           }`}
         >
           <LayoutGrid className="h-4 w-4 sm:h-5 sm:w-5" />
-          Book Map ({bookMaps.length})
+          {tr(lang, 'tabBookMap')} ({bookMaps.length})
         </button>
       </nav>
 
       {/* Error Banner */}
       {errorMessage && (
         <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200">
-          <strong>Lưu ý cấu hình:</strong> {errorMessage}
+          {errorMessage}
         </div>
       )}
 
       {/* KPI Strip */}
-      <section className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <KpiCard label="Tổng trận đã nạp" value={String(counts.ALL)} sub={`Cập nhật: ${formatUpdatedVN(lastUpdatedIso)}`} />
-        <KpiCard label="Bóng đá" value={String(counts.SOCCER)} sub="1X2 · Over 2.5 · Handicap" />
-        <KpiCard label="NBA · NFL" value={`${counts.NBA} · ${counts.NFL}`} sub="Mô phỏng · Splits · Dòng tiền" />
+      <section className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
         <KpiCard
-          label="Book Map sẵn sàng"
+          label={tr(lang, 'kpiTotalMatches')}
+          value={String(counts.ALL)}
+          sub={`${tr(lang, 'kpiUpdated')}: ${formatUpdatedVN(lastUpdatedIso)}`}
+        />
+        <KpiCard
+          label={tr(lang, 'kpiSoccer')}
+          value={String(counts.SOCCER)}
+          sub={tr(lang, 'kpiSoccerSub')}
+        />
+        <KpiCard
+          label="NBA · NFL"
+          value={`${counts.NBA} · ${counts.NFL}`}
+          sub={tr(lang, 'kpiUsSub')}
+        />
+        <KpiCard
+          label={tr(lang, 'kpiBookMap')}
           value={String(bookMaps.length)}
           accent="gold"
-          sub={`Tín hiệu Sharp: ${counts.SHARP} trận`}
+          sub={`${tr(lang, 'kpiSharpCount')}: ${counts.SHARP}`}
         />
       </section>
 
@@ -247,6 +308,8 @@ export function MatchesDashboard({
           selectedKey={selectedBookMapKey}
           onSelectKey={setSelectedBookMapKey}
           paywallEnabled={paywallEnabled}
+          serverNowIso={serverNowIso}
+          lang={lang}
         />
       ) : (
         <>
@@ -254,8 +317,8 @@ export function MatchesDashboard({
           <section className="mb-4 space-y-3 rounded-2xl border border-slate-800/80 bg-panel/80 p-3.5">
             <div className="flex flex-wrap items-center gap-2">
               {([
-                ['ALL', `Tất cả (${counts.ALL})`],
-                ['SOCCER', `⚽ Bóng đá (${counts.SOCCER})`],
+                ['ALL', `${tr(lang, 'filterAll')} (${counts.ALL})`],
+                ['SOCCER', `⚽ ${tr(lang, 'filterSoccer')} (${counts.SOCCER})`],
                 ['NBA', `🏀 NBA (${counts.NBA})`],
                 ['NFL', `🏈 NFL (${counts.NFL})`],
               ] as [SportFilter, string][]).map(([key, label]) => (
@@ -263,7 +326,7 @@ export function MatchesDashboard({
                   key={key}
                   type="button"
                   onClick={() => setSport(key)}
-                  className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition ${
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition sm:px-3.5 sm:py-2 sm:text-sm ${
                     sport === key
                       ? 'border-gold/60 bg-gold/15 text-goldSoft shadow-sm'
                       : 'border-slate-700/80 bg-panelSoft/70 text-silver hover:border-slate-500'
@@ -275,18 +338,19 @@ export function MatchesDashboard({
             </div>
 
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 {([
-                  ['UPCOMING', 'Sắp đá'],
-                  ['TODAY', 'Hôm nay'],
-                  ['TOMORROW', 'Ngày mai'],
-                  ['ALL', 'Tất cả ngày'],
+                  ['UPCOMING', tr(lang, 'filterUpcoming')],
+                  ['RECENT_24H', tr(lang, 'filterRecent24h')],
+                  ['TODAY', tr(lang, 'filterToday')],
+                  ['TOMORROW', tr(lang, 'filterTomorrow')],
+                  ['ALL', tr(lang, 'filterAllDays')],
                 ] as [DateFilter, string][]).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setDateFilter(key)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${
                       dateFilter === key
                         ? 'bg-slate-100 text-slate-900'
                         : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
@@ -299,32 +363,32 @@ export function MatchesDashboard({
                 <button
                   type="button"
                   onClick={() => setOnlySharp((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${
                     onlySharp
                       ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
                       : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-emerald-500/40'
                   }`}
                 >
-                  <TrendingUp className="h-4 w-4" />
-                  Tín hiệu mạnh
+                  <TrendingUp className="h-3.5 w-3.5" />
+                  {tr(lang, 'filterStrongOnly')}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSortBy((s) => (s === 'KICKOFF' ? 'SIGNAL' : 'KICKOFF'))}
-                  className="rounded-lg border border-slate-700 bg-panelSoft px-3 py-1.5 text-xs font-semibold text-silver hover:border-gold/50 sm:text-sm"
+                  className="rounded-lg border border-slate-700 bg-panelSoft px-2.5 py-1.5 text-xs font-semibold text-silver hover:border-gold/50 sm:px-3 sm:text-sm"
                 >
-                  Xếp: {sortBy === 'KICKOFF' ? 'Giờ đá' : 'Độ mạnh tín hiệu'}
+                  {tr(lang, 'sortLabel')}: {sortBy === 'KICKOFF' ? tr(lang, 'sortKickoff') : tr(lang, 'sortSignal')}
                 </button>
               </div>
 
-              <div className="relative w-full sm:w-64">
+              <div className="relative w-full sm:w-60">
                 <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Tìm đội hoặc giải..."
+                  placeholder={tr(lang, 'searchPlaceholder')}
                   className="w-full rounded-xl border border-slate-700/80 bg-obsidian/90 py-2 pl-9 pr-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-gold/50 focus:outline-none"
                 />
               </div>
@@ -334,16 +398,16 @@ export function MatchesDashboard({
           {/* Status row */}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 sm:text-sm">
             <span>
-              Hiển thị <strong className="text-slate-100">{filtered.length}</strong> trận
+              {tr(lang, 'showing')} <strong className="text-slate-100">{filtered.length}</strong> {tr(lang, 'matchesUnit')}
             </span>
             <span className="inline-flex items-center gap-1.5">
               {paywallEnabled ? (
                 <>
-                  <Lock className="h-3.5 w-3.5 text-gold" /> Đang bật chế độ khóa VIP
+                  <Lock className="h-3.5 w-3.5 text-gold" /> {tr(lang, 'paywallOn')}
                 </>
               ) : (
                 <>
-                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> Chế độ kiểm tra (mở toàn bộ thông số)
+                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> {tr(lang, 'paywallOff')}
                 </>
               )}
             </span>
@@ -353,12 +417,10 @@ export function MatchesDashboard({
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-700 bg-panel/60 px-6 py-12 text-center">
               <p className="mb-2 text-base font-semibold text-silver">
-                {matches.length === 0
-                  ? 'Chưa có trận đấu nào được đồng bộ lên web'
-                  : 'Không có trận nào khớp bộ lọc hiện tại'}
+                {matches.length === 0 ? tr(lang, 'noMatchesDb') : tr(lang, 'noMatchesFilter')}
               </p>
               <p className="mx-auto max-w-md text-sm leading-relaxed text-slate-400">
-                Thử bấm &quot;Tất cả ngày&quot; hoặc tắt bộ lọc &quot;Tín hiệu mạnh&quot; để xem toàn bộ danh sách trận đang lưu trong hệ thống.
+                {tr(lang, 'noMatchesHint')}
               </p>
             </div>
           ) : (
@@ -372,6 +434,7 @@ export function MatchesDashboard({
                   hasBookMap={bookMapKeySet.has(m.match_key)}
                   onOpenBookMap={() => openBookMapForMatch(m.match_key)}
                   paywallEnabled={paywallEnabled}
+                  lang={lang}
                 />
               ))}
             </div>
@@ -381,7 +444,7 @@ export function MatchesDashboard({
 
       {/* Footer */}
       <footer className="mt-12 border-t border-slate-800/80 pt-5 text-center text-xs text-slate-500 sm:text-sm">
-        Sir Handicap — Dữ liệu thể thao &amp; Market Book Map
+        {tr(lang, 'footerText')}
       </footer>
     </div>
   );
@@ -399,7 +462,7 @@ function KpiCard({
   accent?: 'emerald' | 'gold';
 }) {
   return (
-    <div className="rounded-xl border border-slate-800/90 bg-panel/85 px-4 py-3">
+    <div className="rounded-xl border border-slate-800/90 bg-panel/85 px-3.5 py-3">
       <div className="text-xs font-medium text-slate-400">{label}</div>
       <div
         className={`mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl ${
@@ -424,6 +487,7 @@ function MatchCard({
   hasBookMap,
   onOpenBookMap,
   paywallEnabled,
+  lang,
 }: {
   match: MatchRow;
   isOpen: boolean;
@@ -431,8 +495,10 @@ function MatchCard({
   hasBookMap: boolean;
   onOpenBookMap: () => void;
   paywallEnabled: boolean;
+  lang: Lang;
 }) {
-  const sp = SPORT_LABELS[match.sport];
+  const sportIcon = match.sport === 'SOCCER' ? '⚽' : match.sport === 'NBA' ? '🏀' : '🏈';
+  const sportName = match.sport === 'SOCCER' ? tr(lang, 'filterSoccer') : match.sport;
   const tier = tierMeta(match.signal_tier);
   const t = match.teaser_data || {};
   const v = match.vip_data;
@@ -444,13 +510,12 @@ function MatchCard({
   const awayFull = formatTeamFull(match.sport, match.away_team);
   const matchupTitle = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
 
-  // Bóng đá: chỉ lấy 1 tỷ lệ tham khảo, ưu tiên 1xBet -> Pinnacle (không ghi tên nhà cái)
   const refOdds = t.odds_1x || t.odds_pin || null;
   const refO25 = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
   const refFav = v?.fav_1x || v?.fav_pin || '';
   const refFavOdds = v?.fav_1x ? v?.fav_odds_1x : v?.fav_odds_pin;
   const refLabelsRaw = v?.labels_1x || v?.labels_pin || v?.detail || '';
-  const refSignalLabel = sanitizeSoccerSignalLabel(refLabelsRaw);
+  const refSignalLabel = translateSoccerSignal(lang, refLabelsRaw);
 
   const sEval = v?.soccer_eval || null;
 
@@ -464,7 +529,7 @@ function MatchCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 sm:text-sm">
             <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-0.5 font-semibold text-silver">
-              {sp.icon} {sp.name}
+              {sportIcon} {sportName}
             </span>
             {match.league && match.league !== match.sport && (
               <span className="max-w-[240px] truncate font-medium text-slate-300">
@@ -478,18 +543,18 @@ function MatchCard({
           </div>
 
           <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${tier.cls}`}>
-            {tier.label}
+            {translateTierLabel(lang, match.signal_tier)}
           </span>
         </div>
 
         <div className="mt-2.5 flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-white sm:text-xl">
+            <h2 className="text-base font-bold text-white sm:text-xl">
               {matchupTitle}
             </h2>
             {r.score_ft && (
               <p className="mt-1 text-sm font-semibold text-goldSoft">
-                Kết quả FT: {r.score_ft}
+                FT: {r.score_ft}
                 {r.btts ? ` · BTTS: ${r.btts}` : ''}
                 {r.over25 ? ` · Over 2.5: ${r.over25}` : ''}
               </p>
@@ -498,7 +563,7 @@ function MatchCard({
 
           <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400 sm:text-sm">
             <span className="hidden sm:inline">
-              {isOpen ? 'Thu gọn' : isLocked ? 'Xem trước' : 'Chi tiết thông số'}
+              {isOpen ? tr(lang, 'collapse') : isLocked ? tr(lang, 'preview') : tr(lang, 'details')}
             </span>
             {isOpen ? (
               <ChevronUp className="h-5 w-5 text-goldSoft" />
@@ -545,12 +610,12 @@ function MatchCard({
                   : 'border-slate-700 bg-slate-800/80 text-slate-300'
               }`}
             >
-              Over 2.5: {sEval.o25_verdict === 'PASS' ? 'Đạt chuẩn' : sEval.o25_verdict === 'PASS LỎNG' ? 'Cân nhắc' : 'Bỏ qua'}
+              {translateSoccerO25Verdict(lang, sEval.o25_verdict)}
             </span>
           )}
           {t.poly_vol60 ? (
             <span className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-sky-200">
-              Polymarket {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví)
+              Polymarket {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
             </span>
           ) : null}
           {t.top2_summary && (
@@ -573,10 +638,10 @@ function MatchCard({
             <div className="flex flex-col items-center justify-center rounded-xl border border-gold/30 bg-gold/5 px-4 py-6 text-center">
               <Lock className="mb-2 h-5 w-5 text-gold" />
               <p className="text-base font-semibold text-goldSoft">
-                Nội dung VIP đã được khóa trên máy chủ
+                {tr(lang, 'vipLockedTitle')}
               </p>
               <p className="mt-1 max-w-md text-sm text-slate-400">
-                Kèo chốt, tỉ lệ Over 2.5, thông số Tài/Xỉu &amp; Asian Handicap và mô phỏng NBA chỉ mở cho thành viên VIP.
+                {tr(lang, 'vipLockedDesc')}
               </p>
             </div>
           ) : (
@@ -584,7 +649,7 @@ function MatchCard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-sm font-bold text-goldSoft">
                   <ShieldCheck className="h-4 w-4" />
-                  Chi tiết dữ liệu phân tích
+                  {tr(lang, 'vipSectionTitle')}
                 </div>
                 {hasBookMap && (
                   <button
@@ -592,7 +657,7 @@ function MatchCard({
                     onClick={onOpenBookMap}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-gold/50 bg-gold/15 px-3 py-1.5 text-xs font-semibold text-goldSoft transition hover:bg-gold/25"
                   >
-                    Mở Book Map trận này
+                    {tr(lang, 'openBookMapBtn')}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 )}
@@ -600,28 +665,31 @@ function MatchCard({
 
               {isSoccer ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InfoBox title="Thông số 1X2 & Over 2.5">
+                  <InfoBox title={tr(lang, 'soccerBox1')}>
                     <div>
-                      • Tỉ lệ Over 2.5:{' '}
+                      • {tr(lang, 'soccerO25Prob')}:{' '}
                       <strong className="text-goldSoft">
                         {refO25 != null ? `${refO25}%` : '—'}
                       </strong>
-                      {refFav ? ` · Cửa trên: ${refFav === 'Home' ? homeFull : awayFull} (${formatDecimal(refFavOdds)})` : ''}
+                      {refFav
+                        ? ` · ${tr(lang, 'soccerFav')}: ${refFav === 'Home' ? homeFull : awayFull} (${formatDecimal(refFavOdds)})`
+                        : ''}
                     </div>
                     {refSignalLabel && (
                       <div>
-                        • Gợi ý thị trường: <span className="text-emerald-300 font-semibold">{refSignalLabel}</span>
+                        • {tr(lang, 'soccerMarketHint')}:{' '}
+                        <span className="text-emerald-300 font-semibold">{refSignalLabel}</span>
                       </div>
                     )}
                     {t.poly_vol60 ? (
                       <div>
-                        • Dòng tiền Polymarket: {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} ví)
+                        • {tr(lang, 'soccerPolyFlow')}: {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
                         {t.poly_move ? ` · ${t.poly_move}` : ''}
                       </div>
                     ) : null}
                   </InfoBox>
 
-                  <InfoBox title="Phân tích Over 2.5 & Asian Handicap">
+                  <InfoBox title={tr(lang, 'soccerBox2')}>
                     {sEval ? (
                       <div className="space-y-2">
                         <div>
@@ -635,51 +703,51 @@ function MatchCard({
                                 : 'text-slate-300'
                             }
                           >
-                            {sEval.o25_label}
+                            {translateSoccerO25Verdict(lang, sEval.o25_verdict)}
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-2 text-xs">
                           <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
                             <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xg)}`} />
-                            Tổng xG: <strong>{sEval.tong_xg}</strong>
+                            xG: <strong>{sEval.tong_xg}</strong>
                           </span>
                           <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
                             <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xga)}`} />
-                            Tổng xGA: <strong>{sEval.tong_xga}</strong>
+                            xGA: <strong>{sEval.tong_xga}</strong>
                           </span>
                           <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
                             <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.cs)}`} />
-                            Tổng CS: <strong>{sEval.tong_cs}%</strong>
+                            CS: <strong>{sEval.tong_cs}%</strong>
                           </span>
                           <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
                             <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.fts)}`} />
-                            Tổng FTS: <strong>{sEval.tong_fts}%</strong>
+                            FTS: <strong>{sEval.tong_fts}%</strong>
                           </span>
                         </div>
                         <div>
-                          • <strong>Asian Handicap:</strong> Kèo hợp lý <strong>{sEval.fair_ah}</strong>
+                          • <strong>Asian Handicap:</strong> {tr(lang, 'soccerFairAh')} <strong>{sEval.fair_ah}</strong>
                           {sEval.ah_line !== null
-                            ? ` · Thị trường ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${sEval.ah_verdict}`
+                            ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${sEval.ah_verdict}`
                             : ` → ${sEval.ah_verdict}`}
                         </div>
                         {sEval.deep_trap && (
                           <div className="text-xs font-semibold text-rose-300">
-                            ⚠️ Cảnh báo kèo chấp sâu (Deep Trap) — cần thận trọng khi chọn cửa dưới.
+                            ⚠️ {tr(lang, 'soccerDeepTrap')}
                           </div>
                         )}
                       </div>
                     ) : (
                       <>
-                        <div>• Over 2.5: <strong>{v?.quant_ou || 'Đang chờ duyệt thông số'}</strong></div>
-                        <div>• Asian Handicap: <strong>{v?.quant_ah || 'Đang chờ duyệt thông số'}</strong></div>
-                        {v?.note_sbobet && <div className="text-amber-200">• Ghi chú: {v.note_sbobet}</div>}
+                        <div>• Over 2.5: <strong>{v?.quant_ou || tr(lang, 'soccerPending')}</strong></div>
+                        <div>• Asian Handicap: <strong>{v?.quant_ah || tr(lang, 'soccerPending')}</strong></div>
+                        {v?.note_sbobet && <div className="text-amber-200">• {tr(lang, 'note')}: {v.note_sbobet}</div>}
                       </>
                     )}
                   </InfoBox>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InfoBox title="Mô phỏng / Fair Line & Edge">
+                  <InfoBox title={tr(lang, 'usBox1')}>
                     <div>
                       • Model Spread: <strong>{formatSigned(v?.model_spread)}</strong> | Edge:{' '}
                       <strong className="text-goldSoft">{formatSigned(v?.edge_spd)}</strong>
@@ -689,15 +757,15 @@ function MatchCard({
                       <strong className="text-goldSoft">{formatSigned(v?.edge_tot)}</strong>
                     </div>
                     <div>
-                      • Xác suất {homeFull} thắng: <strong>{formatPct(v?.home_win_prob)}</strong>
-                      {v?.proj_away && v?.proj_home ? ` · Dự kiến: ${v.proj_away}–${v.proj_home}` : ''}
+                      • {tr(lang, 'homeWinProb')} {homeFull}: <strong>{formatPct(v?.home_win_prob)}</strong>
+                      {v?.proj_away && v?.proj_home ? ` · ${tr(lang, 'projScore')}: ${v.proj_away}–${v.proj_home}` : ''}
                     </div>
-                    {v?.sim_id && <div>• Mã mô phỏng: <span className="text-slate-300">{v.sim_id}</span></div>}
+                    {v?.sim_id && <div>• {tr(lang, 'simId')}: <span className="text-slate-300">{v.sim_id}</span></div>}
                   </InfoBox>
 
-                  <InfoBox title="Betting Splits, Polymarket & Vegas Needs">
-                    <div>• Spread Splits ({homeFull}): {formatPct(v?.spd_bets_home)} vé / {formatPct(v?.spd_money_home)} tiền</div>
-                    <div>• Total Splits (Over): {formatPct(v?.tot_bets_over)} vé / {formatPct(v?.tot_money_over)} tiền</div>
+                  <InfoBox title={tr(lang, 'usBox2')}>
+                    <div>• Spread Splits ({homeFull}): {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)} {tr(lang, 'money')}</div>
+                    <div>• Total Splits (Over): {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)} {tr(lang, 'money')}</div>
                     <div>
                       • Polymarket: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}{' '}
                       {t.poly_odds_dec ? `· Odds ${t.poly_odds_dec}` : ''}
@@ -721,10 +789,10 @@ function MatchCard({
 
               {(t.lineup_status || v?.inactives_t90 || v?.note_tay || v?.delta_note) && (
                 <div className="rounded-xl border border-slate-800 bg-panelSoft/60 px-3.5 py-2.5 text-slate-300">
-                  {t.lineup_status && <div>• Đội hình: {t.lineup_status}</div>}
+                  {t.lineup_status && <div>• {tr(lang, 'lineup')}: {t.lineup_status}</div>}
                   {v?.inactives_t90 && <div>• Inactives T-90: {v.inactives_t90}</div>}
-                  {v?.note_tay && <div>• Ghi chú: {v.note_tay}</div>}
-                  {v?.delta_note && <div>• Ghi chú chênh lệch: {v.delta_note}</div>}
+                  {v?.note_tay && <div>• {tr(lang, 'note')}: {v.note_tay}</div>}
+                  {v?.delta_note && <div>• {tr(lang, 'deltaNote')}: {v.delta_note}</div>}
                 </div>
               )}
             </div>

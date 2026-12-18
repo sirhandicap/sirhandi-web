@@ -30,10 +30,14 @@ function toIsoOrNull(val: unknown): string | null {
 
 function normName(s: string): string {
   return String(s || '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/[øØ]/g, 'o')
+    .replace(/ß/g, 'ss')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\b(fc|sc|cf|ac|afc|club|utd|united|city)\b/g, ' ')
+    .replace(/\b(fc|sc|cf|ac|afc|club|kks|pfc|sk|utd|united|city)\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -45,6 +49,35 @@ function teamsClose(a: string, b: string): boolean {
   if (na === nb || na.includes(nb) || nb.includes(na)) return true;
   const wa = na.split(' ').filter((w) => w.length >= 4);
   return wa.length > 0 && wa.every((w) => nb.includes(w));
+}
+
+/** Tạo bản snapshot phẳng (không chứa lồng pregame_snapshot / ingame_current) */
+function makeFlatSnapshot(
+  capturedAt: string,
+  totalStake: number,
+  venues: unknown[],
+  matrix2d: Record<string, unknown>,
+  summary: Record<string, unknown>
+): Record<string, unknown> {
+  const cleanSummary = { ...summary };
+  delete cleanSummary.snapshot_status;
+  delete cleanSummary.pregame_frozen_at;
+  delete cleanSummary.ingame_updated_at;
+  delete cleanSummary.ingame_stake_delta;
+
+  return {
+    captured_at: capturedAt,
+    total_stake_usd: Number(totalStake) || 0,
+    venues: Array.isArray(venues) ? venues : [],
+    grid_4x4: matrix2d.grid_4x4 ?? null,
+    dynamic: matrix2d.dynamic ?? null,
+    static_grid: matrix2d.static_grid ?? null,
+    line: matrix2d.line ?? null,
+    pl: matrix2d.pl ?? null,
+    ou: matrix2d.ou ?? null,
+    dc_grid: matrix2d.dc_grid ?? null,
+    summary: cleanSummary,
+  };
 }
 
 export async function POST(req: NextRequest) {
@@ -85,7 +118,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   // Chế độ phụ: cập nhật Top 2 Check từ project Odds_o25 mà không tạo trận trùng
   if (body.action === 'enrich_top2' && Array.isArray(body.items)) {
@@ -122,8 +156,8 @@ export async function POST(req: NextRequest) {
       });
 
       if (!match) continue;
-      const newTeaser = { ...(match.teaser_data as Record<string, unknown> || {}), top2_summary: summary };
-      const newVip = { ...(match.vip_data as Record<string, unknown> || {}), top2_detail: detail };
+      const newTeaser = { ...((match.teaser_data as Record<string, unknown>) || {}), top2_summary: summary };
+      const newVip = { ...((match.vip_data as Record<string, unknown>) || {}), top2_detail: detail };
 
       const { error: updErr } = await supabase
         .from('matches')
@@ -133,10 +167,11 @@ export async function POST(req: NextRequest) {
       if (!updErr) updated++;
     }
 
+    revalidatePath('/');
     return NextResponse.json({ ok: true, action: 'enrich_top2', updated });
   }
 
-  // Chế độ chính: upsert matches + book_maps
+  // Chế độ chính: upsert matches + book_maps (có đóng băng Snapshot Trước trận)
   const rawMatches = Array.isArray(body.matches) ? body.matches : [];
   const rawBookMaps = Array.isArray(body.book_maps) ? body.book_maps : [];
 
@@ -169,7 +204,7 @@ export async function POST(req: NextRequest) {
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  // Giữ nguyên kết quả chấm công thức bóng đá (soccer_eval) đã duyệt trên /admin/soccer
+  // Bảo toàn kết quả soccer_eval đã duyệt ở /admin/soccer
   const incomingKeys = cleanMatches.map((m) => m.match_key);
   const existingEvalMap = new Map<string, { vip: Record<string, unknown>; tier: string }>();
   for (let i = 0; i < incomingKeys.length; i += 100) {
@@ -214,7 +249,6 @@ export async function POST(req: NextRequest) {
 
   let bookMapsUpserted = 0;
   if (rawBookMaps.length > 0) {
-    // Chỉ ghi book_maps cho những match_key đang tồn tại trong matches (tránh lỗi khóa ngoại)
     const candidateKeys = Array.from(
       new Set(
         rawBookMaps
@@ -223,28 +257,119 @@ export async function POST(req: NextRequest) {
       )
     );
 
-    const { data: existingRows } = await supabase
-      .from('matches')
-      .select('match_key')
-      .in('match_key', candidateKeys);
+    const [{ data: existingMatchRows }, { data: existingBmRows }] = await Promise.all([
+      supabase.from('matches').select('match_key, kickoff_at').in('match_key', candidateKeys),
+      supabase
+        .from('book_maps')
+        .select('match_key, total_stake_usd, venues, matrix_2d, summary, updated_at')
+        .in('match_key', candidateKeys),
+    ]);
 
-    const validKeySet = new Set((existingRows || []).map((r) => r.match_key));
+    const kickoffByKey = new Map<string, number | null>();
+    for (const r of existingMatchRows || []) {
+      const ms = r.kickoff_at ? Date.parse(r.kickoff_at) : NaN;
+      kickoffByKey.set(r.match_key, Number.isNaN(ms) ? null : ms);
+    }
+
+    const prevBmByKey = new Map<string, Record<string, unknown>>();
+    for (const r of existingBmRows || []) {
+      prevBmByKey.set(r.match_key, r as Record<string, unknown>);
+    }
 
     const cleanBookMaps = rawBookMaps
       .map((bm) => {
         const item = bm as Record<string, unknown>;
         const matchKey = String(item.match_key || '').trim();
         const sport = String(item.sport || '').trim().toUpperCase();
-        if (!matchKey || !VALID_SPORTS.has(sport) || !validKeySet.has(matchKey)) return null;
+        if (!matchKey || !VALID_SPORTS.has(sport) || !kickoffByKey.has(matchKey)) return null;
+
+        const incomingStake = Number(item.total_stake_usd) || 0;
+        const incomingVenues = Array.isArray(item.venues) ? item.venues : [];
+        const incomingMatrix =
+          item.matrix_2d && typeof item.matrix_2d === 'object'
+            ? { ...(item.matrix_2d as Record<string, unknown>) }
+            : {};
+        const incomingSummary =
+          item.summary && typeof item.summary === 'object'
+            ? { ...(item.summary as Record<string, unknown>) }
+            : {};
+
+        // Loại bỏ trường snapshot lồng nếu client vô tình gửi
+        delete incomingMatrix.pregame_snapshot;
+        delete incomingMatrix.ingame_current;
+
+        const koMs = kickoffByKey.get(matchKey);
+        const hasStarted = koMs !== null && koMs !== undefined && nowMs >= koMs;
+        const prevRow = prevBmByKey.get(matchKey);
+        const prevMatrix =
+          prevRow && prevRow.matrix_2d && typeof prevRow.matrix_2d === 'object'
+            ? (prevRow.matrix_2d as Record<string, unknown>)
+            : null;
+
+        const incomingSnap = makeFlatSnapshot(
+          nowIso,
+          incomingStake,
+          incomingVenues,
+          incomingMatrix,
+          incomingSummary
+        );
+
+        let finalMatrix: Record<string, unknown>;
+        let finalSummary: Record<string, unknown>;
+
+        if (!hasStarted) {
+          // TRƯỚC GIỜ BÓNG LĂN: luôn cập nhật bản pregame_snapshot mới nhất
+          finalMatrix = {
+            ...incomingMatrix,
+            pregame_snapshot: incomingSnap,
+            ingame_current: null,
+          };
+          finalSummary = {
+            ...incomingSummary,
+            snapshot_status: 'PREGAME_LIVE',
+            pregame_frozen_at: null,
+            ingame_updated_at: null,
+            ingame_stake_delta: 0,
+          };
+        } else {
+          // ĐÃ VÀO TRẬN: ĐÓNG BĂNG pregame_snapshot (không bao giờ ghi đè), ghi cộng dồn vào ingame_current
+          let frozenSnap: Record<string, unknown>;
+          if (prevMatrix && prevMatrix.pregame_snapshot && typeof prevMatrix.pregame_snapshot === 'object') {
+            frozenSnap = prevMatrix.pregame_snapshot as Record<string, unknown>;
+          } else if (prevRow) {
+            frozenSnap = makeFlatSnapshot(
+              String(prevRow.updated_at || nowIso),
+              Number(prevRow.total_stake_usd) || 0,
+              Array.isArray(prevRow.venues) ? prevRow.venues : [],
+              prevMatrix || {},
+              (prevRow.summary as Record<string, unknown>) || {}
+            );
+          } else {
+            frozenSnap = incomingSnap;
+          }
+
+          const frozenStake = Number(frozenSnap.total_stake_usd) || 0;
+          finalMatrix = {
+            ...incomingMatrix,
+            pregame_snapshot: frozenSnap,
+            ingame_current: incomingSnap,
+          };
+          finalSummary = {
+            ...incomingSummary,
+            snapshot_status: 'FROZEN_WITH_INGAME',
+            pregame_frozen_at: String(frozenSnap.captured_at || nowIso),
+            ingame_updated_at: nowIso,
+            ingame_stake_delta: Math.round(incomingStake - frozenStake),
+          };
+        }
+
         return {
           match_key: matchKey,
           sport,
-          total_stake_usd: Number(item.total_stake_usd) || 0,
-          venues: Array.isArray(item.venues) ? item.venues : [],
-          matrix_2d:
-            item.matrix_2d && typeof item.matrix_2d === 'object' ? item.matrix_2d : {},
-          summary:
-            item.summary && typeof item.summary === 'object' ? item.summary : {},
+          total_stake_usd: incomingStake,
+          venues: incomingVenues,
+          matrix_2d: finalMatrix,
+          summary: finalSummary,
           updated_at: nowIso,
         };
       })

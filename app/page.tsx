@@ -41,7 +41,6 @@ function deduplicateSoccerRows(rows: MatchRow[]): MatchRow[] {
       const prev = out[existingIdx];
       const winner = scoreRow(row) > scoreRow(prev) ? row : prev;
       const loser = winner === row ? prev : row;
-      // Gộp thêm kết quả soccer_eval nếu bản còn lại có mà bản thắng chưa có
       if (winner.vip_data && !winner.vip_data.soccer_eval && loser.vip_data?.soccer_eval) {
         winner.vip_data = { ...winner.vip_data, soccer_eval: loser.vip_data.soccer_eval };
       }
@@ -53,7 +52,10 @@ function deduplicateSoccerRows(rows: MatchRow[]): MatchRow[] {
 
 export default async function HomePage() {
   noStore();
-  const serverNowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const serverNowIso = new Date(nowMs).toISOString();
+  // Giữ trận từ 24 giờ trước trở đi để đối chiếu kết quả, tự động loại trận quá cũ
+  const cutoff24hIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
   const paywallEnabled = isPaywallEnabled();
   const supabase = getSupabaseAdmin();
 
@@ -77,13 +79,14 @@ export default async function HomePage() {
       .select(
         'match_key, sport, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, result_data, updated_at'
       )
+      .or(`kickoff_at.gte.${cutoff24hIso},kickoff_at.is.null`)
       .order('kickoff_at', { ascending: true, nullsFirst: false })
       .limit(250),
     supabase
       .from('book_maps')
       .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
       .order('total_stake_usd', { ascending: false })
-      .limit(120),
+      .limit(150),
   ]);
 
   if (matchErr) {
@@ -100,15 +103,18 @@ export default async function HomePage() {
     );
   }
 
-  const bookMaps: BookMapRow[] = (bmData || []).map((row) => ({
-    match_key: row.match_key,
-    sport: row.sport,
-    total_stake_usd: Number(row.total_stake_usd) || 0,
-    venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
-    matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
-    summary: (row.summary || {}) as BookMapRow['summary'],
-    updated_at: row.updated_at,
-  }));
+  const activeKeySet = new Set((matchData || []).map((r) => r.match_key));
+  const bookMaps: BookMapRow[] = (bmData || [])
+    .filter((row) => activeKeySet.has(row.match_key))
+    .map((row) => ({
+      match_key: row.match_key,
+      sport: row.sport,
+      total_stake_usd: Number(row.total_stake_usd) || 0,
+      venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
+      matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
+      summary: (row.summary || {}) as BookMapRow['summary'],
+      updated_at: row.updated_at,
+    }));
 
   const bmByKey = new Map<string, BookMapRow>();
   for (const bm of bookMaps) {
@@ -122,7 +128,6 @@ export default async function HomePage() {
     }
     const bm = bmByKey.get(row.match_key);
 
-    // Luôn tách bỏ lớp đánh giá nội bộ trước khi gửi xuống trang khách
     let safeVip: VipData | null = null;
     if (!paywallEnabled) {
       const rawVip = { ...((row.vip_data || {}) as VipData) };

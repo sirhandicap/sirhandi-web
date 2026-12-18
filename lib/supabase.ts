@@ -61,9 +61,8 @@ export interface VipData {
   quant_ah?: string;
   note_sbobet?: string;
   top2_detail?: string;
-  // Kết quả chấm công thức Over 2.5 & AH từ bảng duyệt /admin/soccer
   soccer_eval?: SoccerEvalPublic | null;
-  soccer_eval_internal?: SoccerEvalInternal | null; // Luôn cắt bỏ trước khi gửi xuống trang khách
+  soccer_eval_internal?: SoccerEvalInternal | null;
 }
 
 export interface ResultData {
@@ -78,6 +77,44 @@ export interface MatrixCell {
   min_pl?: number | null;
   max_pl?: number | null;
   valid: boolean;
+}
+
+export interface MarginalStat {
+  prob: number;
+  ev_pl: number | null;
+}
+
+export interface Grid4x4Matrix {
+  fav_team: string;
+  dog_team: string;
+  fav_spread: number | null;
+  total_line: number;
+  has_ml: boolean;
+  is_spread_mode: boolean;
+  rows: Array<{
+    key: string;
+    team_side: 'FAV' | 'DOG';
+    cover_side: 'FAV_COVER' | 'DOG_COVER';
+    range: string;
+    prob: number;
+  }>;
+  cols: Array<{
+    key: string;
+    side: 'UNDER' | 'OVER';
+    range: string;
+    prob: number;
+  }>;
+  cells: MatrixCell[][];
+  marginals: {
+    under: MarginalStat;
+    over: MarginalStat;
+    fav_cover: MarginalStat;
+    dog_cover: MarginalStat;
+    row_totals: MarginalStat[];
+    col_totals: MarginalStat[];
+  };
+  best_cell?: { r: number; c: number; ev_pl: number; prob: number } | null;
+  worst_cell?: { r: number; c: number; ev_pl: number; prob: number } | null;
 }
 
 export interface DynamicUsMatrix {
@@ -103,30 +140,11 @@ export interface StaticGridMatrix {
 }
 
 export interface SoccerDcGrid {
-  rows: Array<{ label: string; prob: number }>;
-  cols: Array<{ label: string; prob: number }>;
+  line?: number;
+  rows: Array<{ key?: string; label: string; prob: number }>;
+  cols: Array<{ key?: string; label: string; range?: string; prob: number }>;
   cells: Array<Array<{ prob: number; valid: boolean }>>;
   o25_pct?: number | null;
-}
-
-export interface BookMapMatrix2D {
-  type?: string;
-  fav_team?: string;
-  dog_team?: string;
-  fav_spread?: number | null;
-  total_line?: number | null;
-  has_ml?: boolean;
-  rows?: Array<{ key: string; label: string; short: string }>;
-  cols?: Array<{ key: string; label: string; range: string }>;
-  cells?: MatrixCell[][];
-  worst?: { label: string; ev_pl: number; prob: number } | null;
-  best?: { label: string; ev_pl: number; prob: number } | null;
-  dynamic?: DynamicUsMatrix | null;
-  static_grid?: StaticGridMatrix | null;
-  line?: number | null;
-  pl?: { H: number; X: number; A: number } | null;
-  ou?: { O: number; U: number } | null;
-  dc_grid?: SoccerDcGrid | null;
 }
 
 export interface VenueItem {
@@ -171,6 +189,49 @@ export interface BookMapSummary {
   pin_tot_under?: number | null;
   diag_status?: 'AGREE' | 'CONFLICT' | 'DEEP' | 'SINGLE' | string;
   diag_note?: string;
+  // Snapshot freeze metadata (set by /api/sync)
+  snapshot_status?: 'PREGAME_LIVE' | 'FROZEN_WITH_INGAME' | string;
+  pregame_frozen_at?: string | null;
+  ingame_updated_at?: string | null;
+  ingame_stake_delta?: number | null;
+}
+
+export interface BookMapSnapshot {
+  captured_at: string;
+  total_stake_usd: number;
+  venues: VenueItem[];
+  grid_4x4?: Grid4x4Matrix | null;
+  dynamic?: DynamicUsMatrix | null;
+  static_grid?: StaticGridMatrix | null;
+  line?: number | null;
+  pl?: { H: number; X: number; A: number } | null;
+  ou?: { O: number; U: number } | null;
+  dc_grid?: SoccerDcGrid | null;
+  summary: BookMapSummary;
+}
+
+export interface BookMapMatrix2D {
+  type?: string;
+  fav_team?: string;
+  dog_team?: string;
+  fav_spread?: number | null;
+  total_line?: number | null;
+  has_ml?: boolean;
+  rows?: Array<{ key: string; label: string; short: string }>;
+  cols?: Array<{ key: string; label: string; range: string }>;
+  cells?: MatrixCell[][];
+  worst?: { label: string; ev_pl: number; prob: number } | null;
+  best?: { label: string; ev_pl: number; prob: number } | null;
+  grid_4x4?: Grid4x4Matrix | null;
+  dynamic?: DynamicUsMatrix | null;
+  static_grid?: StaticGridMatrix | null;
+  line?: number | null;
+  pl?: { H: number; X: number; A: number } | null;
+  ou?: { O: number; U: number } | null;
+  dc_grid?: SoccerDcGrid | null;
+  // Snapshot layers (frozen at kickoff + live in-game cumulative)
+  pregame_snapshot?: BookMapSnapshot | null;
+  ingame_current?: BookMapSnapshot | null;
 }
 
 export interface BookMapRow {

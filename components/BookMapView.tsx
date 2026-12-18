@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef } from 'react';
 import type { BookMapRow, MatchRow } from '@/lib/supabase';
+import { tr, type Lang } from '@/lib/i18n';
 import { TreemapBoard, type BookMapItem } from './TreemapBoard';
 import { BookMapDetail } from './BookMapDetail';
 
@@ -11,6 +12,8 @@ interface Props {
   selectedKey: string | null;
   onSelectKey: (key: string) => void;
   paywallEnabled: boolean;
+  serverNowIso: string;
+  lang: Lang;
 }
 
 export function BookMapView({
@@ -19,6 +22,8 @@ export function BookMapView({
   selectedKey,
   onSelectKey,
   paywallEnabled,
+  serverNowIso,
+  lang,
 }: Props) {
   const detailRef = useRef<HTMLDivElement | null>(null);
 
@@ -59,12 +64,7 @@ export function BookMapView({
   if (items.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-700 bg-panel/70 px-6 py-12 text-center">
-        <p className="text-base font-semibold text-silver">
-          Chưa có dữ liệu Book Map trong Supabase
-        </p>
-        <p className="mx-auto mt-2 max-w-md text-sm text-slate-400">
-          Hãy cập nhật file Web_Sync_Hub.gs bản Phase 2 trong Apps Script rồi bấm Run hàm syncWebNow() để nạp đầy đủ Ma trận 2D và Bản đồ thị trường.
-        </p>
+        <p className="text-base font-semibold text-silver">{tr(lang, 'bmEmpty')}</p>
       </div>
     );
   }
@@ -75,6 +75,8 @@ export function BookMapView({
         items={items}
         selectedKey={activeItem?.match.match_key || null}
         onSelect={handleSelectFromMap}
+        serverNowIso={serverNowIso}
+        lang={lang}
       />
 
       {activeItem && (
@@ -84,6 +86,7 @@ export function BookMapView({
             match={activeItem.match}
             bookMap={activeItem.bookMap}
             paywallEnabled={paywallEnabled}
+            lang={lang}
           />
         </div>
       )}
