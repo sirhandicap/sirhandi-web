@@ -131,9 +131,25 @@ export default async function HomePage() {
   // Admin hoặc VIP còn hạn -> mở toàn bộ; Guest / Free -> chỉ mở các trận Admin gắn is_public = true
   const hasFullAccess = !paywallEnabled || Boolean(currentUser?.isVip);
 
+  const cutoffMs = nowMs - 24 * 3600 * 1000;
+  // Loại bỏ các trận trống giờ đá đã cũ quá 24h (theo updated_at) hoặc mang ngày quá khứ trong match_key
+  const freshMatchData = (matchData || []).filter((r) => {
+    const ko = r.kickoff_at ? Date.parse(String(r.kickoff_at)) : NaN;
+    if (!Number.isNaN(ko)) return ko >= cutoffMs;
+    const upd = r.updated_at ? Date.parse(String(r.updated_at)) : NaN;
+    if (!Number.isNaN(upd) && upd < cutoffMs) return false;
+    const keyStr = String(r.match_key || '');
+    const dm = keyStr.match(/_(20\d{2})(\d{2})(\d{2})_/);
+    if (dm) {
+      const keyDayEndMs = Date.parse(`${dm[1]}-${dm[2]}-${dm[3]}T23:59:59+07:00`);
+      if (!Number.isNaN(keyDayEndMs) && keyDayEndMs < cutoffMs) return false;
+    }
+    return true;
+  });
+
   const publicKeySet = new Set<string>();
   const activeKeySet = new Set<string>();
-  for (const r of matchData || []) {
+  for (const r of freshMatchData) {
     const key = String(r.match_key || '');
     if (!key) continue;
     activeKeySet.add(key);
@@ -180,7 +196,7 @@ export default async function HomePage() {
   }
 
   let latestUpdated: string | null = null;
-  const rawRows: MatchRow[] = (matchData || []).map((row) => {
+  const rawRows: MatchRow[] = freshMatchData.map((row) => {
     const updatedAt = String(row.updated_at || '');
     if (!latestUpdated || (updatedAt && updatedAt > latestUpdated)) {
       latestUpdated = updatedAt;

@@ -25,7 +25,6 @@ import type { PillarStatus } from '@/lib/soccerFormula';
 import {
   addDaysVN,
   formatDecimal,
-  formatKickoffVN,
   formatPct,
   formatSigned,
   formatUpdatedVN,
@@ -36,8 +35,10 @@ import {
 } from '@/lib/format';
 import { expandBettingText, formatTeamFull } from '@/lib/teams';
 import {
+  formatKickoffLabel,
   LANG_OPTIONS,
   tr,
+  translateDynamicText,
   translateSoccerO25Verdict,
   translateSoccerSignal,
   translateTierLabel,
@@ -142,11 +143,12 @@ export function MatchesDashboard({
         const dKey = getDateKeyVN(m.kickoff_at);
         if (dateFilter === 'TODAY' && dKey !== todayVN) return false;
         if (dateFilter === 'TOMORROW' && dKey !== tomorrowVN) return false;
-        if (dateFilter === 'UPCOMING' && !Number.isNaN(koMs) && koMs < nowMs - 3 * 3600000) {
-          return false;
+        if (dateFilter === 'UPCOMING') {
+          // Không cho trận trống giờ đá hoặc đã quá giờ bóng lăn > 3h vào tab Sắp đá
+          if (Number.isNaN(koMs) || koMs < nowMs - 3 * 3600000) return false;
         }
         if (dateFilter === 'RECENT_24H') {
-          if (Number.isNaN(koMs) || koMs > nowMs || koMs < nowMs - 24 * 3600000) {
+          if (!Number.isNaN(koMs) && (koMs > nowMs || koMs < nowMs - 24 * 3600000)) {
             return false;
           }
         }
@@ -218,14 +220,9 @@ export function MatchesDashboard({
         <div className="flex items-center gap-3">
           <BrandLogo size={48} />
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="bg-gradient-to-r from-goldSoft via-gold to-silver bg-clip-text text-lg font-extrabold tracking-tight text-transparent sm:text-2xl">
-                SIR HANDICAP
-              </h1>
-              <span className="rounded-md border border-gold/40 bg-gold/15 px-2 py-0.5 text-[11px] font-semibold text-goldSoft">
-                Book Map
-              </span>
-            </div>
+            <h1 className="bg-gradient-to-r from-goldSoft via-gold to-silver bg-clip-text text-lg font-extrabold tracking-tight text-transparent sm:text-2xl">
+              SIR HANDICAP
+            </h1>
             <p className="mt-0.5 text-xs text-silver/85 sm:text-sm">
               {tr(lang, 'brandSubtitle')}
             </p>
@@ -630,7 +627,7 @@ function MatchCard({
             )}
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5 text-slate-500" />
-              {formatKickoffVN(match.kickoff_at)} +07
+              {formatKickoffLabel(match.kickoff_at, lang)}
             </span>
           </div>
 
@@ -682,7 +679,7 @@ function MatchCard({
         <div className="mt-3 flex flex-wrap gap-2 text-xs sm:text-sm">
           {t.agreement && (
             <span className="rounded-lg border border-slate-700/80 bg-panelSoft px-2.5 py-1 text-slate-200">
-              {t.agreement}
+              {translateDynamicText(lang, t.agreement)}
             </span>
           )}
           {!isSoccer && t.spd_now !== undefined && t.spd_now !== null && t.spd_now !== '' && (
@@ -697,7 +694,7 @@ function MatchCard({
           )}
           {t.splits_flag && (
             <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-amber-200">
-              {expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team)}
+              {translateDynamicText(lang, expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team))}
             </span>
           )}
           {isSoccer && refOdds && (
@@ -725,7 +722,7 @@ function MatchCard({
           ) : null}
           {t.top2_summary && (
             <span className="rounded-lg border border-gold/30 bg-gold/10 px-2.5 py-1 text-goldSoft">
-              {t.top2_summary}
+              {translateDynamicText(lang, t.top2_summary)}
             </span>
           )}
           {match.book_map_stake ? (
@@ -842,8 +839,8 @@ function MatchCard({
                         <div>
                           • <strong>Asian Handicap:</strong> {tr(lang, 'soccerFairAh')} <strong>{sEval.fair_ah}</strong>
                           {sEval.ah_line !== null
-                            ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${sEval.ah_verdict}`
-                            : ` → ${sEval.ah_verdict}`}
+                            ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${translateDynamicText(lang, sEval.ah_verdict)}`
+                            : ` → ${translateDynamicText(lang, sEval.ah_verdict)}`}
                         </div>
                         {sEval.deep_trap && (
                           <div className="text-xs font-semibold text-rose-300">
@@ -889,11 +886,14 @@ function MatchCard({
                       <div className="text-emerald-300">
                         • Vegas Needs:{' '}
                         <strong>
-                          {expandBettingText(
-                            match.book_map_needs,
-                            match.sport,
-                            match.home_team,
-                            match.away_team
+                          {translateDynamicText(
+                            lang,
+                            expandBettingText(
+                              match.book_map_needs,
+                              match.sport,
+                              match.home_team,
+                              match.away_team
+                            )
                           )}
                         </strong>
                       </div>
@@ -904,7 +904,7 @@ function MatchCard({
 
               {(t.lineup_status || v?.inactives_t90 || v?.note_tay || v?.delta_note) && (
                 <div className="rounded-xl border border-slate-800 bg-panelSoft/60 px-3.5 py-2.5 text-slate-300">
-                  {t.lineup_status && <div>• {tr(lang, 'lineup')}: {t.lineup_status}</div>}
+                  {t.lineup_status && <div>• {tr(lang, 'lineup')}: {translateDynamicText(lang, t.lineup_status)}</div>}
                   {v?.inactives_t90 && <div>• Inactives T-90: {v.inactives_t90}</div>}
                   {v?.note_tay && <div>• {tr(lang, 'note')}: {v.note_tay}</div>}
                   {v?.delta_note && <div>• {tr(lang, 'deltaNote')}: {v.delta_note}</div>}

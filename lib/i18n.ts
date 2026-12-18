@@ -177,6 +177,7 @@ const DICT = {
     statusVipUnlocked: 'Tài khoản VIP · Mở khóa toàn bộ',
     statusAdminUnlocked: 'Quyền Admin · Mở khóa toàn bộ',
     statusFreeLimited: 'Gói Free · Xem công khai các trận Admin mở',
+    kickoffTbd: 'Chưa rõ giờ',
   },
   en: {
     brandSubtitle: 'Sports Analytics & Market Book Map',
@@ -342,6 +343,7 @@ const DICT = {
     statusVipUnlocked: 'VIP Active · Full Access',
     statusAdminUnlocked: 'Admin Mode · Full Access',
     statusFreeLimited: 'Free Tier · Viewing Public Matches',
+    kickoffTbd: 'TBD',
   },
   zh: {
     brandSubtitle: '体育数据分析 & 市场资金热力图',
@@ -507,6 +509,7 @@ const DICT = {
     statusVipUnlocked: 'VIP 会员 · 全部数据已解锁',
     statusAdminUnlocked: '管理员权限 · 全部数据已解锁',
     statusFreeLimited: '免费模式 · 仅展示公开场次',
+    kickoffTbd: '待定',
   },
 } as const;
 
@@ -600,4 +603,141 @@ export function translateSoccerDcRow(
   if (rowKey === 'AWAY_2P') return lang === 'en' ? `${a} 2+` : lang === 'zh' ? `${a} 赢2+` : `${a} +2+`;
   if (rowKey === 'AWAY_WIN') return `${a} ${tr(lang, 'winWord')}`;
   return rowKey;
+}
+
+export function formatKickoffLabel(iso: string | null, lang: Lang): string {
+  if (!iso) return tr(lang, 'kickoffTbd');
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return tr(lang, 'kickoffTbd');
+  const formatted = new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
+  return `${formatted} +07`;
+}
+
+/**
+ * Dịch các chuỗi động sinh ra từ Google Sheets / Hub / Vegas / SoccerEval
+ * sang EN hoặc 中文 giản thể để giao diện đa ngôn ngữ không bị sót tiếng Việt.
+ */
+export function translateDynamicText(lang: Lang, raw: string | null | undefined): string {
+  const s = String(raw || '').trim();
+  if (!s || lang === 'vi') return s;
+
+  let out = s;
+
+  if (lang === 'en') {
+    const exactMap: Record<string, string> = {
+      'Chờ': 'Pending',
+      'Đã xác nhận': 'Confirmed',
+      'Không có': 'None',
+      'Cân bằng': 'Balanced',
+      'Kèo sát — Bỏ qua': 'Tight Line — Skip',
+      'Tham khảo Betfair': 'Betfair reference',
+      'Theo dõi thanh khoản Betfair': 'Betfair Liquidity Watch',
+      'Các sàn đang dồn tiền vào cửa khác nhau.': 'Venues are split on different sides.',
+    };
+    if (exactMap[out]) return exactMap[out];
+
+    const rules: Array<[RegExp, string]> = [
+      [/Chỉ có 1X2 \(chờ đối chiếu\)/g, '1X2 Only (Pending Cross-check)'],
+      [/Một nguồn Poly/g, 'Single source: Polymarket'],
+      [/Một nguồn/g, 'Single source'],
+      [/Khác thị trường/g, 'Cross-market'],
+      [/1X2 Tài/g, '1X2 Over'],
+      [/Đồng thuận đa sàn/g, 'Multi-venue consensus'],
+      [/Đồng thuận dồn tiền/g, 'Consensus flow on'],
+      [/Đồng thuận/g, 'Consensus'],
+      [/Mâu thuẫn/g, 'Conflict'],
+      [/KIỂM DỮ LIỆU/g, 'Check Data'],
+      [/Betfair \(ước tính\)/g, 'Betfair (est.)'],
+      [/Betfair cần:/g, 'Betfair needs:'],
+      [/Kèo chấp sâu/g, 'Deep Handicap'],
+      [/— nên đọc theo kèo chấp, hạn chế đọc 1X2\./g, '— focus on Asian Handicap rather than 1X2.'],
+      [/Kèo sát — Bỏ qua/g, 'Tight Line — Skip'],
+      [/Value nhẹ/g, 'Slight Value'],
+      [/Cân bằng/g, 'Balanced'],
+      [/Không có/g, 'None'],
+      [/Under sâu/g, 'Deep Under'],
+      [/Under sát/g, 'Near Under'],
+      [/Over sát/g, 'Near Over'],
+      [/Over sâu/g, 'Deep Over'],
+      [/\bU xa\b/g, 'Deep Under'],
+      [/\bU sát\b/g, 'Near Under'],
+      [/\bO sát\b/g, 'Near Over'],
+      [/\bO xa\b/g, 'Deep Over'],
+      [/thắng, không cover/g, 'win (no cover)'],
+      [/thắng, k\.cover/g, 'win (no cover)'],
+      [/không cover/g, 'no cover'],
+      [/thắng \/ Hòa/g, 'win / Tie'],
+      [/thắng/g, 'win'],
+      [/Hòa/g, 'Draw'],
+      [/Tổng\s+/g, 'Total '],
+      [/Chưa rõ giờ/g, 'TBD'],
+      [/Đạt tiêu chuẩn Over 2\.5/g, 'Over 2.5 Pass'],
+      [/Cân nhắc Over 2\.5/g, 'Over 2.5 Lean'],
+      [/Bỏ qua Over 2\.5/g, 'Skip Over 2.5'],
+    ];
+    for (const [rx, rep] of rules) out = out.replace(rx, rep);
+    return out;
+  }
+
+  // Simplified Chinese (zh)
+  const exactZh: Record<string, string> = {
+    'Chờ': '待定',
+    'Đã xác nhận': '已确认',
+    'Không có': '无',
+    'Cân bằng': '盘口均衡',
+    'Kèo sát — Bỏ qua': '盘口贴合 — 跳过',
+    'Tham khảo Betfair': 'Betfair 参考',
+    'Theo dõi thanh khoản Betfair': 'Betfair 流动性追踪',
+    'Các sàn đang dồn tiền vào cửa khác nhau.': '各平台资金方向存在分歧。',
+  };
+  if (exactZh[out]) return exactZh[out];
+
+  const rulesZh: Array<[RegExp, string]> = [
+    [/Chỉ có 1X2 \(chờ đối chiếu\)/g, '仅1X2 (待交叉验证)'],
+    [/Một nguồn Poly/g, '单一来源: Polymarket'],
+    [/Một nguồn/g, '单一来源'],
+    [/Khác thị trường/g, '跨盘口'],
+    [/1X2 Tài/g, '1X2 大球'],
+    [/Đồng thuận đa sàn/g, '多平台资金一致'],
+    [/Đồng thuận dồn tiền/g, '资金一致倾向'],
+    [/Đồng thuận/g, '多源共振'],
+    [/Mâu thuẫn/g, '方向分歧'],
+    [/KIỂM DỮ LIỆU/g, '核对数据'],
+    [/Betfair \(ước tính\)/g, 'Betfair (估算)'],
+    [/Betfair cần:/g, 'Betfair 需要:'],
+    [/Kèo chấp sâu/g, '深盘'],
+    [/— nên đọc theo kèo chấp, hạn chế đọc 1X2\./g, '— 建议参考亚盘而非胜平负。'],
+    [/Kèo sát — Bỏ qua/g, '盘口贴合 — 跳过'],
+    [/Value nhẹ/g, '轻度价值'],
+    [/Cân bằng/g, '盘口均衡'],
+    [/Không có/g, '无'],
+    [/Under sâu/g, '深小分'],
+    [/Under sát/g, '浅小分'],
+    [/Over sát/g, '浅大分'],
+    [/Over sâu/g, '深大分'],
+    [/\bU xa\b/g, '深小分'],
+    [/\bU sát\b/g, '浅小分'],
+    [/\bO sát\b/g, '浅大分'],
+    [/\bO xa\b/g, '深大分'],
+    [/thắng, không cover/g, '胜但未赢盘'],
+    [/thắng, k\.cover/g, '胜但未赢盘'],
+    [/không cover/g, '未赢盘'],
+    [/thắng \/ Hòa/g, '胜 / 平'],
+    [/thắng/g, '胜'],
+    [/Hòa/g, '平局'],
+    [/Tổng\s+/g, '总分 '],
+    [/Chưa rõ giờ/g, '待定'],
+    [/Đạt tiêu chuẩn Over 2\.5/g, '大2.5球达标'],
+    [/Cân nhắc Over 2\.5/g, '大2.5球轻度关注'],
+    [/Bỏ qua Over 2\.5/g, '跳过大2.5球'],
+  ];
+  for (const [rx, rep] of rulesZh) out = out.replace(rx, rep);
+  return out;
 }

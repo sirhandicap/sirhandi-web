@@ -204,32 +204,59 @@ export async function POST(req: NextRequest) {
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  // Bảo toàn kết quả soccer_eval đã duyệt ở /admin/soccer
+  // Bảo toàn giờ đá (kickoff_at) đã lưu và kết quả soccer_eval đã duyệt ở /admin/soccer
   const incomingKeys = cleanMatches.map((m) => m.match_key);
-  const existingEvalMap = new Map<string, { vip: Record<string, unknown>; tier: string }>();
+  const existingPrevMap = new Map<
+    string,
+    { vip: Record<string, unknown>; tier: string; kickoff_at: string | null }
+  >();
   for (let i = 0; i < incomingKeys.length; i += 100) {
     const keyChunk = incomingKeys.slice(i, i + 100);
     const { data: prevRows } = await supabase
       .from('matches')
-      .select('match_key, vip_data, signal_tier')
+      .select('match_key, kickoff_at, vip_data, signal_tier')
       .in('match_key', keyChunk);
     for (const pr of prevRows || []) {
       const pv = (pr.vip_data || {}) as Record<string, unknown>;
-      if (pv.soccer_eval || pv.soccer_eval_internal) {
-        existingEvalMap.set(pr.match_key, { vip: pv, tier: String(pr.signal_tier || 'NONE') });
-      }
+      existingPrevMap.set(pr.match_key, {
+        vip: pv,
+        tier: String(pr.signal_tier || 'NONE'),
+        kickoff_at: pr.kickoff_at ? String(pr.kickoff_at) : null,
+      });
     }
   }
 
   const mergedMatches = cleanMatches.map((m) => {
-    const prev = existingEvalMap.get(m.match_key);
+    const prev = existingPrevMap.get(m.match_key);
     if (!prev) return m;
+
+    // Không bao giờ để kickoff_at = null ghi đè mất giờ đá đã biết trước đó
+    const finalKickoff = m.kickoff_at || prev.kickoff_at;
+    const koMs = finalKickoff ? Date.parse(finalKickoff) : NaN;
+    const finalStatus =
+      m.status === 'FINISHED'
+        ? 'FINISHED'
+        : !Number.isNaN(koMs) && koMs <= nowMs
+        ? 'LIVE_OR_DONE'
+        : m.status;
+
     const nextVip = { ...(m.vip_data as Record<string, unknown>) };
     if (prev.vip.soccer_eval) nextVip.soccer_eval = prev.vip.soccer_eval;
     if (prev.vip.soccer_eval_internal) nextVip.soccer_eval_internal = prev.vip.soccer_eval_internal;
     const rank = (t: string) => (t === 'SHARP' ? 3 : t === 'GOOD' ? 2 : t === 'WATCH' ? 1 : 0);
-    const bestTier = rank(prev.tier) > rank(m.signal_tier) ? prev.tier : m.signal_tier;
-    return { ...m, vip_data: nextVip, signal_tier: bestTier };
+    const bestTier =
+      (prev.vip.soccer_eval || prev.vip.soccer_eval_internal) &&
+      rank(prev.tier) > rank(m.signal_tier)
+        ? prev.tier
+        : m.signal_tier;
+
+    return {
+      ...m,
+      kickoff_at: finalKickoff,
+      status: finalStatus,
+      vip_data: nextVip,
+      signal_tier: bestTier,
+    };
   });
 
   let matchesUpserted = 0;

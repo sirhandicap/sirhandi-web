@@ -1,7 +1,7 @@
 import type { BookMapRow, MatchRow } from './supabase';
-import { formatKickoffVN, formatProbBadge, formatSigned, formatSignedUsd, formatUsd } from './format';
+import { formatProbBadge, formatSigned, formatSignedUsd, formatUsd } from './format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from './teams';
-import { tr, translate4x4RowLabel, translateColKey, type Lang } from './i18n';
+import { formatKickoffLabel, tr, translate4x4RowLabel, translateColKey, translateDynamicText, type Lang } from './i18n';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -126,15 +126,18 @@ export async function downloadMatchBookMapCard(
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 21px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`${match.league || bm.sport}  ·  ${formatKickoffVN(match.kickoff_at)} +07`, 44, 240);
+  ctx.fillText(`${match.league || bm.sport}  ·  ${formatKickoffLabel(match.kickoff_at, lang)}`, 44, 240);
 
   // Vegas Needs Summary Banner
   const sum = bm.summary || {};
-  const needsText = expandBettingText(
-    sum.vegas_needs || sum.diag_note || '—',
-    bm.sport,
-    match.home_team,
-    match.away_team
+  const needsText = translateDynamicText(
+    lang,
+    expandBettingText(
+      sum.vegas_needs || sum.diag_note || '—',
+      bm.sport,
+      match.home_team,
+      match.away_team
+    )
   );
   drawRoundedRect(ctx, 44, 262, W - 88, 86, 16);
   ctx.fillStyle = '#121C2E';

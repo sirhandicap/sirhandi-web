@@ -5,7 +5,7 @@ import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
 import { computeTreemap } from '@/lib/treemap';
 import { formatSignedUsd, formatUsd } from '@/lib/format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
-import { tr, type Lang } from '@/lib/i18n';
+import { tr, translateDynamicText, type Lang } from '@/lib/i18n';
 
 export interface BookMapItem {
   match: MatchRow;
@@ -66,11 +66,11 @@ export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang 
 
   const timeFiltered = useMemo(() => {
     if (timeScope === 'ALL24H') return items;
-    const liveOnly = items.filter((it) => {
+    // Không cho các trận thiếu giờ đá (kickoff_at = null) lọt vào danh sách Sắp đá / Đang đá
+    return items.filter((it) => {
       const koMs = it.match.kickoff_at ? Date.parse(it.match.kickoff_at) : NaN;
-      return Number.isNaN(koMs) || koMs >= nowMs - 3.5 * 3600000;
+      return !Number.isNaN(koMs) && koMs >= nowMs - 3.5 * 3600000;
     });
-    return liveOnly.length > 0 ? liveOnly : items;
   }, [items, timeScope, nowMs]);
 
   const scoped = useMemo(() => {
@@ -236,11 +236,14 @@ export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang 
                       ? `★ ${tr(lang, 'badgePublicFree')} · ${formatUsd(it.bookMap.total_stake_usd)}`
                       : mode === 'EXPOSURE'
                       ? `${tr(lang, 'bmLiquidity')} ${formatUsd(it.bookMap.total_stake_usd)}`
-                      : expandBettingText(
-                          it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || '',
-                          it.bookMap.sport,
-                          it.match.home_team,
-                          it.match.away_team
+                      : translateDynamicText(
+                          lang,
+                          expandBettingText(
+                            it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || '',
+                            it.bookMap.sport,
+                            it.match.home_team,
+                            it.match.away_team
+                          )
                         );
 
                     return (

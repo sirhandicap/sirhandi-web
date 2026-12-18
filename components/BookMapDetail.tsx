@@ -16,7 +16,6 @@ import {
 import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow } from '@/lib/supabase';
 import {
   formatDecimal,
-  formatKickoffVN,
   formatProbBadge,
   formatSigned,
   formatSignedUsd,
@@ -25,7 +24,7 @@ import {
   parsePctNumber,
 } from '@/lib/format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
-import { tr, type Lang } from '@/lib/i18n';
+import { formatKickoffLabel, tr, translateDynamicText, translateSoccerO25Verdict, type Lang } from '@/lib/i18n';
 import { MatrixHeatmap } from './MatrixHeatmap';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
@@ -107,12 +106,14 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
 
   const cleanOutcomeLabel = (raw?: string | null) => {
     const base = expandBettingText(raw, bookMap.sport, match.home_team, match.away_team);
-    if (isSoccer) return base;
-    return base
-      .replace(/Cửa trên/g, favShort)
-      .replace(/Cửa dưới/g, dogShort)
-      .replace(/^Chủ(?=\s|$)/g, homeShort)
-      .replace(/^Khách(?=\s|$)/g, awayShort);
+    const replaced = isSoccer
+      ? base
+      : base
+          .replace(/Cửa trên/g, favShort)
+          .replace(/Cửa dưới/g, dogShort)
+          .replace(/^Chủ(?=\s|$)/g, homeShort)
+          .replace(/^Khách(?=\s|$)/g, awayShort);
+    return translateDynamicText(lang, replaced);
   };
 
   const bestLabel = cleanOutcomeLabel(sum.best_label || dyn?.best?.label);
@@ -123,11 +124,14 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
   const worstPl = sum.worst_pl ?? grid4?.worst_cell?.ev_pl ?? dyn?.worst?.ev_pl ?? null;
   const worstProb = sum.worst_prob ?? grid4?.worst_cell?.prob ?? dyn?.worst?.prob ?? null;
 
-  const vegasNeedsDisplay = expandBettingText(
-    sum.vegas_needs || sum.diag_note || '—',
-    bookMap.sport,
-    match.home_team,
-    match.away_team
+  const vegasNeedsDisplay = translateDynamicText(
+    lang,
+    expandBettingText(
+      sum.vegas_needs || sum.diag_note || '—',
+      bookMap.sport,
+      match.home_team,
+      match.away_team
+    )
   );
 
   const spdBets = parsePctNumber(sum.spd_bets_home_pct ?? v?.spd_bets_home);
@@ -169,7 +173,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
           <Lock className="h-6 w-6 text-goldSoft" />
         </div>
         <div className="text-xs font-semibold text-slate-400">
-          {match.league || bookMap.sport} · {formatKickoffVN(match.kickoff_at)} +07 · {formatUsd(bookMap.total_stake_usd)}
+          {match.league || bookMap.sport} · {formatKickoffLabel(match.kickoff_at, lang)} · {formatUsd(bookMap.total_stake_usd)}
         </div>
         <h3 className="mt-1.5 text-xl font-bold text-white">{matchupTitle}</h3>
         <p className="mt-3 text-base font-bold text-goldSoft">{tr(lang, 'lockedBmTitle')}</p>
@@ -204,7 +208,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
             )}
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5" />
-              {formatKickoffVN(match.kickoff_at)} +07
+              {formatKickoffLabel(match.kickoff_at, lang)}
             </span>
           </div>
           <h3 className="mt-2 text-lg font-bold text-white sm:text-2xl">
@@ -299,11 +303,14 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
               ? `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
               : '—'
           }
-          sub={expandBettingText(
-            t.splits_flag || t.agreement || '—',
-            bookMap.sport,
-            match.home_team,
-            match.away_team
+          sub={translateDynamicText(
+            lang,
+            expandBettingText(
+              t.splits_flag || t.agreement || '—',
+              bookMap.sport,
+              match.home_team,
+              match.away_team
+            )
           )}
         />
         <SummaryTile
@@ -377,7 +384,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
                 : tr(lang, 'diagSingle')}
               :
             </strong>{' '}
-            {sum.diag_note}
+            {translateDynamicText(lang, sum.diag_note)}
           </div>
         </div>
       )}
@@ -416,7 +423,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
                 <tbody className="divide-y divide-slate-800/70">
                   {activeVenues.map((vn) => (
                     <tr key={vn.name}>
-                      <td className="py-2.5 pr-2 font-medium text-slate-100">{vn.name}</td>
+                      <td className="py-2.5 pr-2 font-medium text-slate-100">{translateDynamicText(lang, vn.name)}</td>
                       <td className="py-2.5 px-2 text-right font-semibold text-goldSoft">
                         {formatUsd(vn.stake_usd)}
                       </td>
@@ -489,8 +496,8 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
                   <div>• <strong>{tr(lang, 'soccerO25Prob')}:</strong> {refO25Pct != null ? `${refO25Pct}%` : '—'}</div>
                   {v?.soccer_eval ? (
                     <>
-                      <div>• <strong>Over 2.5:</strong> <strong className="text-emerald-300">{v.soccer_eval.o25_label}</strong></div>
-                      <div>• <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} · {v.soccer_eval.ah_verdict}</div>
+                      <div>• <strong>Over 2.5:</strong> <strong className="text-emerald-300">{translateSoccerO25Verdict(lang, v.soccer_eval.o25_verdict)}</strong></div>
+                      <div>• <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} · {translateDynamicText(lang, v.soccer_eval.ah_verdict)}</div>
                     </>
                   ) : (
                     <div>• <strong>Over 2.5 &amp; Handicap:</strong> {tr(lang, 'soccerPending')}</div>
