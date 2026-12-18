@@ -388,29 +388,32 @@ export async function downloadMatchBookMapCard(
       });
     });
   } else if (dyn && dyn.rows && dyn.cols && dyn.cells) {
+    const dynRows = dyn.rows;
+    const dynCols = dyn.cols;
+    const dynCells = dyn.cells;
     const startY = 420;
     const labelW = 225;
     const gridX = 44 + labelW;
     const gridW = W - 88 - labelW;
-    const colW = gridW / dyn.cols.length;
+    const colW = gridW / dynCols.length;
     const cellH = 115;
     const vals: number[] = [];
-    dyn.cells.forEach((r) => r.forEach((c) => { if (c.valid && c.ev_pl !== null) vals.push(Math.abs(c.ev_pl)); }));
+    dynCells.forEach((r) => r.forEach((c) => { if (c.valid && c.ev_pl !== null) vals.push(Math.abs(c.ev_pl)); }));
     const maxAbs = Math.max(1, ...vals);
 
-    dyn.cols.forEach((c, j) => {
+    dynCols.forEach((c, j) => {
       const lbl = c.range || translateColKey(lang, c.key, c.label);
       ctx.fillStyle = '#CBD5E1';
       ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
       ctx.fillText(lbl, gridX + j * colW + (colW - ctx.measureText(lbl).width) / 2, startY - 14);
     });
-    dyn.rows.forEach((r, i) => {
+    dynRows.forEach((r, i) => {
       const y = startY + i * cellH;
       ctx.fillStyle = '#E2E8F0';
       ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
       ctx.fillText(r.label.slice(0, 18), 46, y + cellH / 2 + 6);
-      dyn.cols.forEach((_, j) => {
-        const cell = dyn.cells[i]?.[j];
+      dynCols.forEach((_, j) => {
+        const cell = dynCells[i]?.[j];
         const x = gridX + j * colW + 4;
         drawRoundedRect(ctx, x, y + 4, colW - 8, cellH - 8, 12);
         if (!cell || !cell.valid || cell.ev_pl === null) {

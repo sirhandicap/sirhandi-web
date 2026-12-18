@@ -691,6 +691,10 @@ export function MatrixHeatmap({
     );
   }
 
+  const dynRows = dynMatrix.rows;
+  const dynCols = dynMatrix.cols;
+  const dynCells = dynMatrix.cells;
+
   const favCode = dynMatrix.fav_team || match.home_team;
   const dogCode = dynMatrix.dog_team || (favCode === match.home_team ? match.away_team : match.home_team);
   const favShort = formatTeamShort(bookMap.sport, favCode);
@@ -704,7 +708,7 @@ export function MatrixHeatmap({
   let bV = -Infinity;
   let wV = Infinity;
 
-  dynMatrix.cells.forEach((row, i) =>
+  dynCells.forEach((row, i) =>
     row.forEach((c, j) => {
       if (c.valid && c.ev_pl !== null) {
         dynVals.push(Math.abs(c.ev_pl));
@@ -755,7 +759,7 @@ export function MatrixHeatmap({
           <div className="pl-1 text-left text-[11px] font-semibold text-slate-400 sm:text-xs">
             {tr(lang, 'marginAxis')}
           </div>
-          {dynMatrix.cols.map((c) => (
+          {dynCols.map((c) => (
             <div key={c.key} className="px-0.5 py-1">
               <div className="truncate text-[11px] font-bold text-slate-100 sm:text-sm">
                 {c.range || translateColKey(lang, c.key, c.label)}
@@ -767,7 +771,7 @@ export function MatrixHeatmap({
           ))}
         </div>
 
-        {dynMatrix.rows.map((r, i) => (
+        {dynRows.map((r, i) => (
           <div
             key={r.key}
             className="grid grid-cols-[88px_repeat(4,minmax(0,1fr))] sm:grid-cols-[155px_repeat(4,minmax(0,1fr))] items-stretch gap-1 sm:gap-1.5"
@@ -775,8 +779,8 @@ export function MatrixHeatmap({
             <div className="flex items-center rounded-xl bg-panelSoft/80 px-2 py-2.5 text-[11px] font-bold leading-tight text-slate-100 sm:px-3 sm:text-sm">
               {mapDynRow(r.key, r.label)}
             </div>
-            {dynMatrix.cols.map((_, j) => {
-              const cell = dynMatrix.cells[i]?.[j];
+            {dynCols.map((_, j) => {
+              const cell = dynCells[i]?.[j];
               if (!cell || !cell.valid || cell.ev_pl === null) {
                 return (
                   <div
