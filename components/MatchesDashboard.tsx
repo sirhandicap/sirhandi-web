@@ -6,16 +6,21 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Crown,
+  Eye,
   LayoutGrid,
   ListFilter,
   Lock,
-  RefreshCw,
+  LogIn,
+  LogOut,
   Search,
+  Shield,
   ShieldCheck,
   TrendingUp,
   Unlock,
 } from 'lucide-react';
 import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
+import type { SessionUser } from '@/lib/auth';
 import type { PillarStatus } from '@/lib/soccerFormula';
 import {
   addDaysVN,
@@ -40,6 +45,7 @@ import {
 } from '@/lib/i18n';
 import { BrandLogo } from './BrandLogo';
 import { BookMapView } from './BookMapView';
+import { AuthModal } from './AuthModal';
 
 interface Props {
   matches: MatchRow[];
@@ -47,6 +53,7 @@ interface Props {
   lastUpdatedIso: string | null;
   serverNowIso: string;
   paywallEnabled: boolean;
+  currentUser: SessionUser | null;
   connected: boolean;
   errorMessage?: string | null;
 }
@@ -68,6 +75,7 @@ export function MatchesDashboard({
   lastUpdatedIso,
   serverNowIso,
   paywallEnabled,
+  currentUser,
   connected,
   errorMessage,
 }: Props) {
@@ -79,6 +87,9 @@ export function MatchesDashboard({
   const [dateFilter, setDateFilter] = useState<DateFilter>('UPCOMING');
   const [sortBy, setSortBy] = useState<SortBy>('KICKOFF');
   const [onlySharp, setOnlySharp] = useState(false);
+  const [onlyPublic, setOnlyPublic] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -110,10 +121,11 @@ export function MatchesDashboard({
   );
 
   const counts = useMemo(() => {
-    const c = { ALL: matches.length, SOCCER: 0, NBA: 0, NFL: 0, SHARP: 0 };
+    const c = { ALL: matches.length, SOCCER: 0, NBA: 0, NFL: 0, SHARP: 0, PUBLIC: 0 };
     for (const m of matches) {
       c[m.sport] = (c[m.sport] || 0) + 1;
       if (m.signal_tier === 'SHARP') c.SHARP++;
+      if (m.is_public) c.PUBLIC++;
     }
     return c;
   }, [matches]);
@@ -123,6 +135,7 @@ export function MatchesDashboard({
     const list = matches.filter((m) => {
       if (sport !== 'ALL' && m.sport !== sport) return false;
       if (onlySharp && m.signal_tier !== 'SHARP' && m.signal_tier !== 'GOOD') return false;
+      if (onlyPublic && !m.is_public) return false;
 
       if (dateFilter !== 'ALL') {
         const koMs = m.kickoff_at ? Date.parse(m.kickoff_at) : NaN;
@@ -160,8 +173,16 @@ export function MatchesDashboard({
         (a, b) => (Date.parse(b.kickoff_at || '') || 0) - (Date.parse(a.kickoff_at || '') || 0)
       );
     }
+    // Với khách / Free: đưa các trận Admin mở công khai (Free Pick) lên đầu danh sách cho dễ thấy
+    if (paywallEnabled && !currentUser?.isVip && !onlyPublic) {
+      return [...list].sort((a, b) => {
+        const pubDiff = (b.is_public ? 1 : 0) - (a.is_public ? 1 : 0);
+        if (pubDiff !== 0) return pubDiff;
+        return 0;
+      });
+    }
     return list;
-  }, [matches, sport, onlySharp, dateFilter, query, sortBy, todayVN, tomorrowVN, nowMs]);
+  }, [matches, sport, onlySharp, onlyPublic, dateFilter, query, sortBy, todayVN, tomorrowVN, nowMs, paywallEnabled, currentUser]);
 
   const toggleCard = (key: string) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -172,6 +193,23 @@ export function MatchesDashboard({
     setActiveTab('BOOKMAP');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      window.location.reload();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const vipDaysLeft = useMemo(() => {
+    if (!currentUser?.vipExpiresAt) return null;
+    const ms = Date.parse(currentUser.vipExpiresAt) - nowMs;
+    if (Number.isNaN(ms) || ms <= 0) return 0;
+    return Math.max(1, Math.ceil(ms / 86400000));
+  }, [currentUser, nowMs]);
 
   return (
     <div className="mx-auto max-w-6xl px-3 pb-16 pt-4 sm:px-6">
@@ -213,30 +251,54 @@ export function MatchesDashboard({
             ))}
           </div>
 
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
-              connected
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                connected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
-              }`}
-            />
-            {connected ? tr(lang, 'liveSync') : tr(lang, 'dbError')}
-          </span>
+          {!currentUser ? (
+            <button
+              type="button"
+              onClick={() => setAuthOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-gold/55 bg-gold/15 px-3 py-1.5 text-xs font-bold text-goldSoft transition hover:bg-gold/25"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              {tr(lang, 'authLoginBtn')}
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {currentUser.isAdmin ? (
+                <>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-gold/50 bg-gold/15 px-2.5 py-1 font-bold text-goldSoft">
+                    <Shield className="h-3 w-3" />
+                    {tr(lang, 'roleAdmin')}
+                  </span>
+                  <a
+                    href="/admin"
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-3 py-1 font-bold text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    {tr(lang, 'authAdminBtn')}
+                  </a>
+                </>
+              ) : currentUser.isVip ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 font-bold text-emerald-200">
+                  <Crown className="h-3 w-3" />
+                  {tr(lang, 'roleVip')}
+                  {vipDaysLeft !== null ? ` · ${vipDaysLeft} ${tr(lang, 'vipDaysLeft')}` : ''}
+                </span>
+              ) : (
+                <span className="rounded-full border border-slate-700 bg-panelSoft px-2.5 py-1 font-semibold text-silver">
+                  {tr(lang, 'roleFree')}
+                </span>
+              )}
 
-          <a
-            href="/api/health"
-            target="_blank"
-            rel="noreferrer"
-            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-slate-700 bg-panelSoft px-2.5 py-1 font-medium text-silver hover:border-gold/40 hover:text-goldSoft"
-          >
-            <RefreshCw className="h-3 w-3" />
-            Health
-          </a>
+              <button
+                type="button"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-obsidian px-2.5 py-1 font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-200"
+                title={currentUser.email}
+              >
+                <LogOut className="h-3 w-3" />
+                <span className="hidden sm:inline">{tr(lang, 'authLogoutBtn')}</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -308,6 +370,8 @@ export function MatchesDashboard({
           selectedKey={selectedBookMapKey}
           onSelectKey={setSelectedBookMapKey}
           paywallEnabled={paywallEnabled}
+          isLoggedIn={Boolean(currentUser)}
+          onOpenAuth={() => setAuthOpen(true)}
           serverNowIso={serverNowIso}
           lang={lang}
         />
@@ -360,6 +424,21 @@ export function MatchesDashboard({
                   </button>
                 ))}
 
+                {counts.PUBLIC > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyPublic((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${
+                      onlyPublic
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-emerald-500/40'
+                    }`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {tr(lang, 'filterPublicOnly')} ({counts.PUBLIC})
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setOnlySharp((v) => !v)}
@@ -401,13 +480,21 @@ export function MatchesDashboard({
               {tr(lang, 'showing')} <strong className="text-slate-100">{filtered.length}</strong> {tr(lang, 'matchesUnit')}
             </span>
             <span className="inline-flex items-center gap-1.5">
-              {paywallEnabled ? (
+              {!paywallEnabled ? (
                 <>
-                  <Lock className="h-3.5 w-3.5 text-gold" /> {tr(lang, 'paywallOn')}
+                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> {tr(lang, 'paywallOff')}
+                </>
+              ) : currentUser?.isAdmin ? (
+                <>
+                  <Shield className="h-3.5 w-3.5 text-goldSoft" /> {tr(lang, 'statusAdminUnlocked')}
+                </>
+              ) : currentUser?.isVip ? (
+                <>
+                  <Crown className="h-3.5 w-3.5 text-emerald-400" /> {tr(lang, 'statusVipUnlocked')}
                 </>
               ) : (
                 <>
-                  <Unlock className="h-3.5 w-3.5 text-emerald-400" /> {tr(lang, 'paywallOff')}
+                  <Lock className="h-3.5 w-3.5 text-gold" /> {tr(lang, 'statusFreeLimited')}
                 </>
               )}
             </span>
@@ -433,7 +520,8 @@ export function MatchesDashboard({
                   onToggle={() => toggleCard(m.match_key)}
                   hasBookMap={bookMapKeySet.has(m.match_key)}
                   onOpenBookMap={() => openBookMapForMatch(m.match_key)}
-                  paywallEnabled={paywallEnabled}
+                  isLoggedIn={Boolean(currentUser)}
+                  onOpenAuth={() => setAuthOpen(true)}
                   lang={lang}
                 />
               ))}
@@ -446,6 +534,8 @@ export function MatchesDashboard({
       <footer className="mt-12 border-t border-slate-800/80 pt-5 text-center text-xs text-slate-500 sm:text-sm">
         {tr(lang, 'footerText')}
       </footer>
+
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} lang={lang} />
     </div>
   );
 }
@@ -486,7 +576,8 @@ function MatchCard({
   onToggle,
   hasBookMap,
   onOpenBookMap,
-  paywallEnabled,
+  isLoggedIn,
+  onOpenAuth,
   lang,
 }: {
   match: MatchRow;
@@ -494,7 +585,8 @@ function MatchCard({
   onToggle: () => void;
   hasBookMap: boolean;
   onOpenBookMap: () => void;
-  paywallEnabled: boolean;
+  isLoggedIn: boolean;
+  onOpenAuth: () => void;
   lang: Lang;
 }) {
   const sportIcon = match.sport === 'SOCCER' ? '⚽' : match.sport === 'NBA' ? '🏀' : '🏈';
@@ -503,7 +595,7 @@ function MatchCard({
   const t = match.teaser_data || {};
   const v = match.vip_data;
   const r = match.result_data || {};
-  const isLocked = paywallEnabled && !v;
+  const isLocked = Boolean(match.is_locked) || !v;
 
   const isSoccer = match.sport === 'SOCCER';
   const homeFull = formatTeamFull(match.sport, match.home_team);
@@ -542,9 +634,22 @@ function MatchCard({
             </span>
           </div>
 
-          <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${tier.cls}`}>
-            {translateTierLabel(lang, match.signal_tier)}
-          </span>
+          <div className="flex items-center gap-1.5">
+            {match.is_public ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/55 bg-emerald-500/20 px-2.5 py-0.5 text-xs font-bold text-emerald-200">
+                <Eye className="h-3 w-3" />
+                {tr(lang, 'badgePublicFree')}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-gold/45 bg-gold/10 px-2.5 py-0.5 text-xs font-bold text-goldSoft">
+                <Lock className="h-3 w-3" />
+                {tr(lang, 'badgeVipOnly')}
+              </span>
+            )}
+            <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${tier.cls}`}>
+              {translateTierLabel(lang, match.signal_tier)}
+            </span>
+          </div>
         </div>
 
         <div className="mt-2.5 flex items-center justify-between gap-3">
@@ -637,12 +742,22 @@ function MatchCard({
           {isLocked ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-gold/30 bg-gold/5 px-4 py-6 text-center">
               <Lock className="mb-2 h-5 w-5 text-gold" />
-              <p className="text-base font-semibold text-goldSoft">
-                {tr(lang, 'vipLockedTitle')}
+              <p className="text-base font-bold text-goldSoft">
+                {tr(lang, 'lockedTipsTitle')}
               </p>
               <p className="mt-1 max-w-md text-sm text-slate-400">
-                {tr(lang, 'vipLockedDesc')}
+                {isLoggedIn ? tr(lang, 'lockedTipsFreeDesc') : tr(lang, 'lockedTipsGuestDesc')}
               </p>
+              {!isLoggedIn && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-gold px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+                >
+                  <LogIn className="h-4 w-4" />
+                  {tr(lang, 'authLoginBtn')}
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3.5 text-sm">

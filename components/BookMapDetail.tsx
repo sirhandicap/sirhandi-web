@@ -33,6 +33,8 @@ interface Props {
   match: MatchRow;
   bookMap: BookMapRow;
   paywallEnabled: boolean;
+  isLoggedIn: boolean;
+  onOpenAuth: () => void;
   lang: Lang;
 }
 
@@ -50,7 +52,7 @@ function snapshotToMatrix(snap: BookMapSnapshot): BookMapMatrix2D {
   };
 }
 
-export function BookMapDetail({ match, bookMap, paywallEnabled, lang }: Props) {
+export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOpenAuth, lang }: Props) {
   const preSnap = bookMap.matrix_2d?.pregame_snapshot || null;
   const inSnap = bookMap.matrix_2d?.ingame_current || null;
   const hasIngame = Boolean(inSnap && preSnap);
@@ -159,6 +161,34 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, lang }: Props) {
   const frozenTimeText = bookMap.summary?.pregame_frozen_at
     ? `${tr(lang, 'snapFrozenAt')} ${formatUpdatedVN(bookMap.summary.pregame_frozen_at)} +07`
     : tr(lang, 'snapPreLive');
+
+  if (bookMap.is_locked) {
+    return (
+      <div className="rounded-2xl border border-gold/35 bg-panel/95 p-6 text-center shadow-xl">
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-gold/40 bg-gold/10">
+          <Lock className="h-6 w-6 text-goldSoft" />
+        </div>
+        <div className="text-xs font-semibold text-slate-400">
+          {match.league || bookMap.sport} · {formatKickoffVN(match.kickoff_at)} +07 · {formatUsd(bookMap.total_stake_usd)}
+        </div>
+        <h3 className="mt-1.5 text-xl font-bold text-white">{matchupTitle}</h3>
+        <p className="mt-3 text-base font-bold text-goldSoft">{tr(lang, 'lockedBmTitle')}</p>
+        <p className="mx-auto mt-1.5 max-w-lg text-sm leading-relaxed text-slate-400">
+          {tr(lang, 'lockedBmDesc')}
+        </p>
+        {!isLoggedIn && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+          >
+            <Lock className="h-4 w-4" />
+            {tr(lang, 'authLoginBtn')}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 rounded-2xl border border-gold/30 bg-panel/95 p-3.5 sm:p-6 shadow-xl shadow-black/40">

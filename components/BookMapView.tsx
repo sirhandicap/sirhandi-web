@@ -12,6 +12,8 @@ interface Props {
   selectedKey: string | null;
   onSelectKey: (key: string) => void;
   paywallEnabled: boolean;
+  isLoggedIn: boolean;
+  onOpenAuth: () => void;
   serverNowIso: string;
   lang: Lang;
 }
@@ -22,6 +24,8 @@ export function BookMapView({
   selectedKey,
   onSelectKey,
   paywallEnabled,
+  isLoggedIn,
+  onOpenAuth,
   serverNowIso,
   lang,
 }: Props) {
@@ -45,7 +49,8 @@ export function BookMapView({
       const found = items.find((it) => it.match.match_key === selectedKey);
       if (found) return found;
     }
-    return items[0];
+    const firstUnlocked = items.find((it) => !it.bookMap.is_locked);
+    return firstUnlocked || items[0];
   }, [items, selectedKey]);
 
   useEffect(() => {
@@ -86,6 +91,8 @@ export function BookMapView({
             match={activeItem.match}
             bookMap={activeItem.bookMap}
             paywallEnabled={paywallEnabled}
+            isLoggedIn={isLoggedIn}
+            onOpenAuth={onOpenAuth}
             lang={lang}
           />
         </div>

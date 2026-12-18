@@ -25,6 +25,12 @@ type SportScope = 'ALL' | Sport;
 type TimeScope = 'LIVE' | 'ALL24H';
 
 function tileBgStyle(item: BookMapItem, mode: MapMode): CSSProperties {
+  if (item.bookMap.is_locked) {
+    return {
+      backgroundColor: '#131B2B',
+      borderColor: 'rgba(148, 163, 184, 0.25)',
+    };
+  }
   const sum = item.bookMap.summary || {};
   if (mode === 'STAKE') {
     return {
@@ -216,21 +222,26 @@ export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang 
                       : formatTeamFull(it.bookMap.sport, it.match.away_team);
                     const title = isSoccer ? `${homeTxt} vs ${awayTxt}` : `${awayTxt} @ ${homeTxt}`;
 
+                    const isLockedTile = Boolean(it.bookMap.is_locked);
                     const ev = it.bookMap.summary?.expected_pl;
-                    const primaryNum =
-                      mode === 'STAKE' || ev === undefined || ev === null
-                        ? formatUsd(it.bookMap.total_stake_usd)
-                        : formatSignedUsd(ev);
+                    const primaryNum = isLockedTile
+                      ? `🔒 ${formatUsd(it.bookMap.total_stake_usd)}`
+                      : mode === 'STAKE' || ev === undefined || ev === null
+                      ? formatUsd(it.bookMap.total_stake_usd)
+                      : formatSignedUsd(ev);
 
-                    const subText =
-                      mode === 'EXPOSURE'
-                        ? `${tr(lang, 'bmLiquidity')} ${formatUsd(it.bookMap.total_stake_usd)}`
-                        : expandBettingText(
-                            it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || '',
-                            it.bookMap.sport,
-                            it.match.home_team,
-                            it.match.away_team
-                          );
+                    const subText = isLockedTile
+                      ? tr(lang, 'badgeVipOnly')
+                      : it.bookMap.is_public
+                      ? `★ ${tr(lang, 'badgePublicFree')} · ${formatUsd(it.bookMap.total_stake_usd)}`
+                      : mode === 'EXPOSURE'
+                      ? `${tr(lang, 'bmLiquidity')} ${formatUsd(it.bookMap.total_stake_usd)}`
+                      : expandBettingText(
+                          it.bookMap.summary?.vegas_needs || it.bookMap.summary?.diag_status || '',
+                          it.bookMap.sport,
+                          it.match.home_team,
+                          it.match.away_team
+                        );
 
                     return (
                       <button

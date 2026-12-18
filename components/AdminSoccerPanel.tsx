@@ -70,7 +70,7 @@ function toFormState(inp?: Partial<SoccerFormulaInput> | null): FormState {
   };
 }
 
-export function AdminSoccerPanel() {
+export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: boolean }) {
   const [secret, setSecret] = useState('');
   const [unlocked, setUnlocked] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -86,10 +86,14 @@ export function AdminSoccerPanel() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     setOrigin(window.location.origin);
-    const saved = window.sessionStorage.getItem('sh_admin_secret') || '';
-    if (saved) {
-      setSecret(saved);
-      void fetchMatches(saved);
+    if (initialIsAdmin) {
+      void fetchMatches('');
+    } else {
+      const saved = window.sessionStorage.getItem('sh_admin_secret') || '';
+      if (saved) {
+        setSecret(saved);
+        void fetchMatches(saved);
+      }
     }
     // Hỗ trợ nhận dữ liệu bắn từ Bookmarklet qua URL ?prefill=...
     const params = new URLSearchParams(window.location.search);
@@ -118,16 +122,16 @@ export function AdminSoccerPanel() {
     setLoading(true);
     setStatusMsg(null);
     try {
-      const res = await fetch('/api/admin/soccer', {
-        headers: { 'x-sync-secret': sec.trim() },
-      });
+      const headers: Record<string, string> = {};
+      if (sec.trim()) headers['x-sync-secret'] = sec.trim();
+      const res = await fetch('/api/admin/soccer', { headers });
       const json = (await res.json()) as { ok: boolean; matches?: MatchRow[]; error?: string };
       if (!res.ok || !json.ok) {
         setUnlocked(false);
         setStatusMsg({ type: 'err', text: json.error || 'Không xác thực được mã quản trị.' });
         return;
       }
-      window.sessionStorage.setItem('sh_admin_secret', sec.trim());
+      if (sec.trim()) window.sessionStorage.setItem('sh_admin_secret', sec.trim());
       setUnlocked(true);
       const list = json.matches || [];
       setMatches(list);
@@ -222,7 +226,7 @@ export function AdminSoccerPanel() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-sync-secret': secret.trim(),
+          ...(secret.trim() ? { 'x-sync-secret': secret.trim() } : {}),
         },
         body: JSON.stringify({
           match_key: selectedMatch.match_key,
@@ -283,13 +287,21 @@ export function AdminSoccerPanel() {
           </div>
         </div>
 
-        <a
-          href="/"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-panelSoft px-3.5 py-2 text-sm font-semibold text-silver hover:border-gold/50 hover:text-goldSoft"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Về trang chủ
-        </a>
+        <div className="flex items-center gap-2">
+          <a
+            href="/admin"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-gold/45 bg-gold/15 px-3 py-2 text-sm font-semibold text-goldSoft hover:bg-gold/25"
+          >
+            Trung tâm Admin
+          </a>
+          <a
+            href="/"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-panelSoft px-3.5 py-2 text-sm font-semibold text-silver hover:border-gold/50 hover:text-goldSoft"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Về trang chủ
+          </a>
+        </div>
       </header>
 
       {/* Auth Gate */}

@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
 import { revalidatePath } from 'next/cache';
+import { isAuthorizedAdmin } from '@/lib/auth';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { evaluateSoccerFormula, type SoccerFormulaInput } from '@/lib/soccerFormula';
@@ -9,23 +9,11 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const fetchCache = 'force-no-store';
 
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  if (ba.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ba, bb);
-}
 
-function checkAuth(req: NextRequest, bodySecret?: string): boolean {
-  const expected = (process.env.SYNC_SECRET || '').trim();
-  if (!expected) return false;
-  const headerSecret = (req.headers.get('x-sync-secret') || '').trim();
-  const provided = headerSecret || (bodySecret || '').trim();
-  return Boolean(provided && safeEqual(provided, expected));
-}
 
 export async function GET(req: NextRequest) {
-  if (!checkAuth(req)) {
+  const auth = await isAuthorizedAdmin(req.headers.get('x-sync-secret'));
+  if (!auth.ok) {
     return NextResponse.json({ ok: false, error: 'Sai mã quản trị (SYNC_SECRET).' }, { status: 401 });
   }
   const supabase = getSupabaseAdmin();
@@ -76,7 +64,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'JSON không hợp lệ.' }, { status: 400 });
   }
 
-  if (!checkAuth(req, typeof body.secret === 'string' ? body.secret : '')) {
+  const auth = await isAuthorizedAdmin(req.headers.get('x-sync-secret'), typeof body.secret === 'string' ? body.secret : '');
+  if (!auth.ok) {
     return NextResponse.json({ ok: false, error: 'Sai mã quản trị (SYNC_SECRET).' }, { status: 401 });
   }
 

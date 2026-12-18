@@ -12,6 +12,8 @@ export async function GET() {
       process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
     ),
     sync_secret: Boolean(process.env.SYNC_SECRET),
+    publishable_key: Boolean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY),
+    admin_email_configured: Boolean(process.env.ADMIN_EMAIL),
     paywall_enabled: isPaywallEnabled(),
   };
 

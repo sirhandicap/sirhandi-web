@@ -6,6 +6,7 @@ import {
   type MatchRow,
   type VipData,
 } from '@/lib/supabase';
+import { getCurrentUser } from '@/lib/auth';
 import { soccerPairSignature, tierRank } from '@/lib/format';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
@@ -19,6 +20,7 @@ function deduplicateSoccerRows(rows: MatchRow[]): MatchRow[] {
 
   const scoreRow = (m: MatchRow): number => {
     let sc = 0;
+    if (m.is_public) sc += 200;
     if (m.vip_data?.soccer_eval) sc += 100;
     if (m.book_map_stake && m.book_map_stake > 0) sc += 30;
     if (m.teaser_data?.poly_vol60 && m.teaser_data.poly_vol60 > 0) sc += 20;
@@ -54,10 +56,10 @@ export default async function HomePage() {
   noStore();
   const nowMs = Date.now();
   const serverNowIso = new Date(nowMs).toISOString();
-  // Giữ trận từ 24 giờ trước trở đi để đối chiếu kết quả, tự động loại trận quá cũ
   const cutoff24hIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
   const paywallEnabled = isPaywallEnabled();
   const supabase = getSupabaseAdmin();
+  const currentUser = await getCurrentUser();
 
   if (!supabase) {
     return (
@@ -67,27 +69,49 @@ export default async function HomePage() {
         lastUpdatedIso={null}
         serverNowIso={serverNowIso}
         paywallEnabled={paywallEnabled}
+        currentUser={currentUser}
         connected={false}
         errorMessage="Chưa tìm thấy biến môi trường NEXT_PUBLIC_SUPABASE_URL hoặc SUPABASE_SECRET_KEY trên Vercel."
       />
     );
   }
 
-  const [{ data: matchData, error: matchErr }, { data: bmData }] = await Promise.all([
-    supabase
+  let schemaWarning: string | null = null;
+  let matchData: Array<Record<string, unknown>> | null = null;
+  let matchErr: { message: string } | null = null;
+
+  const firstQuery = await supabase
+    .from('matches')
+    .select(
+      'match_key, sport, league, home_team, away_team, kickoff_at, status, signal_tier, is_public, teaser_data, vip_data, result_data, updated_at'
+    )
+    .or(`kickoff_at.gte.${cutoff24hIso},kickoff_at.is.null`)
+    .order('kickoff_at', { ascending: true, nullsFirst: false })
+    .limit(250);
+
+  if (firstQuery.error && /is_public/i.test(firstQuery.error.message)) {
+    schemaWarning =
+      'Cột is_public chưa được tạo trong bảng matches trên Supabase. Hãy chạy đoạn SQL Phase 3A trong Supabase SQL Editor.';
+    const fallbackQuery = await supabase
       .from('matches')
       .select(
         'match_key, sport, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, result_data, updated_at'
       )
       .or(`kickoff_at.gte.${cutoff24hIso},kickoff_at.is.null`)
       .order('kickoff_at', { ascending: true, nullsFirst: false })
-      .limit(250),
-    supabase
-      .from('book_maps')
-      .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
-      .order('total_stake_usd', { ascending: false })
-      .limit(150),
-  ]);
+      .limit(250);
+    matchData = (fallbackQuery.data || []) as Array<Record<string, unknown>>;
+    matchErr = fallbackQuery.error;
+  } else {
+    matchData = (firstQuery.data || []) as Array<Record<string, unknown>>;
+    matchErr = firstQuery.error;
+  }
+
+  const { data: bmData } = await supabase
+    .from('book_maps')
+    .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
+    .order('total_stake_usd', { ascending: false })
+    .limit(150);
 
   if (matchErr) {
     return (
@@ -97,24 +121,58 @@ export default async function HomePage() {
         lastUpdatedIso={null}
         serverNowIso={serverNowIso}
         paywallEnabled={paywallEnabled}
+        currentUser={currentUser}
         connected={false}
         errorMessage={`Lỗi truy vấn Supabase: ${matchErr.message}`}
       />
     );
   }
 
-  const activeKeySet = new Set((matchData || []).map((r) => r.match_key));
+  // Admin hoặc VIP còn hạn -> mở toàn bộ; Guest / Free -> chỉ mở các trận Admin gắn is_public = true
+  const hasFullAccess = !paywallEnabled || Boolean(currentUser?.isVip);
+
+  const publicKeySet = new Set<string>();
+  const activeKeySet = new Set<string>();
+  for (const r of matchData || []) {
+    const key = String(r.match_key || '');
+    if (!key) continue;
+    activeKeySet.add(key);
+    if (Boolean(r.is_public)) publicKeySet.add(key);
+  }
+
   const bookMaps: BookMapRow[] = (bmData || [])
     .filter((row) => activeKeySet.has(row.match_key))
-    .map((row) => ({
-      match_key: row.match_key,
-      sport: row.sport,
-      total_stake_usd: Number(row.total_stake_usd) || 0,
-      venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
-      matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
-      summary: (row.summary || {}) as BookMapRow['summary'],
-      updated_at: row.updated_at,
-    }));
+    .map((row) => {
+      const isPub = publicKeySet.has(row.match_key);
+      const isUnlocked = hasFullAccess || isPub;
+
+      if (!isUnlocked) {
+        // Cắt bỏ toàn bộ ma trận 2D, Vegas Needs, Expected P/L ngay tại máy chủ (chống F12 đọc trộm)
+        return {
+          match_key: row.match_key,
+          sport: row.sport,
+          total_stake_usd: Number(row.total_stake_usd) || 0,
+          venues: [],
+          matrix_2d: {},
+          summary: {},
+          updated_at: row.updated_at,
+          is_locked: true,
+          is_public: false,
+        };
+      }
+
+      return {
+        match_key: row.match_key,
+        sport: row.sport,
+        total_stake_usd: Number(row.total_stake_usd) || 0,
+        venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
+        matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
+        summary: (row.summary || {}) as BookMapRow['summary'],
+        updated_at: row.updated_at,
+        is_locked: false,
+        is_public: isPub,
+      };
+    });
 
   const bmByKey = new Map<string, BookMapRow>();
   for (const bm of bookMaps) {
@@ -123,33 +181,39 @@ export default async function HomePage() {
 
   let latestUpdated: string | null = null;
   const rawRows: MatchRow[] = (matchData || []).map((row) => {
-    if (!latestUpdated || (row.updated_at && row.updated_at > latestUpdated)) {
-      latestUpdated = row.updated_at;
+    const updatedAt = String(row.updated_at || '');
+    if (!latestUpdated || (updatedAt && updatedAt > latestUpdated)) {
+      latestUpdated = updatedAt;
     }
-    const bm = bmByKey.get(row.match_key);
+    const key = String(row.match_key || '');
+    const isPub = Boolean(row.is_public);
+    const isUnlocked = hasFullAccess || isPub;
+    const bm = bmByKey.get(key);
 
     let safeVip: VipData | null = null;
-    if (!paywallEnabled) {
+    if (isUnlocked) {
       const rawVip = { ...((row.vip_data || {}) as VipData) };
       delete rawVip.soccer_eval_internal;
       safeVip = rawVip;
     }
 
     return {
-      match_key: row.match_key,
-      sport: row.sport,
-      league: row.league,
-      home_team: row.home_team,
-      away_team: row.away_team,
-      kickoff_at: row.kickoff_at,
-      status: row.status,
-      signal_tier: row.signal_tier,
+      match_key: key,
+      sport: row.sport as MatchRow['sport'],
+      league: row.league ? String(row.league) : null,
+      home_team: String(row.home_team || ''),
+      away_team: String(row.away_team || ''),
+      kickoff_at: row.kickoff_at ? String(row.kickoff_at) : null,
+      status: String(row.status || 'UPCOMING'),
+      signal_tier: String(row.signal_tier || 'NONE'),
+      is_public: isPub,
+      is_locked: !isUnlocked,
       teaser_data: (row.teaser_data || {}) as MatchRow['teaser_data'],
       vip_data: safeVip,
       result_data: (row.result_data || {}) as MatchRow['result_data'],
-      updated_at: row.updated_at,
+      updated_at: updatedAt,
       book_map_stake: bm?.total_stake_usd ?? 0,
-      book_map_needs: bm?.summary?.vegas_needs || bm?.summary?.diag_note || '',
+      book_map_needs: isUnlocked ? (bm?.summary?.vegas_needs || bm?.summary?.diag_note || '') : '',
     };
   });
 
@@ -162,7 +226,9 @@ export default async function HomePage() {
       lastUpdatedIso={latestUpdated}
       serverNowIso={serverNowIso}
       paywallEnabled={paywallEnabled}
+      currentUser={currentUser}
       connected={true}
+      errorMessage={schemaWarning}
     />
   );
 }

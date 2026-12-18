@@ -242,6 +242,8 @@ export interface BookMapRow {
   matrix_2d: BookMapMatrix2D;
   summary: BookMapSummary;
   updated_at: string;
+  is_locked?: boolean;
+  is_public?: boolean;
 }
 
 export interface MatchRow {
@@ -253,6 +255,8 @@ export interface MatchRow {
   kickoff_at: string | null;
   status: string;
   signal_tier: string;
+  is_public?: boolean;
+  is_locked?: boolean;
   teaser_data: TeaserData;
   vip_data: VipData | null;
   result_data: ResultData;
@@ -283,4 +287,27 @@ export function getSupabaseAdmin() {
 
 export function isPaywallEnabled(): boolean {
   return String(process.env.PAYWALL_ENABLED || 'false').toLowerCase() === 'true';
+}
+
+export function getSupabasePublic() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const pubKey =
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!url || !pubKey) {
+    return null;
+  }
+
+  return createClient(url, pubKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+    global: {
+      fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }),
+    },
+  });
 }
