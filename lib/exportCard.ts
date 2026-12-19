@@ -975,8 +975,8 @@ export async function downloadMatchBookMapCard(
   const subtitleRight = brandX + ctx.measureText(ec.subtitle).width;
 
   // Pill badge (top-right, NEVER overlaps subtitle!)
-  const sportLabel = isSoccer ? ec.sportSoccer : bm.sport;
-  const stageLabel =
+  const sportLabel: string = isSoccer ? ec.sportSoccer : bm.sport;
+  const stageLabel: string =
     snapMode === 'INGAME'
       ? ec.stageIngame
       : snapMode === 'DELTA'
@@ -985,7 +985,7 @@ export async function downloadMatchBookMapCard(
       ? ec.stagePregameNBA
       : ec.stagePregameOther;
   const stakeNum = Number(bm.total_stake_usd) || 0;
-  const badgeParts = [sportLabel, stageLabel];
+  const badgeParts: string[] = [sportLabel, stageLabel];
   if (stakeNum > 0) {
     const amt = formatExportMoneyUnsigned(stakeNum);
     badgeParts.push(
