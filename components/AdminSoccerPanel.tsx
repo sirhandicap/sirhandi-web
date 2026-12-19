@@ -81,6 +81,7 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [pasteBox, setPasteBox] = useState('');
+  const [includePast, setIncludePast] = useState(false);
   const [origin, setOrigin] = useState('https://sirhandi-web.vercel.app');
 
   useEffect(() => {
@@ -118,13 +119,14 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
     }
   }, []);
 
-  const fetchMatches = async (sec: string) => {
+  const fetchMatches = async (sec: string, showPast = includePast) => {
     setLoading(true);
     setStatusMsg(null);
     try {
       const headers: Record<string, string> = {};
       if (sec.trim()) headers['x-sync-secret'] = sec.trim();
-      const res = await fetch('/api/admin/soccer', { headers });
+      const url = showPast ? '/api/admin/soccer?include_past=1' : '/api/admin/soccer';
+      const res = await fetch(url, { headers });
       const json = (await res.json()) as { ok: boolean; matches?: MatchRow[]; error?: string };
       if (!res.ok || !json.ok) {
         setUnlocked(false);
@@ -386,8 +388,25 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* Left: Soccer Match List */}
             <div className="space-y-2.5 lg:col-span-5">
-              <div className="text-sm font-bold text-silver">
-                Danh sách trận Bóng đá ({matches.length})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-silver">
+                  Trận sắp đá ({matches.length})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !includePast;
+                    setIncludePast(next);
+                    void fetchMatches(secret, next);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    includePast
+                      ? 'border-gold/55 bg-gold/15 text-goldSoft'
+                      : 'border-slate-700 bg-panelSoft text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {includePast ? 'Đang hiện cả trận đã đá (48h)' : 'Hiện trận đã đá'}
+                </button>
               </div>
               <div className="max-h-[760px] space-y-2 overflow-y-auto pr-1">
                 {matches.map((m) => {

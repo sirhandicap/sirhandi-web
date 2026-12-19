@@ -21,12 +21,18 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Thiếu cấu hình Supabase.' }, { status: 500 });
   }
 
+  const includePast = req.nextUrl.searchParams.get('include_past') === '1';
+  const nowMs = Date.now();
+  // Mặc định chỉ lấy các trận chưa đá (đệm 15 phút); nếu bật include_past thì lấy trong 48h gần nhất
+  const cutoffIso = new Date(nowMs - (includePast ? 48 * 3600000 : 15 * 60000)).toISOString();
+
   const { data, error } = await supabase
     .from('matches')
     .select('match_key, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, updated_at')
     .eq('sport', 'SOCCER')
+    .gte('kickoff_at', cutoffIso)
     .order('kickoff_at', { ascending: true, nullsFirst: false })
-    .limit(120);
+    .limit(150);
 
   if (error) {
     return NextResponse.json({ ok: false, error: error.message }, { status: 500 });

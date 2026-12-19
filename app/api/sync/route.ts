@@ -333,12 +333,31 @@ export async function POST(req: NextRequest) {
             ? (prevRow.matrix_2d as Record<string, unknown>)
             : null;
 
+        // Theo dõi mốc thời gian dòng tiền thực sự thay đổi (stake, expected_pl hoặc phân rã sàn đổi)
+        const prevSummary =
+          prevRow && prevRow.summary && typeof prevRow.summary === 'object'
+            ? (prevRow.summary as Record<string, unknown>)
+            : null;
+        const prevStake = prevRow ? Number(prevRow.total_stake_usd) || 0 : null;
+        const prevEv = prevSummary ? prevSummary.expected_pl ?? null : null;
+        const incEv = incomingSummary.expected_pl ?? null;
+        const prevVenuesSig = prevRow ? JSON.stringify(prevRow.venues || []) : '';
+        const incVenuesSig = JSON.stringify(incomingVenues || []);
+        const moneyMoved =
+          !prevRow ||
+          prevStake !== incomingStake ||
+          prevEv !== incEv ||
+          prevVenuesSig !== incVenuesSig;
+        const moneyChangedAt = moneyMoved
+          ? nowIso
+          : String(prevSummary?.money_changed_at || prevRow.updated_at || nowIso);
+
         const incomingSnap = makeFlatSnapshot(
           nowIso,
           incomingStake,
           incomingVenues,
           incomingMatrix,
-          incomingSummary
+          { ...incomingSummary, money_changed_at: moneyChangedAt }
         );
 
         let finalMatrix: Record<string, unknown>;
@@ -357,6 +376,7 @@ export async function POST(req: NextRequest) {
             pregame_frozen_at: null,
             ingame_updated_at: null,
             ingame_stake_delta: 0,
+            money_changed_at: moneyChangedAt,
           };
         } else {
           // ĐÃ VÀO TRẬN: ĐÓNG BĂNG pregame_snapshot (không bao giờ ghi đè), ghi cộng dồn vào ingame_current
@@ -387,6 +407,7 @@ export async function POST(req: NextRequest) {
             pregame_frozen_at: String(frozenSnap.captured_at || nowIso),
             ingame_updated_at: nowIso,
             ingame_stake_delta: Math.round(incomingStake - frozenStake),
+            money_changed_at: moneyChangedAt,
           };
         }
 

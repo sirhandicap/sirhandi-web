@@ -1,7 +1,14 @@
 import type { BookMapRow, MatchRow } from './supabase';
-import { formatProbBadge, formatSigned, formatSignedUsd, formatUsd } from './format';
+import { formatSigned, formatSignedUsd, formatUpdatedVN, formatUsd } from './format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from './teams';
-import { formatKickoffLabel, tr, translate4x4RowLabel, translateColKey, translateDynamicText, type Lang } from './i18n';
+import {
+  formatKickoffLabel,
+  tr,
+  translate4x4RowLabel,
+  translateColKey,
+  translateDynamicText,
+  type Lang,
+} from './i18n';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -31,6 +38,33 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function fitFontText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  weight: 'bold' | '600' | '500' = 'bold'
+): { text: string; size: number } {
+  let size = startSize;
+  while (size > minSize) {
+    ctx.font = `${weight} ${size}px system-ui, -apple-system, sans-serif`;
+    if (ctx.measureText(text).width <= maxWidth) {
+      return { text, size };
+    }
+    size -= 1;
+  }
+  ctx.font = `${weight} ${minSize}px system-ui, -apple-system, sans-serif`;
+  let trimmed = text;
+  while (trimmed.length > 4 && ctx.measureText(trimmed + '…').width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return {
+    text: trimmed === text ? text : trimmed.trimEnd() + '…',
+    size: minSize,
+  };
+}
+
 function heatFill(val: number | null, maxAbs: number): string {
   if (val === null || maxAbs <= 0) return '#151B28';
   const ratio = Math.max(-1, Math.min(1, val / maxAbs));
@@ -58,7 +92,7 @@ export async function downloadMatchBookMapCard(
   const isSoccer = bm.sport === 'SOCCER';
   const use4 = !isSoccer && Boolean(grid4 && (mode === 'grid4x4' || !dyn));
 
-  const H = use4 ? 1140 : 980;
+  const H = use4 ? 1270 : 1120;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -68,14 +102,14 @@ export async function downloadMatchBookMapCard(
   // Background
   ctx.fillStyle = '#080C15';
   ctx.fillRect(0, 0, W, H);
-  const grad = ctx.createRadialGradient(W / 2, 0, 50, W / 2, 0, 750);
+  const grad = ctx.createRadialGradient(W / 2, 0, 50, W / 2, 0, 780);
   grad.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
   grad.addColorStop(1, 'rgba(8, 12, 21, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
   // Header Box
-  drawRoundedRect(ctx, 40, 34, W - 80, 114, 20);
+  drawRoundedRect(ctx, 40, 32, W - 80, 112, 20);
   ctx.fillStyle = '#101726';
   ctx.fill();
   ctx.strokeStyle = 'rgba(212, 175, 55, 0.35)';
@@ -85,19 +119,19 @@ export async function downloadMatchBookMapCard(
   const logo = await loadImage('/logo.png');
   if (logo) {
     ctx.save();
-    drawRoundedRect(ctx, 64, 52, 78, 78, 14);
+    drawRoundedRect(ctx, 64, 50, 76, 76, 14);
     ctx.clip();
-    ctx.drawImage(logo, 64, 52, 78, 78);
+    ctx.drawImage(logo, 64, 50, 76, 76);
     ctx.restore();
   }
 
   ctx.fillStyle = '#EED278';
   ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-  ctx.fillText('SIR HANDICAP', 160, 88);
+  ctx.fillText('SIR HANDICAP', 158, 86);
 
   ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 20px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'brandSubtitle'), 160, 120);
+  ctx.font = '500 19px system-ui, -apple-system, sans-serif';
+  ctx.fillText(tr(lang, 'brandSubtitle'), 158, 118);
 
   const snapTag =
     snapMode === 'INGAME'
@@ -106,29 +140,31 @@ export async function downloadMatchBookMapCard(
       ? tr(lang, 'snapDelta')
       : tr(lang, 'snapPregame');
   const sportBadge = `${bm.sport} · ${formatUsd(bm.total_stake_usd)} · ${snapTag}`;
-  ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
-  const bw = Math.min(440, ctx.measureText(sportBadge).width + 32);
-  drawRoundedRect(ctx, W - 64 - bw, 66, bw, 48, 12);
+  const fittedBadge = fitFontText(ctx, sportBadge, 420, 18, 14, 'bold');
+  const bw = ctx.measureText(fittedBadge.text).width + 32;
+  drawRoundedRect(ctx, W - 64 - bw, 64, bw, 46, 12);
   ctx.fillStyle = 'rgba(212, 175, 55, 0.14)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
   ctx.stroke();
   ctx.fillStyle = '#EED278';
-  ctx.fillText(sportBadge, W - 64 - bw + 16, 97);
+  ctx.fillText(fittedBadge.text, W - 64 - bw + 16, 94);
 
-  // Matchup Title
+  // Matchup Title + Kickoff + Flow recorded time
   const homeFull = formatTeamFull(bm.sport, match.home_team);
   const awayFull = formatTeamFull(bm.sport, match.away_team);
   const title = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
+  const fittedTitle = fitFontText(ctx, title, W - 88, 38, 26, 'bold');
   ctx.fillStyle = '#F8FAFC';
-  ctx.font = title.length > 36 ? 'bold 34px system-ui, -apple-system, sans-serif' : 'bold 40px system-ui, -apple-system, sans-serif';
-  ctx.fillText(title, 44, 206);
+  ctx.fillText(fittedTitle.text, 44, 200);
 
+  const updatedLabel = bm.updated_at ? `  ·  ${tr(lang, 'moneyRecordedAt')}: ${formatUpdatedVN(bm.updated_at)} +07` : '';
+  const subLine = `${match.league || bm.sport}  ·  ${formatKickoffLabel(match.kickoff_at, lang)}${updatedLabel}`;
+  const fittedSub = fitFontText(ctx, subLine, W - 88, 19, 15, '500');
   ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 21px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`${match.league || bm.sport}  ·  ${formatKickoffLabel(match.kickoff_at, lang)}`, 44, 240);
+  ctx.fillText(fittedSub.text, 44, 232);
 
-  // Vegas Needs Summary Banner
+  // Row 1 Banner: Vegas Needs (left) + Expected P/L (right, NO overlap, NO %)
   const sum = bm.summary || {};
   const needsText = translateDynamicText(
     lang,
@@ -139,39 +175,122 @@ export async function downloadMatchBookMapCard(
       match.away_team
     )
   );
-  drawRoundedRect(ctx, 44, 262, W - 88, 86, 16);
+  const expectedPl =
+    sum.expected_pl !== undefined && sum.expected_pl !== null ? Number(sum.expected_pl) : null;
+
+  drawRoundedRect(ctx, 44, 254, W - 88, 86, 16);
   ctx.fillStyle = '#121C2E';
   ctx.fill();
   ctx.strokeStyle = '#26344E';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
+  // Left: Vegas Needs
   ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'vegasNeeds'), 66, 292);
+  ctx.font = '600 16px system-ui, -apple-system, sans-serif';
+  ctx.fillText(tr(lang, 'vegasNeeds'), 66, 282);
 
+  const maxNeedsW = expectedPl !== null ? 680 : W - 132;
+  const fittedNeeds = fitFontText(ctx, needsText, maxNeedsW, 24, 17, 'bold');
   ctx.fillStyle = '#EED278';
-  ctx.font = 'bold 25px system-ui, -apple-system, sans-serif';
-  ctx.fillText(needsText.slice(0, 56), 66, 330);
+  ctx.fillText(fittedNeeds.text, 66, 320);
 
-  if (sum.book_win_pct != null && sum.book_loss_pct != null) {
-    const wlText = `${tr(lang, 'vegasProfit')} ${Math.round(sum.book_win_pct)}% · ${tr(lang, 'vegasLoss')} ${Math.round(sum.book_loss_pct)}%`;
-    ctx.fillStyle = '#34D399';
-    ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
-    const wlw = ctx.measureText(wlText).width;
-    ctx.fillText(wlText, W - 66 - wlw, 326);
+  // Right: Expected P/L (Dollar Only)
+  if (expectedPl !== null) {
+    const rightX = W - 66;
+    const expLabel = tr(lang, 'expectedPl');
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '600 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText(expLabel, rightX - ctx.measureText(expLabel).width, 282);
+
+    const expVal = formatSignedUsd(expectedPl);
+    ctx.fillStyle = expectedPl >= 0 ? '#34D399' : '#FB7185';
+    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText(expVal, rightX - ctx.measureText(expVal).width, 322);
   }
 
-  // ==================== 4x4 MATRIX RENDERING ====================
+  // Row 2: Best Case & Worst Case side-by-side (NO %)
+  const favCode = grid4?.fav_team || dyn?.fav_team || match.home_team;
+  const dogCode =
+    grid4?.dog_team ||
+    dyn?.dog_team ||
+    (favCode === match.home_team ? match.away_team : match.home_team);
+  const favShort = formatTeamShort(bm.sport, favCode);
+  const dogShort = formatTeamShort(bm.sport, dogCode);
+  const homeShort = formatTeamShort(bm.sport, match.home_team);
+  const awayShort = formatTeamShort(bm.sport, match.away_team);
+
+  const cleanOutcome = (raw?: string | null) => {
+    const base = expandBettingText(raw, bm.sport, match.home_team, match.away_team);
+    const rep = isSoccer
+      ? base
+      : base
+          .replace(/Cửa trên/g, favShort)
+          .replace(/Cửa dưới/g, dogShort)
+          .replace(/^Chủ(?=\s|$)/g, homeShort)
+          .replace(/^Khách(?=\s|$)/g, awayShort);
+    return translateDynamicText(lang, rep);
+  };
+
+  const bestPl = sum.best_pl ?? grid4?.best_cell?.ev_pl ?? dyn?.best?.ev_pl ?? null;
+  const bestLabel = cleanOutcome(sum.best_label || dyn?.best?.label);
+  const worstPl = sum.worst_pl ?? grid4?.worst_cell?.ev_pl ?? dyn?.worst?.ev_pl ?? null;
+  const worstLabel = cleanOutcome(sum.worst_label || dyn?.worst?.label);
+
+  const bwBoxW = (W - 88 - 14) / 2;
+  const bwY = 354;
+
+  // Best Case box
+  drawRoundedRect(ctx, 44, bwY, bwBoxW, 96, 14);
+  ctx.fillStyle = '#0F2522';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+  ctx.fillText(tr(lang, 'bestCase'), 64, bwY + 26);
+
+  ctx.fillStyle = '#4ADE80';
+  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+  ctx.fillText(bestPl !== null ? formatSignedUsd(bestPl) : '—', 64, bwY + 60);
+
+  const fittedBest = fitFontText(ctx, bestLabel || '—', bwBoxW - 40, 16, 13, '500');
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillText(fittedBest.text, 64, bwY + 84);
+
+  // Worst Case box
+  const wx = 44 + bwBoxW + 14;
+  drawRoundedRect(ctx, wx, bwY, bwBoxW, 96, 14);
+  ctx.fillStyle = '#2B131A';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(248, 113, 113, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+  ctx.fillText(tr(lang, 'worstCase'), wx + 20, bwY + 26);
+
+  ctx.fillStyle = '#F87171';
+  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+  ctx.fillText(worstPl !== null ? formatSignedUsd(worstPl) : '—', wx + 20, bwY + 60);
+
+  const fittedWorst = fitFontText(ctx, worstLabel || '—', bwBoxW - 40, 16, 13, '500');
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillText(fittedWorst.text, wx + 20, bwY + 84);
+
+  // ==================== 4x4 MATRIX RENDERING (PURE DOLLAR P/L, NO %) ====================
   if (use4 && grid4) {
-    const labelW = 210;
-    const rightMargW = 148;
+    const labelW = 228;
+    const rightMargW = 144;
     const gridX = 44 + labelW;
     const gridW = W - 88 - labelW - rightMargW - 12;
     const colW = gridW / 4;
 
-    // Top Marginal Under / Over banners
-    const topY = 374;
+    // Top Marginal Under / Over banners (NO %)
+    const topY = 474;
     const halfW = (gridW - 10) / 2;
     const uM = grid4.marginals?.under;
     const oM = grid4.marginals?.over;
@@ -198,22 +317,24 @@ export async function downloadMatchBookMapCard(
     };
 
     if (uM && oM) {
-      drawTopPill(gridX, `${tr(lang, 'ifUnder')} ${grid4.total_line} (${formatProbBadge(uM.prob)})`, uM.ev_pl);
-      drawTopPill(gridX + halfW + 10, `${tr(lang, 'ifOver')} ${grid4.total_line} (${formatProbBadge(oM.prob)})`, oM.ev_pl);
+      drawTopPill(gridX, `${tr(lang, 'ifUnder')} ${grid4.total_line}`, uM.ev_pl);
+      drawTopPill(gridX + halfW + 10, `${tr(lang, 'ifOver')} ${grid4.total_line}`, oM.ev_pl);
     }
 
-    // Column headers
-    const headY = 472;
+    // Column headers (Range + short label, NO %)
+    const headY = 574;
     grid4.cols.forEach((c, j) => {
       const cx = gridX + j * colW + colW / 2;
       ctx.fillStyle = '#F1F5F9';
       ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
       const tw = ctx.measureText(c.range).width;
       ctx.fillText(c.range, cx - tw / 2, headY);
+
+      const colSub = translateColKey(lang, c.key);
       ctx.fillStyle = '#94A3B8';
-      ctx.font = '500 16px system-ui, -apple-system, sans-serif';
-      const pw = ctx.measureText(formatProbBadge(c.prob)).width;
-      ctx.fillText(formatProbBadge(c.prob), cx - pw / 2, headY + 22);
+      ctx.font = '500 15px system-ui, -apple-system, sans-serif';
+      const sw = ctx.measureText(colSub).width;
+      ctx.fillText(colSub, cx - sw / 2, headY + 22);
     });
 
     // Right column header
@@ -221,14 +342,18 @@ export async function downloadMatchBookMapCard(
     ctx.font = 'bold 17px system-ui, -apple-system, sans-serif';
     const rHead = tr(lang, 'rowTotalCol');
     const rhw = ctx.measureText(rHead).width;
-    ctx.fillText(rHead, gridX + gridW + 12 + (rightMargW - rhw) / 2, headY + 6);
+    ctx.fillText(rHead, gridX + gridW + 12 + (rightMargW - rhw) / 2, headY + 8);
 
     const allVals: number[] = [];
-    grid4.cells.forEach((r) => r.forEach((c) => { if (c.valid && c.ev_pl !== null) allVals.push(Math.abs(c.ev_pl)); }));
+    grid4.cells.forEach((r) =>
+      r.forEach((c) => {
+        if (c.valid && c.ev_pl !== null) allVals.push(Math.abs(c.ev_pl));
+      })
+    );
     const maxAbs = Math.max(1, ...allVals);
 
-    const startY = 512;
-    const cellH = 114;
+    const startY = 614;
+    const cellH = 112;
 
     grid4.rows.forEach((r, i) => {
       const y = startY + i * (cellH + 10);
@@ -241,15 +366,14 @@ export async function downloadMatchBookMapCard(
         grid4.dog_team || match.away_team
       );
 
+      // Row header box (auto-fit font so NEVER clipped!)
       drawRoundedRect(ctx, 44, y, labelW - 10, cellH, 12);
       ctx.fillStyle = '#151F33';
       ctx.fill();
+
+      const fittedRow = fitFontText(ctx, rLbl, labelW - 34, 19, 14, 'bold');
       ctx.fillStyle = '#F1F5F9';
-      ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
-      ctx.fillText(rLbl.slice(0, 18), 58, y + 48);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '600 16px system-ui, -apple-system, sans-serif';
-      ctx.fillText(formatProbBadge(r.prob), 58, y + 78);
+      ctx.fillText(fittedRow.text, 58, y + cellH / 2 + 6);
 
       grid4.cols.forEach((_, j) => {
         const cell = grid4.cells[i]?.[j];
@@ -272,7 +396,7 @@ export async function downloadMatchBookMapCard(
 
             const tag = isBest ? tr(lang, 'booksBest') : tr(lang, 'booksWorst');
             ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
-            const tagW = Math.min(w - 12, ctx.measureText(tag).width + 16);
+            const tagW = Math.min(w - 10, ctx.measureText(tag).width + 16);
             drawRoundedRect(ctx, x + (w - tagW) / 2, y - 10, tagW, 24, 8);
             ctx.fillStyle = '#FACC15';
             ctx.fill();
@@ -281,14 +405,9 @@ export async function downloadMatchBookMapCard(
           }
 
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = 'bold 25px system-ui, -apple-system, sans-serif';
+          ctx.font = 'bold 27px system-ui, -apple-system, sans-serif';
           const txt = formatSignedUsd(cell.ev_pl);
-          ctx.fillText(txt, x + (w - ctx.measureText(txt).width) / 2, y + 58);
-
-          ctx.fillStyle = 'rgba(255,255,255,0.88)';
-          ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-          const pTxt = formatProbBadge(cell.prob);
-          ctx.fillText(pTxt, x + (w - ctx.measureText(pTxt).width) / 2, y + 90);
+          ctx.fillText(txt, x + (w - ctx.measureText(txt).width) / 2, y + cellH / 2 + 10);
         }
       });
 
@@ -303,16 +422,14 @@ export async function downloadMatchBookMapCard(
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.fillStyle = rPos ? '#4ADE80' : '#F87171';
-      ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+      ctx.font = 'bold 23px system-ui, -apple-system, sans-serif';
       const rTxt = rm?.ev_pl != null ? formatSignedUsd(rm.ev_pl) : '—';
-      ctx.fillText(rTxt, rx + (rightMargW - ctx.measureText(rTxt).width) / 2, y + 66);
+      ctx.fillText(rTxt, rx + (rightMargW - ctx.measureText(rTxt).width) / 2, y + cellH / 2 + 8);
     });
 
-    // Bottom Marginal Bar: Fav Cover vs Dog Cover
-    const botY = startY + 4 * (cellH + 10) + 12;
+    // Bottom Marginal Bar: Fav Cover vs Dog Cover (NO %)
+    const botY = startY + 4 * (cellH + 10) + 14;
     const botW = (W - 88 - 14) / 2;
-    const favShort = formatTeamShort(bm.sport, grid4.fav_team || match.home_team);
-    const dogShort = formatTeamShort(bm.sport, grid4.dog_team || match.away_team);
     const favSpd = grid4.fav_spread != null ? formatSigned(grid4.fav_spread) : '';
     const dogSpd = grid4.fav_spread != null ? formatSigned(-grid4.fav_spread) : '';
 
@@ -324,39 +441,31 @@ export async function downloadMatchBookMapCard(
       ctx.strokeStyle = pos ? '#22C55E' : '#EF4444';
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.fillStyle = pos ? '#86EFAC' : '#FCA5A5';
-      ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
       const fullTxt = `${label}: ${formatSignedUsd(ev)}`;
-      ctx.fillText(fullTxt, x + (botW - ctx.measureText(fullTxt).width) / 2, botY + 35);
+      const fitted = fitFontText(ctx, fullTxt, botW - 28, 20, 15, 'bold');
+      ctx.fillStyle = pos ? '#86EFAC' : '#FCA5A5';
+      ctx.fillText(fitted.text, x + (botW - ctx.measureText(fitted.text).width) / 2, botY + 35);
     };
 
     if (grid4.marginals?.fav_cover && grid4.marginals?.dog_cover) {
-      drawBotBar(
-        44,
-        `${favShort} ${favSpd} (${formatProbBadge(grid4.marginals.fav_cover.prob)})`,
-        grid4.marginals.fav_cover.ev_pl
-      );
-      drawBotBar(
-        44 + botW + 14,
-        `${dogShort} ${dogSpd} (${formatProbBadge(grid4.marginals.dog_cover.prob)})`,
-        grid4.marginals.dog_cover.ev_pl
-      );
+      drawBotBar(44, `${favShort} ${favSpd} cover`, grid4.marginals.fav_cover.ev_pl);
+      drawBotBar(44 + botW + 14, `${dogShort} ${dogSpd} cover`, grid4.marginals.dog_cover.ev_pl);
     }
   } else if (isSoccer && bm.matrix_2d?.pl) {
     // Soccer 1X2 x O/U
     const pl = bm.matrix_2d.pl;
     const ou = bm.matrix_2d.ou;
     const line = bm.matrix_2d.line ?? 2.5;
-    const startY = 415;
-    const labelW = 225;
+    const startY = 520;
+    const labelW = 230;
     const gridX = 44 + labelW;
     const gridW = W - 88 - labelW;
     const cols = ou ? [`Under ${line}`, `Over ${line}`, '1X2'] : ['1X2'];
     const rowKeys: Array<'H' | 'X' | 'A'> = ['H', 'X', 'A'];
     const rowLabels = {
-      H: `${homeFull.slice(0, 14)} ${tr(lang, 'winWord')}`,
+      H: `${homeFull.slice(0, 15)} ${tr(lang, 'winWord')}`,
       X: tr(lang, 'drawWord'),
-      A: `${awayFull.slice(0, 14)} ${tr(lang, 'winWord')}`,
+      A: `${awayFull.slice(0, 15)} ${tr(lang, 'winWord')}`,
     };
     const vals: number[] = [];
     rowKeys.forEach((k) => {
@@ -365,7 +474,7 @@ export async function downloadMatchBookMapCard(
     });
     const maxAbs = Math.max(1, ...vals.map((v) => Math.abs(v)));
     const colW = gridW / cols.length;
-    const cellH = 115;
+    const cellH = 122;
 
     cols.forEach((c, j) => {
       ctx.fillStyle = '#CBD5E1';
@@ -375,9 +484,9 @@ export async function downloadMatchBookMapCard(
 
     rowKeys.forEach((k, i) => {
       const y = startY + i * cellH;
+      const fitted = fitFontText(ctx, rowLabels[k], labelW - 20, 20, 15, 'bold');
       ctx.fillStyle = '#E2E8F0';
-      ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
-      ctx.fillText(rowLabels[k], 48, y + cellH / 2 + 8);
+      ctx.fillText(fitted.text, 48, y + cellH / 2 + 8);
       const rowCells = ou ? [pl[k] + ou.U, pl[k] + ou.O, pl[k]] : [pl[k]];
       rowCells.forEach((val, j) => {
         const x = gridX + j * colW + 5;
@@ -394,14 +503,18 @@ export async function downloadMatchBookMapCard(
     const dynRows = dyn.rows;
     const dynCols = dyn.cols;
     const dynCells = dyn.cells;
-    const startY = 420;
-    const labelW = 225;
+    const startY = 520;
+    const labelW = 230;
     const gridX = 44 + labelW;
     const gridW = W - 88 - labelW;
     const colW = gridW / dynCols.length;
-    const cellH = 115;
+    const cellH = 120;
     const vals: number[] = [];
-    dynCells.forEach((r) => r.forEach((c) => { if (c.valid && c.ev_pl !== null) vals.push(Math.abs(c.ev_pl)); }));
+    dynCells.forEach((r) =>
+      r.forEach((c) => {
+        if (c.valid && c.ev_pl !== null) vals.push(Math.abs(c.ev_pl));
+      })
+    );
     const maxAbs = Math.max(1, ...vals);
 
     dynCols.forEach((c, j) => {
@@ -412,9 +525,9 @@ export async function downloadMatchBookMapCard(
     });
     dynRows.forEach((r, i) => {
       const y = startY + i * cellH;
+      const fitted = fitFontText(ctx, r.label, labelW - 20, 19, 14, 'bold');
       ctx.fillStyle = '#E2E8F0';
-      ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-      ctx.fillText(r.label.slice(0, 18), 46, y + cellH / 2 + 6);
+      ctx.fillText(fitted.text, 46, y + cellH / 2 + 6);
       dynCols.forEach((_, j) => {
         const cell = dynCells[i]?.[j];
         const x = gridX + j * colW + 4;
@@ -426,22 +539,23 @@ export async function downloadMatchBookMapCard(
           ctx.fillStyle = heatFill(cell.ev_pl, maxAbs);
           ctx.fill();
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+          ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
           const txt = formatSignedUsd(cell.ev_pl);
-          ctx.fillText(txt, x + (colW - 8 - ctx.measureText(txt).width) / 2, y + cellH / 2);
-          ctx.fillStyle = 'rgba(255,255,255,0.85)';
-          ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-          const pt = formatProbBadge(cell.prob);
-          ctx.fillText(pt, x + (colW - 8 - ctx.measureText(pt).width) / 2, y + cellH / 2 + 28);
+          ctx.fillText(txt, x + (colW - 8 - ctx.measureText(txt).width) / 2, y + cellH / 2 + 9);
         }
       });
     });
   }
 
+  // Simulation Disclaimer right above footer
+  const discFitted = fitFontText(ctx, `ⓘ ${tr(lang, 'simDisclaimer')}`, W - 88, 15, 12, '500');
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText(discFitted.text, 44, H - 56);
+
   // Footer
   ctx.fillStyle = '#64748B';
-  ctx.font = '500 18px system-ui, -apple-system, sans-serif';
-  ctx.fillText('sirhandi-web.vercel.app  ·  Sir Handicap Market Book Map', 44, H - 30);
+  ctx.font = '500 17px system-ui, -apple-system, sans-serif';
+  ctx.fillText('sirhandi-web.vercel.app  ·  Sir Handicap Market Book Map', 44, H - 24);
 
   const link = document.createElement('a');
   link.download = `SirHandicap_${match.match_key}_${lang}.png`;

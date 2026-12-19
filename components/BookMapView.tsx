@@ -1,8 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
-import type { BookMapRow, MatchRow } from '@/lib/supabase';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckSquare, Download, Images, Square, X } from 'lucide-react';
+import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
+import { formatUsd } from '@/lib/format';
+import { formatTeamShort } from '@/lib/teams';
 import { tr, type Lang } from '@/lib/i18n';
+import { downloadMatchBookMapCard } from '@/lib/exportCard';
 import { TreemapBoard, type BookMapItem } from './TreemapBoard';
 import { BookMapDetail } from './BookMapDetail';
 
@@ -13,6 +17,7 @@ interface Props {
   onSelectKey: (key: string) => void;
   paywallEnabled: boolean;
   isLoggedIn: boolean;
+  isAdmin: boolean;
   onOpenAuth: () => void;
   serverNowIso: string;
   lang: Lang;
@@ -25,11 +30,15 @@ export function BookMapView({
   onSelectKey,
   paywallEnabled,
   isLoggedIn,
+  isAdmin,
   onOpenAuth,
   serverNowIso,
   lang,
 }: Props) {
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [selectedBatch, setSelectedBatch] = useState<Record<string, boolean>>({});
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
 
   const items: BookMapItem[] = useMemo(() => {
     const matchByKey = new Map(matches.map((m) => [m.match_key, m]));
@@ -66,6 +75,67 @@ export function BookMapView({
     }, 60);
   };
 
+  const selectedItems = useMemo(
+    () => items.filter((it) => selectedBatch[it.match.match_key]),
+    [items, selectedBatch]
+  );
+
+  const toggleOne = (key: string) => {
+    setSelectedBatch((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const selectBySport = (sp: 'ALL' | Sport) => {
+    const next: Record<string, boolean> = {};
+    for (const it of items) {
+      if (sp === 'ALL' || it.bookMap.sport === sp) {
+        next[it.match.match_key] = true;
+      }
+    }
+    setSelectedBatch(next);
+  };
+
+  const runBatchExport = async () => {
+    if (selectedItems.length === 0 || batchProgress) return;
+    setBatchProgress({ done: 0, total: selectedItems.length });
+    try {
+      for (let i = 0; i < selectedItems.length; i++) {
+        const it = selectedItems[i];
+        const preSnap = it.bookMap.matrix_2d?.pregame_snapshot || null;
+        const bmPayload: BookMapRow = preSnap
+          ? {
+              ...it.bookMap,
+              total_stake_usd: preSnap.total_stake_usd,
+              matrix_2d: {
+                grid_4x4: preSnap.grid_4x4 ?? null,
+                dynamic: preSnap.dynamic ?? null,
+                static_grid: preSnap.static_grid ?? null,
+                line: preSnap.line ?? null,
+                pl: preSnap.pl ?? null,
+                ou: preSnap.ou ?? null,
+                dc_grid: preSnap.dc_grid ?? null,
+              },
+              summary: { ...it.bookMap.summary, ...preSnap.summary },
+              updated_at: preSnap.captured_at || it.bookMap.updated_at,
+            }
+          : it.bookMap;
+
+        await downloadMatchBookMapCard(
+          it.match,
+          bmPayload,
+          it.bookMap.sport === 'SOCCER' ? 'soccer' : 'grid4x4',
+          lang,
+          'PREGAME'
+        );
+        setBatchProgress({ done: i + 1, total: selectedItems.length });
+        if (i < selectedItems.length - 1) {
+          await new Promise((res) => setTimeout(res, 380));
+        }
+      }
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
   if (items.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-700 bg-panel/70 px-6 py-12 text-center">
@@ -76,6 +146,131 @@ export function BookMapView({
 
   return (
     <div className="space-y-5">
+      {/* Admin-only Batch PNG Export Bar */}
+      {isAdmin && (
+        <div className="rounded-2xl border border-gold/35 bg-panel/90 p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setBatchOpen((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-xl border border-gold/50 bg-gold/15 px-3.5 py-2 text-xs font-bold text-goldSoft transition hover:bg-gold/25 sm:text-sm"
+            >
+              <Images className="h-4 w-4" />
+              {tr(lang, 'batchExportBtn')}
+            </button>
+
+            {batchOpen && (
+              <button
+                type="button"
+                onClick={() => setBatchOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-panelSoft hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {batchOpen && (
+            <div className="mt-3 space-y-3 border-t border-slate-800 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-silver sm:text-sm">
+                  {tr(lang, 'batchExportTitle')}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => selectBySport('ALL')}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 font-semibold text-slate-200 hover:border-gold/50"
+                  >
+                    {tr(lang, 'batchSelectAll')} ({items.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectBySport('NBA')}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 font-semibold text-slate-200 hover:border-gold/50"
+                  >
+                    NBA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectBySport('NFL')}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 font-semibold text-slate-200 hover:border-gold/50"
+                  >
+                    NFL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectBySport('SOCCER')}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 font-semibold text-slate-200 hover:border-gold/50"
+                  >
+                    {tr(lang, 'filterSoccer')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBatch({})}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 font-semibold text-slate-400 hover:text-white"
+                  >
+                    {tr(lang, 'batchClear')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid max-h-60 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+                {items.map((it) => {
+                  const key = it.match.match_key;
+                  const checked = Boolean(selectedBatch[key]);
+                  const homeS = formatTeamShort(it.bookMap.sport, it.match.home_team);
+                  const awayS = formatTeamShort(it.bookMap.sport, it.match.away_team);
+                  const label =
+                    it.bookMap.sport === 'SOCCER' ? `${homeS} vs ${awayS}` : `${awayS} @ ${homeS}`;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggleOne(key)}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                        checked
+                          ? 'border-gold/60 bg-gold/15 text-white'
+                          : 'border-slate-800 bg-obsidian/70 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        {checked ? (
+                          <CheckSquare className="h-4 w-4 shrink-0 text-goldSoft" />
+                        ) : (
+                          <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                        )}
+                        <span className="truncate font-semibold">
+                          [{it.bookMap.sport}] {label}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-slate-400">
+                        {formatUsd(it.bookMap.total_stake_usd)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-400">{tr(lang, 'batchHint')}</p>
+                <button
+                  type="button"
+                  disabled={selectedItems.length === 0 || Boolean(batchProgress)}
+                  onClick={() => void runBatchExport()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gold px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-goldSoft disabled:opacity-50 sm:text-sm"
+                >
+                  <Download className="h-4 w-4" />
+                  {batchProgress
+                    ? `${tr(lang, 'batchProgress')} ${batchProgress.done}/${batchProgress.total}...`
+                    : `${tr(lang, 'batchStart')} (${selectedItems.length})`}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <TreemapBoard
         items={items}
         selectedKey={activeItem?.match.match_key || null}
@@ -92,6 +287,8 @@ export function BookMapView({
             bookMap={activeItem.bookMap}
             paywallEnabled={paywallEnabled}
             isLoggedIn={isLoggedIn}
+            isAdmin={isAdmin}
+            serverNowIso={serverNowIso}
             onOpenAuth={onOpenAuth}
             lang={lang}
           />

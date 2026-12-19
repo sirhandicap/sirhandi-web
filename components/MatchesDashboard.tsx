@@ -368,6 +368,7 @@ export function MatchesDashboard({
           onSelectKey={setSelectedBookMapKey}
           paywallEnabled={paywallEnabled}
           isLoggedIn={Boolean(currentUser)}
+          isAdmin={Boolean(currentUser?.isAdmin)}
           onOpenAuth={() => setAuthOpen(true)}
           serverNowIso={serverNowIso}
           lang={lang}

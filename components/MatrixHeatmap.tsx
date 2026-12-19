@@ -267,12 +267,7 @@ export function MatrixHeatmap({
               {rowKeys.map((k) => {
                 const pU = ou ? pl[k] + ou.U : null;
                 const pO = ou ? pl[k] + ou.O : null;
-                const probK =
-                  k === 'H'
-                    ? bookMap.summary?.prob_h
-                    : k === 'X'
-                    ? bookMap.summary?.prob_x
-                    : bookMap.summary?.prob_a;
+
                 return (
                   <div
                     key={k}
@@ -286,11 +281,7 @@ export function MatrixHeatmap({
                       <div className="text-xs font-bold leading-tight text-slate-100 sm:text-sm">
                         {rowLabels[k]}
                       </div>
-                      {probK != null && (
-                        <div className="mt-0.5 text-[11px] text-slate-400">
-                          {Math.round(Number(probK) * 100)}%
-                        </div>
-                      )}
+
                     </div>
 
                     {ou && pU !== null && (
@@ -494,7 +485,6 @@ export function MatrixHeatmap({
               <div className="grid grid-cols-2 gap-1.5">
                 <MarginalBanner
                   title={`${tr(lang, 'ifUnder')} ${grid4.total_line}`}
-                  prob={uMarg.prob}
                   evPl={uMarg.ev_pl}
                   sub={tr(lang, 'regardlessWinner')}
                   lang={lang}
@@ -502,7 +492,6 @@ export function MatrixHeatmap({
                 />
                 <MarginalBanner
                   title={`${tr(lang, 'ifOver')} ${grid4.total_line}`}
-                  prob={oMarg.prob}
                   evPl={oMarg.ev_pl}
                   sub={tr(lang, 'regardlessWinner')}
                   lang={lang}
@@ -530,10 +519,7 @@ export function MatrixHeatmap({
                   {col.range}
                 </div>
                 <div className="hidden text-[11px] text-slate-400 sm:block">
-                  {translateColKey(lang, col.key)} · {formatProbBadge(col.prob)}
-                </div>
-                <div className="text-[10px] text-slate-400 sm:hidden">
-                  {formatProbBadge(col.prob)}
+                  {translateColKey(lang, col.key)}
                 </div>
               </div>
             ))}
@@ -565,19 +551,17 @@ export function MatrixHeatmap({
                   <div className="text-[11px] font-bold leading-tight text-slate-100 sm:text-sm">
                     {rowLabel}
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] sm:text-xs">
-                    <span className="text-slate-400">{formatProbBadge(row.prob)}</span>
-                    {/* On mobile, tuck row marginal EV right under row label */}
-                    {rowMarg?.ev_pl != null && (
+                  {rowMarg?.ev_pl != null && (
+                    <div className="mt-0.5 text-[11px] font-bold sm:hidden">
                       <span
-                        className={`font-bold sm:hidden ${
+                        className={
                           rowMarg.ev_pl >= 0 ? 'text-emerald-300' : 'text-rose-300'
-                        }`}
+                        }
                       >
                         {formatSignedUsd(rowMarg.ev_pl)}
                       </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* 4 Matrix Cells */}
@@ -615,7 +599,6 @@ export function MatrixHeatmap({
                     <HeatTile
                       key={cIdx}
                       val={cell.ev_pl}
-                      prob={cell.prob}
                       rangeText={
                         hasRange
                           ? `${formatSignedUsd(cell.min_pl)} → ${formatSignedUsd(cell.max_pl)}`
@@ -662,7 +645,6 @@ export function MatrixHeatmap({
           <div className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2">
             <MarginalBanner
               title={`${tr(lang, 'coverSummaryPrefix')}: ${favShort} ${favSpdStr} cover`}
-              prob={favMarg.prob}
               evPl={favMarg.ev_pl}
               sub={tr(lang, 'regardlessOu')}
               lang={lang}
@@ -670,7 +652,6 @@ export function MatrixHeatmap({
             />
             <MarginalBanner
               title={`${tr(lang, 'coverSummaryPrefix')}: ${dogShort} ${dogSpdStr} cover`}
-              prob={dogMarg.prob}
               evPl={dogMarg.ev_pl}
               sub={tr(lang, 'regardlessOu')}
               lang={lang}
@@ -795,7 +776,6 @@ export function MatrixHeatmap({
                 <HeatTile
                   key={j}
                   val={cell.ev_pl}
-                  prob={cell.prob}
                   maxAbs={maxAbsDyn}
                   badge={
                     bestPos === `${i}_${j}` ? 'BEST' : worstPos === `${i}_${j}` ? 'WORST' : null
@@ -832,7 +812,7 @@ function HeatTile({
   return (
     <div
       style={getHeatStyle(val, maxAbs, isDelta)}
-      className={`relative flex flex-col items-center justify-center rounded-xl border px-1 py-2 text-center transition sm:px-2 sm:py-2.5 ${
+      className={`relative flex min-h-[54px] sm:min-h-[64px] flex-col items-center justify-center rounded-xl border px-1 py-2.5 text-center transition sm:px-2 sm:py-3 ${
         isExtreme ? 'ring-2 ring-amber-400 shadow-lg shadow-amber-500/15 z-10' : ''
       }`}
     >

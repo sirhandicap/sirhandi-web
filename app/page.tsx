@@ -177,12 +177,26 @@ export default async function HomePage() {
         };
       }
 
+      const isAdminUser = Boolean(currentUser?.isAdmin);
+      const rawM2d = { ...((row.matrix_2d || {}) as BookMapRow['matrix_2d']) };
+      if (!isAdminUser) {
+        // Ẩn tên sàn / nguồn dữ liệu ngay tại máy chủ đối với khách & VIP để giữ bí mật nguồn
+        if (rawM2d.pregame_snapshot) {
+          rawM2d.pregame_snapshot = { ...rawM2d.pregame_snapshot, venues: [] };
+        }
+        if (rawM2d.ingame_current) {
+          rawM2d.ingame_current = { ...rawM2d.ingame_current, venues: [] };
+        }
+      }
+
       return {
         match_key: row.match_key,
         sport: row.sport,
         total_stake_usd: Number(row.total_stake_usd) || 0,
-        venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
-        matrix_2d: (row.matrix_2d || {}) as BookMapRow['matrix_2d'],
+        venues: isAdminUser
+          ? ((Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'])
+          : [],
+        matrix_2d: rawM2d,
         summary: (row.summary || {}) as BookMapRow['summary'],
         updated_at: row.updated_at,
         is_locked: false,

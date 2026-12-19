@@ -91,7 +91,7 @@ const DICT = {
     vegasProfit: 'Vegas lời',
     expectedPl: 'Expected P/L',
     heatmapTitle: 'Ma trận kịch bản 2D (Exposure Heatmap)',
-    heatmapLegend: 'Xanh lá = Vegas lời · Đỏ = Vegas lỗ · Khung vàng = Best / Worst · Ô % là xác suất',
+    heatmapLegend: 'Xanh lá = Vegas lời · Đỏ = Vegas lỗ · Khung vàng = Kịch bản tốt nhất / tệ nhất',
     heatmapDeltaLegend: 'Chênh lệch Live = Cộng dồn In-game trừ Snapshot Trước trận (tiền mới đổ vào trong trận)',
     totalCombinedPoints: 'Tổng điểm 2 đội',
     marginAxis: 'Cách biệt',
@@ -178,6 +178,19 @@ const DICT = {
     statusAdminUnlocked: 'Quyền Admin · Mở khóa toàn bộ',
     statusFreeLimited: 'Gói Free · Xem công khai các trận Admin mở',
     kickoffTbd: 'Chưa rõ giờ',
+    simDisclaimer: 'Lưu ý: Các con số P/L và thanh khoản là mô phỏng độ lớn thị trường để tham khảo xu hướng, không phải số liệu kế toán chính xác của nhà cái.',
+    moneyRecordedAt: 'Dòng tiền ghi nhận',
+    moneyChangedAt: 'Đổi số liệu gần nhất',
+    justNow: 'vừa xong',
+    minsAgo: 'phút trước',
+    hoursAgo: 'giờ trước',
+    batchExportBtn: 'Tải nhiều ảnh (Admin)',
+    batchExportTitle: 'Chọn các trận cần xuất ảnh Heatmap (PNG)',
+    batchSelectAll: 'Chọn tất cả',
+    batchClear: 'Bỏ chọn',
+    batchStart: 'Tải ảnh đã chọn',
+    batchProgress: 'Đang xuất',
+    batchHint: 'Ảnh sẽ tải lần lượt theo ngôn ngữ đang chọn. Nếu trình duyệt hỏi cho phép tải nhiều tệp, hãy chọn Cho phép.',
   },
   en: {
     brandSubtitle: 'Sports Analytics & Market Book Map',
@@ -259,7 +272,7 @@ const DICT = {
     vegasProfit: 'Vegas Profit',
     expectedPl: 'Expected P/L',
     heatmapTitle: '2D Exposure Heatmap',
-    heatmapLegend: 'Green = Books profit · Red = Books loss · Gold border = Best / Worst · % = probability',
+    heatmapLegend: 'Green = Books profit · Red = Books loss · Gold border = Best / Worst Case',
     heatmapDeltaLegend: 'Live Delta = In-game Cumulative minus Pre-game Snapshot (in-play money shift)',
     totalCombinedPoints: 'Total Combined Points',
     marginAxis: 'Margin',
@@ -344,6 +357,19 @@ const DICT = {
     statusAdminUnlocked: 'Admin Mode · Full Access',
     statusFreeLimited: 'Free Tier · Viewing Public Matches',
     kickoffTbd: 'TBD',
+    simDisclaimer: 'Note: P/L and liquidity figures are simulated market-size estimates for directional reference, not exact sportsbook accounting.',
+    moneyRecordedAt: 'Flow recorded',
+    moneyChangedAt: 'Last flow shift',
+    justNow: 'just now',
+    minsAgo: 'm ago',
+    hoursAgo: 'h ago',
+    batchExportBtn: 'Batch Export PNG (Admin)',
+    batchExportTitle: 'Select matches to export Heatmap PNGs',
+    batchSelectAll: 'Select All',
+    batchClear: 'Clear',
+    batchStart: 'Download Selected',
+    batchProgress: 'Exporting',
+    batchHint: 'Images download sequentially in the selected language. Click Allow if your browser prompts for multiple downloads.',
   },
   zh: {
     brandSubtitle: '体育数据分析 & 市场资金热力图',
@@ -425,7 +451,7 @@ const DICT = {
     vegasProfit: '庄家盈利',
     expectedPl: '庄家预期盈亏',
     heatmapTitle: '2D 风险敞口热力图',
-    heatmapLegend: '绿色 = 庄家盈利 · 红色 = 庄家亏损 · 金框 = 最佳/最差剧本 · % = 发生概率',
+    heatmapLegend: '绿色 = 庄家盈利 · 红色 = 庄家亏损 · 金框 = 最佳/最差剧本',
     heatmapDeltaLegend: '滚球变化 (Δ) = 滚球累计减去赛前快照，直观反映赛中资金流向',
     totalCombinedPoints: '全场总分',
     marginAxis: '分差',
@@ -510,6 +536,19 @@ const DICT = {
     statusAdminUnlocked: '管理员权限 · 全部数据已解锁',
     statusFreeLimited: '免费模式 · 仅展示公开场次',
     kickoffTbd: '待定',
+    simDisclaimer: '注：盈亏与流动性数据为市场规模估算模型，仅供资金流向参考，非庄家实际账面数据。',
+    moneyRecordedAt: '资金数据更新于',
+    moneyChangedAt: '最近资金变动',
+    justNow: '刚刚',
+    minsAgo: '分钟前',
+    hoursAgo: '小时前',
+    batchExportBtn: '批量导出图片 (管理员)',
+    batchExportTitle: '选择要导出热力图 PNG 的场次',
+    batchSelectAll: '全选',
+    batchClear: '清空',
+    batchStart: '下载所选图片',
+    batchProgress: '正在导出',
+    batchHint: '图片将按当前语言依次下载，如浏览器提示允许多文件下载请点击允许。',
   },
 } as const;
 
@@ -740,4 +779,46 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
   ];
   for (const [rx, rep] of rulesZh) out = out.replace(rx, rep);
   return out;
+}
+
+export function formatRelativeAge(
+  iso: string | null | undefined,
+  nowMs: number,
+  lang: Lang
+): { text: string; level: 'fresh' | 'warm' | 'stale' } | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60000));
+  const level: 'fresh' | 'warm' | 'stale' =
+    diffMin <= 30 ? 'fresh' : diffMin <= 120 ? 'warm' : 'stale';
+
+  if (diffMin < 2) {
+    return { text: tr(lang, 'justNow'), level };
+  }
+  if (diffMin < 60) {
+    return {
+      text: lang === 'en' ? `${diffMin}${tr(lang, 'minsAgo')}` : `${diffMin} ${tr(lang, 'minsAgo')}`,
+      level,
+    };
+  }
+  const hrs = Math.floor(diffMin / 60);
+  const remMin = diffMin % 60;
+  if (hrs < 24) {
+    const unit = tr(lang, 'hoursAgo');
+    const txt =
+      remMin >= 10
+        ? lang === 'en'
+          ? `${hrs}h ${remMin}m ago`
+          : lang === 'zh'
+          ? `${hrs}小时${remMin}分钟前`
+          : `${hrs} giờ ${remMin} phút trước`
+        : lang === 'en'
+        ? `${hrs}${unit}`
+        : `${hrs} ${unit}`;
+    return { text: txt, level };
+  }
+  const days = Math.floor(hrs / 24);
+  const dTxt = lang === 'en' ? `${days}d ago` : lang === 'zh' ? `${days}天前` : `${days} ngày trước`;
+  return { text: dTxt, level: 'stale' };
 }

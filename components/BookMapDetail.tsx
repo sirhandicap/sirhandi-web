@@ -9,14 +9,15 @@ import {
   Clock,
   Download,
   GitCompareArrows,
+  Info,
   Layers,
   Lock,
+  Radio,
   TrendingUp,
 } from 'lucide-react';
 import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow } from '@/lib/supabase';
 import {
   formatDecimal,
-  formatProbBadge,
   formatSigned,
   formatSignedUsd,
   formatUpdatedVN,
@@ -24,7 +25,14 @@ import {
   parsePctNumber,
 } from '@/lib/format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
-import { formatKickoffLabel, tr, translateDynamicText, translateSoccerO25Verdict, type Lang } from '@/lib/i18n';
+import {
+  formatKickoffLabel,
+  formatRelativeAge,
+  tr,
+  translateDynamicText,
+  translateSoccerO25Verdict,
+  type Lang,
+} from '@/lib/i18n';
 import { MatrixHeatmap } from './MatrixHeatmap';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
@@ -33,6 +41,8 @@ interface Props {
   bookMap: BookMapRow;
   paywallEnabled: boolean;
   isLoggedIn: boolean;
+  isAdmin: boolean;
+  serverNowIso: string;
   onOpenAuth: () => void;
   lang: Lang;
 }
@@ -51,7 +61,16 @@ function snapshotToMatrix(snap: BookMapSnapshot): BookMapMatrix2D {
   };
 }
 
-export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOpenAuth, lang }: Props) {
+export function BookMapDetail({
+  match,
+  bookMap,
+  paywallEnabled,
+  isLoggedIn,
+  isAdmin,
+  serverNowIso,
+  onOpenAuth,
+  lang,
+}: Props) {
   const preSnap = bookMap.matrix_2d?.pregame_snapshot || null;
   const inSnap = bookMap.matrix_2d?.ingame_current || null;
   const hasIngame = Boolean(inSnap && preSnap);
@@ -63,8 +82,8 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
   const isSoccer = bookMap.sport === 'SOCCER';
   const t = match.teaser_data || {};
   const v = match.vip_data;
+  const nowMs = Date.parse(serverNowIso) || Date.now();
 
-  // Chọn dữ liệu hiển thị theo tab Snapshot (Trước trận / In-game / Delta)
   const activeSnap: BookMapSnapshot | null =
     snapMode === 'INGAME' && inSnap
       ? inSnap
@@ -118,11 +137,12 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
 
   const bestLabel = cleanOutcomeLabel(sum.best_label || dyn?.best?.label);
   const bestPl = sum.best_pl ?? grid4?.best_cell?.ev_pl ?? dyn?.best?.ev_pl ?? null;
-  const bestProb = sum.best_prob ?? grid4?.best_cell?.prob ?? dyn?.best?.prob ?? null;
 
   const worstLabel = cleanOutcomeLabel(sum.worst_label || dyn?.worst?.label);
   const worstPl = sum.worst_pl ?? grid4?.worst_cell?.ev_pl ?? dyn?.worst?.ev_pl ?? null;
-  const worstProb = sum.worst_prob ?? grid4?.worst_cell?.prob ?? dyn?.worst?.prob ?? null;
+
+  const expectedPl =
+    sum.expected_pl !== undefined && sum.expected_pl !== null ? Number(sum.expected_pl) : null;
 
   const vegasNeedsDisplay = translateDynamicText(
     lang,
@@ -147,12 +167,51 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
       : null);
   const refO25Pct = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
 
+  // Mốc ghi nhận dòng tiền mới nhất (sync time & last flow shift)
+  const recordedIso =
+    snapMode === 'INGAME' && inSnap
+      ? inSnap.captured_at
+      : snapMode === 'PREGAME' && preSnap
+      ? preSnap.captured_at
+      : bookMap.updated_at;
+  const recordedAge = formatRelativeAge(recordedIso, nowMs, lang);
+
+  const moneyChangedIso = bookMap.summary?.money_changed_at || null;
+  const moneyChangedAge = formatRelativeAge(moneyChangedIso, nowMs, lang);
+  const showChangedSeparately = (() => {
+    if (!moneyChangedIso || !recordedIso) return false;
+    const a = Date.parse(recordedIso);
+    const b = Date.parse(moneyChangedIso);
+    if (Number.isNaN(a) || Number.isNaN(b)) return false;
+    return Math.abs(a - b) >= 15 * 60000;
+  })();
+
+  const freshDotCls =
+    recordedAge?.level === 'fresh'
+      ? 'bg-emerald-400'
+      : recordedAge?.level === 'warm'
+      ? 'bg-amber-400'
+      : 'bg-rose-400';
+
+  const freshTextCls =
+    recordedAge?.level === 'fresh'
+      ? 'text-emerald-300'
+      : recordedAge?.level === 'warm'
+      ? 'text-amber-300'
+      : 'text-rose-300';
+
   const handleExport = async () => {
     setExporting(true);
     try {
       await downloadMatchBookMapCard(
         match,
-        { ...bookMap, total_stake_usd: activeStake, matrix_2d: activeMatrix, summary: sum },
+        {
+          ...bookMap,
+          total_stake_usd: activeStake,
+          matrix_2d: activeMatrix,
+          summary: sum,
+          updated_at: recordedIso || bookMap.updated_at,
+        },
         isSoccer ? 'soccer' : matrixMode,
         lang,
         snapMode
@@ -173,7 +232,8 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
           <Lock className="h-6 w-6 text-goldSoft" />
         </div>
         <div className="text-xs font-semibold text-slate-400">
-          {match.league || bookMap.sport} · {formatKickoffLabel(match.kickoff_at, lang)} · {formatUsd(bookMap.total_stake_usd)}
+          {match.league || bookMap.sport} · {formatKickoffLabel(match.kickoff_at, lang)} ·{' '}
+          {formatUsd(bookMap.total_stake_usd)}
         </div>
         <h3 className="mt-1.5 text-xl font-bold text-white">{matchupTitle}</h3>
         <p className="mt-3 text-base font-bold text-goldSoft">{tr(lang, 'lockedBmTitle')}</p>
@@ -214,6 +274,29 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
           <h3 className="mt-2 text-lg font-bold text-white sm:text-2xl">
             {matchupTitle}
           </h3>
+
+          {/* Money Flow Freshness Strip */}
+          {recordedIso && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <span className={`h-2 w-2 rounded-full ${freshDotCls}`} />
+                <Radio className="h-3.5 w-3.5 text-slate-400" />
+                <span>{tr(lang, 'moneyRecordedAt')}:</span>
+                <strong className="text-slate-100">{formatUpdatedVN(recordedIso)} +07</strong>
+                {recordedAge && (
+                  <span className={`font-semibold ${freshTextCls}`}>({recordedAge.text})</span>
+                )}
+              </span>
+
+              {showChangedSeparately && moneyChangedIso && (
+                <span className="text-slate-400">
+                  · {tr(lang, 'moneyChangedAt')}:{' '}
+                  <strong className="text-slate-200">{formatUpdatedVN(moneyChangedIso)} +07</strong>
+                  {moneyChangedAge ? ` (${moneyChangedAge.text})` : ''}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <button
@@ -282,12 +365,18 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
         </div>
       )}
 
-      {/* Teaser Intelligence Grid */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 sm:gap-3">
+      {/* Row 1: Vegas Needs + Expected P/L (Dollar Only) + Line Movement */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
         <SummaryTile
           label={tr(lang, 'vegasNeeds')}
           value={paywallEnabled && !v ? '🔒 VIP' : vegasNeedsDisplay}
           accent="gold"
+          sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
+        />
+        <SummaryTile
+          label={tr(lang, 'expectedPl')}
+          value={expectedPl !== null ? formatSignedUsd(expectedPl) : '—'}
+          accent={expectedPl !== null && expectedPl < 0 ? 'rose' : 'emerald'}
           sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
         />
         <SummaryTile
@@ -313,49 +402,23 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
             )
           )}
         />
+      </div>
+
+      {/* Row 2: Best Case & Worst Case side-by-side right above Heatmap */}
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <SummaryTile
           label={tr(lang, 'bestCase')}
           value={bestPl !== null ? formatSignedUsd(bestPl) : '—'}
           accent="emerald"
-          sub={bestLabel ? `${bestLabel}${bestProb != null ? ` (${formatProbBadge(bestProb)})` : ''}` : '—'}
+          sub={bestLabel || '—'}
         />
         <SummaryTile
           label={tr(lang, 'worstCase')}
           value={worstPl !== null ? formatSignedUsd(worstPl) : '—'}
           accent="rose"
-          sub={worstLabel ? `${worstLabel}${worstProb != null ? ` (${formatProbBadge(worstProb)})` : ''}` : '—'}
+          sub={worstLabel || '—'}
         />
       </div>
-
-      {/* Bookmaker Risk Bar (US) */}
-      {!isSoccer && sum.book_win_pct != null && sum.book_loss_pct != null && (
-        <div className="rounded-xl border border-slate-800 bg-obsidian/70 p-3.5">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold sm:text-sm">
-            <span className="text-rose-300">
-              {tr(lang, 'vegasLoss')}: {Math.round(sum.book_loss_pct)}%
-            </span>
-            <span className="text-slate-300">
-              {tr(lang, 'expectedPl')}:{' '}
-              <strong className={Number(sum.expected_pl) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-                {formatSignedUsd(sum.expected_pl)}
-              </strong>
-            </span>
-            <span className="text-emerald-300">
-              {tr(lang, 'vegasProfit')}: {Math.round(sum.book_win_pct)}%
-            </span>
-          </div>
-          <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              style={{ width: `${Math.min(100, Math.max(0, sum.book_loss_pct))}%` }}
-              className="bg-gradient-to-r from-rose-600 to-rose-400"
-            />
-            <div
-              style={{ width: `${Math.min(100, Math.max(0, sum.book_win_pct))}%` }}
-              className="bg-gradient-to-r from-emerald-500 to-emerald-400"
-            />
-          </div>
-        </div>
-      )}
 
       {/* Soccer Diagnosis Banner */}
       {isSoccer && sum.diag_status && (
@@ -389,7 +452,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
         </div>
       )}
 
-      {/* 2D Scenario Heatmap (4x4 Symmetric + Marginals + Mobile-First Fit) */}
+      {/* 2D Scenario Heatmap + Simulation Disclaimer */}
       <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-2.5 sm:p-4">
         <MatrixHeatmap
           match={match}
@@ -401,56 +464,62 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
           onViewModeChange={setMatrixMode}
           lang={lang}
         />
+
+        <div className="mt-3 flex items-start gap-2 border-t border-slate-800/80 pt-2.5 text-[11px] leading-relaxed text-slate-400 sm:text-xs">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
+          <span>{tr(lang, 'simDisclaimer')}</span>
+        </div>
       </div>
 
-      {/* Multi-Venue Breakdown + Betting Splits */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-bold text-silver">
-            <Layers className="h-4 w-4 text-goldSoft" />
-            {tr(lang, 'liquidityBreakdown')}
-          </div>
-          {activeVenues && activeVenues.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-800 text-xs text-slate-400">
-                    <th className="py-2 pr-2">{tr(lang, 'liquiditySource')}</th>
-                    <th className="py-2 px-2 text-right">{tr(lang, 'liquidityVolume')}</th>
-                    {isSoccer && <th className="py-2 pl-2 text-right">1 / X / 2</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {activeVenues.map((vn) => (
-                    <tr key={vn.name}>
-                      <td className="py-2.5 pr-2 font-medium text-slate-100">{translateDynamicText(lang, vn.name)}</td>
-                      <td className="py-2.5 px-2 text-right font-semibold text-goldSoft">
-                        {formatUsd(vn.stake_usd)}
-                      </td>
-                      {isSoccer && (
-                        <td className="py-2.5 pl-2 text-right text-xs text-silver">
-                          {vn.pl
-                            ? `${formatSignedUsd(vn.pl.H)} / ${formatSignedUsd(vn.pl.X)} / ${formatSignedUsd(vn.pl.A)}`
-                            : '—'}
-                        </td>
-                      )}
+      {/* Multi-Venue Breakdown (Admin Only!) + Betting Splits */}
+      <div className={`grid grid-cols-1 gap-4 ${isAdmin ? 'lg:grid-cols-2' : ''}`}>
+        {isAdmin && (
+          <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
+            <div className="mb-3 flex items-center justify-between gap-2 text-sm font-bold text-silver">
+              <span className="inline-flex items-center gap-2">
+                <Layers className="h-4 w-4 text-goldSoft" />
+                {tr(lang, 'liquidityBreakdown')}
+              </span>
+              <span className="rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[10px] font-bold text-goldSoft">
+                Admin
+              </span>
+            </div>
+            {activeVenues && activeVenues.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-xs text-slate-400">
+                      <th className="py-2 pr-2">{tr(lang, 'liquiditySource')}</th>
+                      <th className="py-2 px-2 text-right">{tr(lang, 'liquidityVolume')}</th>
+                      {isSoccer && <th className="py-2 pl-2 text-right">1 / X / 2</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-sm text-slate-400">{tr(lang, 'bmEmpty')}</p>
-          )}
-
-          {isSoccer && refSoccerOdds && (
-            <div className="mt-3 border-t border-slate-800 pt-3 text-sm text-slate-300">
-              • <strong>{tr(lang, 'refOdds1x2')}:</strong>{' '}
-              {formatDecimal(refSoccerOdds.h)} – {formatDecimal(refSoccerOdds.d)} –{' '}
-              {formatDecimal(refSoccerOdds.a)}
-            </div>
-          )}
-        </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {activeVenues.map((vn) => (
+                      <tr key={vn.name}>
+                        <td className="py-2.5 pr-2 font-medium text-slate-100">
+                          {translateDynamicText(lang, vn.name)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-semibold text-goldSoft">
+                          {formatUsd(vn.stake_usd)}
+                        </td>
+                        {isSoccer && (
+                          <td className="py-2.5 pl-2 text-right text-xs text-silver">
+                            {vn.pl
+                              ? `${formatSignedUsd(vn.pl.H)} / ${formatSignedUsd(vn.pl.X)} / ${formatSignedUsd(vn.pl.A)}`
+                              : '—'}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-400">{tr(lang, 'bmEmpty')}</p>
+            )}
+          </div>
+        )}
 
         <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
           <div className="mb-3 flex items-center gap-2 text-sm font-bold text-silver">
@@ -476,7 +545,7 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
                 moneyPct={totMoney}
                 lang={lang}
               />
-              {t.poly_vol60 ? (
+              {isAdmin && t.poly_vol60 ? (
                 <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 sm:text-sm">
                   <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {t.poly_side || '—'} ·{' '}
                   {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
@@ -486,6 +555,13 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
             </div>
           ) : (
             <div className="space-y-2.5 text-sm text-slate-300">
+              {refSoccerOdds && (
+                <div>
+                  • <strong>{tr(lang, 'refOdds1x2')}:</strong>{' '}
+                  {formatDecimal(refSoccerOdds.h)} – {formatDecimal(refSoccerOdds.d)} –{' '}
+                  {formatDecimal(refSoccerOdds.a)}
+                </div>
+              )}
               {paywallEnabled && !v ? (
                 <div className="flex items-center gap-2 rounded-lg border border-gold/30 bg-gold/5 p-3 text-goldSoft">
                   <Lock className="h-4 w-4" />
@@ -493,17 +569,33 @@ export function BookMapDetail({ match, bookMap, paywallEnabled, isLoggedIn, onOp
                 </div>
               ) : (
                 <>
-                  <div>• <strong>{tr(lang, 'soccerO25Prob')}:</strong> {refO25Pct != null ? `${refO25Pct}%` : '—'}</div>
+                  <div>
+                    • <strong>{tr(lang, 'soccerO25Prob')}:</strong>{' '}
+                    {refO25Pct != null ? `${refO25Pct}%` : '—'}
+                  </div>
                   {v?.soccer_eval ? (
                     <>
-                      <div>• <strong>Over 2.5:</strong> <strong className="text-emerald-300">{translateSoccerO25Verdict(lang, v.soccer_eval.o25_verdict)}</strong></div>
-                      <div>• <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} · {translateDynamicText(lang, v.soccer_eval.ah_verdict)}</div>
+                      <div>
+                        • <strong>Over 2.5:</strong>{' '}
+                        <strong className="text-emerald-300">
+                          {translateSoccerO25Verdict(lang, v.soccer_eval.o25_verdict)}
+                        </strong>
+                      </div>
+                      <div>
+                        • <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} ·{' '}
+                        {translateDynamicText(lang, v.soccer_eval.ah_verdict)}
+                      </div>
                     </>
                   ) : (
-                    <div>• <strong>Over 2.5 &amp; Handicap:</strong> {tr(lang, 'soccerPending')}</div>
+                    <div>
+                      • <strong>Over 2.5 &amp; Handicap:</strong> {tr(lang, 'soccerPending')}
+                    </div>
                   )}
-                  {t.poly_vol60 ? (
-                    <div>• <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})</div>
+                  {isAdmin && t.poly_vol60 ? (
+                    <div>
+                      • <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {formatUsd(t.poly_vol60)} (
+                      {t.poly_wallets ?? 0} {tr(lang, 'wallets')})
+                    </div>
                   ) : null}
                 </>
               )}
@@ -536,9 +628,9 @@ function SummaryTile({
       : 'text-white';
   return (
     <div className="rounded-xl border border-slate-800 bg-obsidian/70 p-3">
-      <div className="text-xs font-semibold text-slate-400">{label}</div>
+      <div className="text-[11px] font-semibold text-slate-400 sm:text-xs">{label}</div>
       <div className={`mt-1 text-base font-bold sm:text-lg ${valCls}`}>{value}</div>
-      <div className="mt-0.5 truncate text-xs text-slate-400" title={sub}>
+      <div className="mt-0.5 truncate text-[11px] text-slate-400 sm:text-xs" title={sub}>
         {sub}
       </div>
     </div>

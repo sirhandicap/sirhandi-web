@@ -194,6 +194,7 @@ export interface BookMapSummary {
   pregame_frozen_at?: string | null;
   ingame_updated_at?: string | null;
   ingame_stake_delta?: number | null;
+  money_changed_at?: string | null;
 }
 
 export interface BookMapSnapshot {
