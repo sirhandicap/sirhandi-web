@@ -13,6 +13,7 @@ import {
 import { getCurrentUser } from '@/lib/auth';
 import { soccerPairSignature, tierRank } from '@/lib/format';
 import { sanitizeBookmakerNames } from '@/lib/i18n';
+import { evaluateMoneyFlowRules } from '@/lib/moneyFlowRules';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
 export const dynamic = 'force-dynamic';
@@ -326,10 +327,12 @@ export default async function HomePage() {
 
   const publicKeySet = new Set<string>();
   const activeKeySet = new Set<string>();
+  const rawMatchByKey = new Map<string, Record<string, unknown>>();
   for (const r of freshMatchData) {
     const key = String(r.match_key || '');
     if (!key) continue;
     activeKeySet.add(key);
+    rawMatchByKey.set(key, r);
     if (Boolean(r.is_public)) publicKeySet.add(key);
   }
 
@@ -353,6 +356,50 @@ export default async function HomePage() {
         };
       }
 
+      const mRaw = rawMatchByKey.get(row.match_key);
+      const mTeaser = (mRaw?.teaser_data || {}) as TeaserData;
+      const mVip = (mRaw?.vip_data || {}) as VipData;
+      const rawSum = (row.summary || {}) as BookMapSummary;
+      const rawM2dFull = (row.matrix_2d || {}) as BookMapMatrix2D;
+
+      // Guardrail #1: Khóa mốc trước giờ bóng lăn (nếu trận đã đá thì dùng pregame_snapshot đã đóng băng)
+      const koIso = mRaw?.kickoff_at ? String(mRaw.kickoff_at) : null;
+      const koMs = koIso ? Date.parse(koIso) : NaN;
+      const hasStarted = !Number.isNaN(koMs) && nowMs >= koMs;
+      const preSnap = rawM2dFull.pregame_snapshot || null;
+      const preSum = preSnap?.summary || null;
+      const preGrid4 = preSnap?.grid_4x4 || null;
+      const homeTeamStr = String(mRaw?.home_team || '').trim().toUpperCase();
+
+      const frozenSpdNow: number | string | null | undefined =
+        hasStarted && preGrid4 && preGrid4.fav_spread != null && preGrid4.fav_team
+          ? preGrid4.fav_team.trim().toUpperCase() === homeTeamStr
+            ? preGrid4.fav_spread
+            : -preGrid4.fav_spread
+          : mTeaser.spd_now;
+
+      const frozenTotNow: number | string | null | undefined =
+        hasStarted && preGrid4 && preGrid4.total_line != null
+          ? preGrid4.total_line
+          : mTeaser.tot_now;
+
+      // Chấm định hướng Betting Splits hoàn toàn trên Server (không lộ rule/ngưỡng cho trình duyệt khách)
+      const splitsDirection = evaluateMoneyFlowRules(
+        {
+          sport: row.sport as MatchRow['sport'],
+          spd_open: mTeaser.spd_open,
+          spd_now: frozenSpdNow,
+          tot_open: mTeaser.tot_open,
+          tot_now: frozenTotNow,
+          spd_bets_home: (hasStarted ? preSum?.spd_bets_home_pct : undefined) ?? rawSum.spd_bets_home_pct ?? mVip.spd_bets_home,
+          spd_money_home: (hasStarted ? preSum?.spd_money_home_pct : undefined) ?? rawSum.spd_money_home_pct ?? mVip.spd_money_home,
+          tot_bets_over: (hasStarted ? preSum?.tot_bets_over_pct : undefined) ?? rawSum.tot_bets_over_pct ?? mVip.tot_bets_over,
+          tot_money_over: (hasStarted ? preSum?.tot_money_over_pct : undefined) ?? rawSum.tot_money_over_pct ?? mVip.tot_money_over,
+          is_live_without_pregame: hasStarted && !preSnap,
+        },
+        isAdminUser
+      );
+
       if (isAdminUser) {
         return {
           match_key: row.match_key,
@@ -360,7 +407,7 @@ export default async function HomePage() {
           total_stake_usd: Number(row.total_stake_usd) || 0,
           venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
           matrix_2d: (row.matrix_2d || {}) as BookMapMatrix2D,
-          summary: (row.summary || {}) as BookMapSummary,
+          summary: { ...rawSum, splits_direction: splitsDirection },
           updated_at: row.updated_at,
           is_locked: false,
           is_public: isPub,
@@ -374,7 +421,10 @@ export default async function HomePage() {
         total_stake_usd: Number(row.total_stake_usd) || 0,
         venues: [],
         matrix_2d: sanitizeMatrixForCustomer(row.matrix_2d as BookMapMatrix2D),
-        summary: sanitizeSummaryForCustomer(row.summary as BookMapSummary),
+        summary: {
+          ...sanitizeSummaryForCustomer(rawSum),
+          splits_direction: splitsDirection,
+        },
         updated_at: row.updated_at,
         is_locked: false,
         is_public: isPub,
