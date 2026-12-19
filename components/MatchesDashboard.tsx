@@ -519,6 +519,7 @@ export function MatchesDashboard({
                   hasBookMap={bookMapKeySet.has(m.match_key)}
                   onOpenBookMap={() => openBookMapForMatch(m.match_key)}
                   isLoggedIn={Boolean(currentUser)}
+                  isAdmin={Boolean(currentUser?.isAdmin)}
                   onOpenAuth={() => setAuthOpen(true)}
                   lang={lang}
                 />
