@@ -12,17 +12,19 @@ export interface BookMapItem {
   bookMap: BookMapRow;
 }
 
+export type TimeScope = 'LIVE' | 'ALL24H';
+
 interface Props {
   items: BookMapItem[];
   selectedKey: string | null;
   onSelect: (key: string) => void;
-  serverNowIso: string;
+  timeScope: TimeScope;
+  onTimeScopeChange: (scope: TimeScope) => void;
   lang: Lang;
 }
 
 type MapMode = 'EXPOSURE' | 'STAKE';
 type SportScope = 'ALL' | Sport;
-type TimeScope = 'LIVE' | 'ALL24H';
 
 function tileBgStyle(item: BookMapItem, mode: MapMode): CSSProperties {
   if (item.bookMap.is_locked) {
@@ -57,21 +59,18 @@ function tileBgStyle(item: BookMapItem, mode: MapMode): CSSProperties {
   return { backgroundColor: '#263042', borderColor: '#475569' };
 }
 
-export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang }: Props) {
+export function TreemapBoard({
+  items,
+  selectedKey,
+  onSelect,
+  timeScope,
+  onTimeScopeChange,
+  lang,
+}: Props) {
   const [scope, setScope] = useState<SportScope>('ALL');
   const [mode, setMode] = useState<MapMode>('EXPOSURE');
-  const [timeScope, setTimeScope] = useState<TimeScope>('LIVE');
 
-  const nowMs = useMemo(() => Date.parse(serverNowIso), [serverNowIso]);
-
-  const timeFiltered = useMemo(() => {
-    if (timeScope === 'ALL24H') return items;
-    // Không cho các trận thiếu giờ đá (kickoff_at = null) lọt vào danh sách Sắp đá / Đang đá
-    return items.filter((it) => {
-      const koMs = it.match.kickoff_at ? Date.parse(it.match.kickoff_at) : NaN;
-      return !Number.isNaN(koMs) && koMs >= nowMs - 3.5 * 3600000;
-    });
-  }, [items, timeScope, nowMs]);
+  const timeFiltered = items;
 
   const scoped = useMemo(() => {
     return timeFiltered.filter((it) => scope === 'ALL' || it.bookMap.sport === scope);
@@ -106,7 +105,7 @@ export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang 
           <div className="inline-flex rounded-xl border border-slate-700 bg-obsidian p-1 text-xs">
             <button
               type="button"
-              onClick={() => setTimeScope('LIVE')}
+              onClick={() => onTimeScopeChange('LIVE')}
               className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
                 timeScope === 'LIVE' ? 'bg-slate-200 text-slate-950' : 'text-slate-300'
               }`}
@@ -115,7 +114,7 @@ export function TreemapBoard({ items, selectedKey, onSelect, serverNowIso, lang 
             </button>
             <button
               type="button"
-              onClick={() => setTimeScope('ALL24H')}
+              onClick={() => onTimeScopeChange('ALL24H')}
               className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
                 timeScope === 'ALL24H' ? 'bg-slate-200 text-slate-950' : 'text-slate-300'
               }`}

@@ -1,14 +1,25 @@
-import type { BookMapRow, MatchRow } from './supabase';
-import { formatSigned, formatSignedUsd, formatUpdatedVN, formatUsd } from './format';
-import { expandBettingText, formatTeamFull, formatTeamShort } from './teams';
-import {
-  formatKickoffLabel,
-  tr,
-  translate4x4RowLabel,
-  translateColKey,
-  translateDynamicText,
-  type Lang,
-} from './i18n';
+import type { BookMapRow, MatchRow, Sport } from './supabase';
+import { formatSigned } from './format';
+import { formatTeamFull, formatTeamShort } from './teams';
+import { ecDict, sanitizeBookmakerNames, type Lang } from './i18n';
+
+const DOMAIN_TEXT = 'sirhandi-web.vercel.app';
+const FONT_STACK =
+  '"Inter", "Noto Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif';
+
+interface NormalizedCell {
+  valid: boolean;
+  val: number | null;
+  dispVal: number | null;
+  dispText: string;
+}
+
+interface RowSpec {
+  line1: string;
+  line2?: string;
+  line2Muted?: boolean;
+  inlineDesc: string;
+}
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -38,23 +49,31 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function setFont(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  weight: '700' | '600' | '500' = '700'
+) {
+  ctx.font = `${weight} ${size}px ${FONT_STACK}`;
+}
+
 function fitFontText(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
   startSize: number,
   minSize: number,
-  weight: 'bold' | '600' | '500' = 'bold'
+  weight: '700' | '600' | '500' = '700'
 ): { text: string; size: number } {
   let size = startSize;
   while (size > minSize) {
-    ctx.font = `${weight} ${size}px system-ui, -apple-system, sans-serif`;
+    setFont(ctx, size, weight);
     if (ctx.measureText(text).width <= maxWidth) {
       return { text, size };
     }
     size -= 1;
   }
-  ctx.font = `${weight} ${minSize}px system-ui, -apple-system, sans-serif`;
+  setFont(ctx, minSize, weight);
   let trimmed = text;
   while (trimmed.length > 4 && ctx.measureText(trimmed + '…').width > maxWidth) {
     trimmed = trimmed.slice(0, -1);
@@ -65,20 +84,584 @@ function fitFontText(
   };
 }
 
-function heatFill(val: number | null, maxAbs: number): string {
-  if (val === null || maxAbs <= 0) return '#151B28';
-  const ratio = Math.max(-1, Math.min(1, val / maxAbs));
-  if (ratio > 0.04) {
-    const alpha = 0.28 + 0.52 * ratio;
-    return `rgba(22, 163, 74, ${alpha.toFixed(2)})`;
+function wrapTwoLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  size: number,
+  weight: '700' | '600' | '500' = '500'
+): string[] {
+  setFont(ctx, size, weight);
+  if (ctx.measureText(text).width <= maxWidth) return [text];
+
+  // Try splitting on ' · ' first for clean natural breaks
+  if (text.includes(' · ')) {
+    const [a, b] = text.split(' · ', 2);
+    if (ctx.measureText(a).width <= maxWidth && ctx.measureText(b).width <= maxWidth) {
+      return [a, b];
+    }
   }
-  if (ratio < -0.04) {
-    const alpha = 0.28 + 0.56 * Math.abs(ratio);
-    return `rgba(185, 28, 28, ${alpha.toFixed(2)})`;
+
+  const words = text.split(' ');
+  if (words.length <= 1) {
+    return [fitFontText(ctx, text, maxWidth, size, Math.max(12, size - 3), weight).text];
   }
-  return '#1F2937';
+  let line1 = '';
+  let idx = 0;
+  while (idx < words.length) {
+    const candidate = line1 ? `${line1} ${words[idx]}` : words[idx];
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      line1 = candidate;
+      idx++;
+    } else {
+      break;
+    }
+  }
+  if (!line1) {
+    line1 = words[0];
+    idx = 1;
+  }
+  const rest = words.slice(idx).join(' ');
+  const fitted2 = fitFontText(ctx, rest, maxWidth, size, size, weight).text;
+  return [line1, fitted2];
 }
 
+// ==================== MONEY FORMATTING (UNIFIED RULE, NO $0K, NO $0.6K) ====================
+export function roundDisplayMoney(val: number): number {
+  const av = Math.abs(val);
+  const sign = val < 0 ? -1 : 1;
+  if (av < 0.5) return 0;
+  if (av < 1000) return sign * Math.round(av);
+  if (av < 1_000_000) {
+    const k = Math.round(av / 1000);
+    if (k >= 1000) return sign * 1_000_000;
+    return sign * k * 1000;
+  }
+  return sign * Math.round((av / 1_000_000) * 10) * 100_000;
+}
+
+export function formatExportMoneyUnsigned(val: number): string {
+  const r = Math.abs(roundDisplayMoney(val));
+  if (r === 0) return '$0';
+  if (r < 1000) return `$${r}`;
+  if (r < 1_000_000) return `$${Math.round(r / 1000)}K`;
+  const m = (r / 1_000_000).toFixed(1).replace(/\.0$/, '');
+  return `$${m}M`;
+}
+
+export function formatExportMoneySigned(val: number): string {
+  const r = roundDisplayMoney(val);
+  if (r === 0) return '$0';
+  const sign = r > 0 ? '+' : '-';
+  return `${sign}${formatExportMoneyUnsigned(r)}`;
+}
+
+// ==================== TIMEZONE FORMATTING (REAL Intl.DateTimeFormat) ====================
+function parseValidDate(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getDatePart(parts: Intl.DateTimeFormatPart[], type: string): string {
+  return parts.find((p) => p.type === type)?.value || '';
+}
+
+function formatExportTimeLine(
+  sportLabel: string,
+  kickoffIso: string | null | undefined,
+  updatedIso: string | null | undefined,
+  lang: Lang
+): string {
+  const ec = ecDict(lang);
+  const ko = parseValidDate(kickoffIso);
+  const upd = parseValidDate(updatedIso);
+  const segments: string[] = [sportLabel];
+
+  if (lang === 'en') {
+    const tz = 'America/New_York';
+    if (ko) {
+      const dateStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        month: 'short',
+        day: 'numeric',
+      }).format(ko);
+      const timeStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+        timeZoneName: 'short',
+      }).format(ko);
+      segments.push(dateStr, timeStr);
+    }
+    if (upd) {
+      const updStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+        timeZoneName: 'short',
+      }).format(upd);
+      segments.push(`${ec.updatedPrefix} ${updStr}`);
+    }
+    return segments.join(' · ');
+  }
+
+  if (lang === 'vi') {
+    const tz = 'Asia/Ho_Chi_Minh';
+    if (ko) {
+      const dp = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        day: '2-digit',
+        month: '2-digit',
+      }).formatToParts(ko);
+      const dateStr = `${getDatePart(dp, 'day')}/${getDatePart(dp, 'month')}`;
+      const tp = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(ko);
+      const timeStr = `${getDatePart(tp, 'hour')}:${getDatePart(tp, 'minute')} giờ VN`;
+      segments.push(dateStr, timeStr);
+    }
+    if (upd) {
+      const tp = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(upd);
+      segments.push(`${ec.updatedPrefix} ${getDatePart(tp, 'hour')}:${getDatePart(tp, 'minute')}`);
+    }
+    return segments.join(' · ');
+  }
+
+  // ZH (Asia/Shanghai)
+  const tz = 'Asia/Shanghai';
+  if (ko) {
+    const dp = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      month: 'numeric',
+      day: 'numeric',
+    }).formatToParts(ko);
+    const dateStr = `${getDatePart(dp, 'month')}月${getDatePart(dp, 'day')}日`;
+    const tp = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(ko);
+    const timeStr = `${getDatePart(tp, 'hour')}:${getDatePart(tp, 'minute')} 北京时间`;
+    segments.push(dateStr, timeStr);
+  }
+  if (upd) {
+    const tp = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(upd);
+    segments.push(`${ec.updatedPrefix} ${getDatePart(tp, 'hour')}:${getDatePart(tp, 'minute')}`);
+  }
+  return segments.join(' · ');
+}
+
+// ==================== PLAIN LANGUAGE HELPERS (NO SPREAD/COVER/OVER/UNDER) ====================
+function isHalfLine(line: number): boolean {
+  return Math.abs((Math.abs(line) % 1) - 0.5) < 0.01;
+}
+
+function formatPlainMarginCondition(lang: Lang, teamShort: string, line: number): string {
+  const ec = ecDict(lang);
+  if (isHalfLine(line)) {
+    if (line < 0) {
+      const n = Math.ceil(Math.abs(line));
+      if (lang === 'en') return `${teamShort} win by ${n}+`;
+      if (lang === 'vi') return `${teamShort} thắng từ ${n} điểm`;
+      return `${teamShort}至少赢${n}分`;
+    }
+    const n = Math.floor(Math.abs(line));
+    if (lang === 'en') {
+      return n === 1
+        ? `${teamShort} win or lose by 1`
+        : `${teamShort} win or lose by ${n} or less`;
+    }
+    if (lang === 'vi') return `${teamShort} không thua quá ${n} điểm`;
+    return `${teamShort}赢球或最多输${n}分`;
+  }
+  // Whole-integer line fallback: do NOT invent push/tie phrasing
+  if (line === 0) {
+    return lang === 'zh' ? `${teamShort}${ec.winWord}` : `${teamShort} ${ec.winWord}`;
+  }
+  return `${teamShort} ${formatSigned(line)}`;
+}
+
+function formatPlainTotalBound(side: 'LOW' | 'HIGH', line: number): string {
+  if (isHalfLine(line)) {
+    return side === 'LOW' ? `≤${Math.floor(line)}` : `≥${Math.ceil(line)}`;
+  }
+  return side === 'LOW' ? `≤${line}` : `≥${line}`;
+}
+
+function normalizeColRange(raw: string | undefined | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[–—]/g, '-')
+    .replace(/≤\s+/g, '≤')
+    .replace(/≥\s+/g, '≥')
+    .replace(/\s*-\s*/g, '-');
+}
+
+function normalizeMarginRange(raw: string | undefined | null): string {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[–—]/g, '-')
+    .replace(/\s*-\s*/g, '-');
+  const eq = s.match(/^(\d+)-(\d+)$/);
+  if (eq && eq[1] === eq[2]) return eq[1];
+  return s;
+}
+
+function resolveTeamShortFromText(
+  sport: Sport,
+  rawTeam: string,
+  homeCode: string,
+  awayCode: string
+): string {
+  const clean = rawTeam.trim();
+  if (!clean) return '';
+  const low = clean.toLowerCase();
+  const hFull = formatTeamFull(sport, homeCode);
+  const hShort = formatTeamShort(sport, homeCode);
+  const aFull = formatTeamFull(sport, awayCode);
+  const aShort = formatTeamShort(sport, awayCode);
+
+  if (
+    low === homeCode.toLowerCase() ||
+    low === hFull.toLowerCase() ||
+    low === hShort.toLowerCase() ||
+    hFull.toLowerCase().includes(low)
+  ) {
+    return hShort;
+  }
+  if (
+    low === awayCode.toLowerCase() ||
+    low === aFull.toLowerCase() ||
+    low === aShort.toLowerCase() ||
+    aFull.toLowerCase().includes(low)
+  ) {
+    return aShort;
+  }
+  return formatTeamShort(sport, clean);
+}
+
+interface NeedsChips {
+  chip1Label: string;
+  chip1Value: string;
+  chip2Label?: string;
+  chip2Value?: string;
+}
+
+function buildNeedsChips(
+  match: MatchRow,
+  bm: BookMapRow,
+  lang: Lang
+): NeedsChips | null {
+  const ec = ecDict(lang);
+  const rawNeeds = sanitizeBookmakerNames(lang, bm.summary?.vegas_needs || '');
+  const isSoccer = bm.sport === 'SOCCER';
+
+  if (isSoccer) {
+    const homeShort = formatTeamShort('SOCCER', match.home_team);
+    const awayShort = formatTeamShort('SOCCER', match.away_team);
+    let resultVal = '';
+    let goalsVal = '';
+
+    if (rawNeeds) {
+      const parts = rawNeeds.split('|').map((p) => p.trim()).filter(Boolean);
+      for (const p of parts) {
+        const totMatch = p.match(/(?:Under|Xỉu|Over|Tài)\s*(\d+(?:\.\d+)?)/i);
+        if (totMatch) {
+          const isLow = /^(?:Under|Xỉu)/i.test(totMatch[0]);
+          goalsVal = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', Number(totMatch[1]));
+          continue;
+        }
+        // Clean 1X2 / Result phrasing without forbidden words
+        let cleaned = p
+          .replace(/^(?:1X2|Result|Kết quả|赛果)\s*:\s*/i, '')
+          .replace(/\b(?:Chủ|Home)\b/gi, lang === 'zh' ? `${homeShort}${ec.winWord}` : `${homeShort} ${ec.winWord}`)
+          .replace(/\b(?:Khách|Away)\b/gi, lang === 'zh' ? `${awayShort}${ec.winWord}` : `${awayShort} ${ec.winWord}`)
+          .replace(/\b(?:Hòa|Draw)\b/gi, ec.drawWord)
+          .replace(/\((?:H|A|X)\)/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        if (cleaned) resultVal = cleaned;
+      }
+    }
+
+    if (!resultVal && !goalsVal) return null;
+    if (resultVal && goalsVal) {
+      return {
+        chip1Label: ec.chipResult,
+        chip1Value: resultVal,
+        chip2Label: ec.chipGoals,
+        chip2Value: goalsVal,
+      };
+    }
+    if (resultVal) {
+      return { chip1Label: ec.chipResult, chip1Value: resultVal };
+    }
+    return { chip1Label: ec.chipGoals, chip1Value: goalsVal };
+  }
+
+  // US Sports: translate existing vegas_needs direction ONLY (never re-pick by P/L sign!)
+  let marginVal = '';
+  let totalVal = '';
+
+  if (rawNeeds) {
+    const spdMatch = rawNeeds.match(/(?:Spd|Spread)\s*:\s*([^|]+)/i);
+    if (spdMatch) {
+      const seg = spdMatch[1].trim();
+      if (/^(?:Cân bằng|Balanced|None|Không có)$/i.test(seg)) {
+        marginVal = /Cân bằng|Balanced/i.test(seg) ? ec.balanced : '';
+      } else {
+        const m = seg.match(/^(.+?)\s*([+-]?\d+(?:\.\d+)?)\s*$/);
+        if (m) {
+          const teamShort = resolveTeamShortFromText(
+            bm.sport,
+            m[1],
+            match.home_team,
+            match.away_team
+          );
+          const line = Number(m[2]);
+          if (teamShort && !Number.isNaN(line)) {
+            marginVal = formatPlainMarginCondition(lang, teamShort, line);
+          }
+        }
+      }
+    }
+
+    const totMatch = rawNeeds.match(/(?:Tot|Total)\s*:\s*([^|]+)/i);
+    if (totMatch) {
+      const seg = totMatch[1].trim();
+      const tm = seg.match(/(Under|Xỉu|Over|Tài)\s*(\d+(?:\.\d+)?)/i);
+      if (tm) {
+        const isLow = /^(?:Under|Xỉu)$/i.test(tm[1]);
+        const line = Number(tm[2]);
+        if (!Number.isNaN(line)) {
+          totalVal = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', line);
+        }
+      }
+    }
+  }
+
+  if (!marginVal && !totalVal) return null;
+  if (marginVal && totalVal) {
+    return {
+      chip1Label: ec.chipMargin,
+      chip1Value: marginVal,
+      chip2Label: ec.chipTotal,
+      chip2Value: totalVal,
+    };
+  }
+  if (marginVal) return { chip1Label: ec.chipMargin, chip1Value: marginVal };
+  return { chip1Label: ec.chipTotal, chip1Value: totalVal };
+}
+
+// ==================== ROW LABELS (PLAIN, NO "no cov", NO "1-1") ====================
+function buildUsRowSpec(
+  lang: Lang,
+  rowKey: string,
+  rawRange: string,
+  favShort: string,
+  dogShort: string
+): RowSpec {
+  const ec = ecDict(lang);
+  const range = normalizeMarginRange(rawRange);
+
+  if (rowKey === 'DOG_WIN' || /^Win$/i.test(range)) {
+    if (lang === 'en') {
+      return {
+        line1: `${dogShort} win`,
+        line2: ec.anyMarginSub,
+        line2Muted: true,
+        inlineDesc: `${dogShort} ${ec.anyMarginInline}`,
+      };
+    }
+    if (lang === 'vi') {
+      return {
+        line1: `${dogShort} thắng`,
+        line2: ec.anyMarginSub,
+        line2Muted: true,
+        inlineDesc: `${dogShort} ${ec.anyMarginInline}`,
+      };
+    }
+    return {
+      line1: `${dogShort}${ec.winWord}`,
+      line2: ec.anyMarginSub,
+      line2Muted: true,
+      inlineDesc: `${dogShort}${ec.anyMarginInline}`,
+    };
+  }
+
+  // Plus range (e.g. "10+", "18+")
+  const plusMatch = range.match(/^(\d+)\+$/);
+  if (plusMatch || rowKey === 'FAV_BLOWOUT') {
+    const n = plusMatch ? plusMatch[1] : range.replace(/\D/g, '') || '10';
+    if (lang === 'en') {
+      return {
+        line1: `${favShort} by ${n}+`,
+        inlineDesc: `${favShort} by ${n}+`,
+      };
+    }
+    if (lang === 'vi') {
+      return {
+        line1: `${favShort} thắng`,
+        line2: `từ ${n} điểm`,
+        inlineDesc: `${favShort} thắng từ ${n} điểm`,
+      };
+    }
+    return {
+      line1: `${favShort}赢${n}分以上`,
+      inlineDesc: `${favShort}赢${n}分以上`,
+    };
+  }
+
+  // Exact single point (e.g. "1" or normalized from "1-1") or band (e.g. "2-9", "1-2", "1-10")
+  if (lang === 'en') {
+    return {
+      line1: `${favShort} by ${range}`,
+      inlineDesc: `${favShort} by ${range}`,
+    };
+  }
+  if (lang === 'vi') {
+    return {
+      line1: `${favShort} thắng`,
+      line2: `${range} điểm`,
+      inlineDesc: `${favShort} thắng ${range} điểm`,
+    };
+  }
+  return {
+    line1: `${favShort}赢${range}分`,
+    inlineDesc: `${favShort}赢${range}分`,
+  };
+}
+
+// ==================== RANGE MERGING FOR TIED MAX / MIN CELLS ====================
+function parseColRangeBounds(range: string): { low: number | null; high: number | null } | null {
+  const s = normalizeColRange(range);
+  const le = s.match(/^≤(\d+)$/);
+  if (le) return { low: null, high: Number(le[1]) };
+  const ge = s.match(/^≥(\d+)$/);
+  if (ge) return { low: Number(ge[1]), high: null };
+  const band = s.match(/^(\d+)-(\d+)$/);
+  if (band) return { low: Number(band[1]), high: Number(band[2]) };
+  return null;
+}
+
+function mergeContiguousRanges(colRanges: string[], colIndices: number[]): string | null {
+  if (colIndices.length === 0) return null;
+  if (colIndices.length === 1) return normalizeColRange(colRanges[colIndices[0]]);
+
+  const sorted = [...colIndices].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] !== sorted[i - 1] + 1) return null;
+  }
+
+  const first = parseColRangeBounds(colRanges[sorted[0]]);
+  const last = parseColRangeBounds(colRanges[sorted[sorted.length - 1]]);
+  if (!first || !last) return null;
+
+  if (first.low === null && last.high !== null) return `≤${last.high}`;
+  if (first.low !== null && last.high === null) return `≥${first.low}`;
+  if (first.low !== null && last.high !== null) return `${first.low}-${last.high}`;
+  // Covers all possible totals (-Infinity .. +Infinity)
+  return '';
+}
+
+function buildExtremeSummary(
+  matched: Array<{ r: number; c: number }>,
+  rowSpecs: RowSpec[],
+  colRanges: string[],
+  isSoccer: boolean,
+  lang: Lang
+): string {
+  if (matched.length === 0) return '';
+  const ec = ecDict(lang);
+  const totalPrefix = isSoccer ? ec.goalsPrefix : ec.totalPrefix;
+
+  const firstRow = matched[0].r;
+  const sameRow = matched.every((m) => m.r === firstRow);
+  const colSet = Array.from(new Set(matched.map((m) => m.c))).sort((a, b) => a - b);
+
+  let chosenRow = firstRow;
+  let mergedRange: string | null = null;
+
+  if (sameRow && colSet.length > 1) {
+    mergedRange = mergeContiguousRanges(colRanges, colSet);
+  }
+  if (mergedRange === null) {
+    // Not contiguous or different rows -> pick first cell (row-major order)
+    chosenRow = matched[0].r;
+    mergedRange = colRanges[matched[0].c] ? normalizeColRange(colRanges[matched[0].c]) : '';
+  }
+
+  const rowDesc = rowSpecs[chosenRow]?.inlineDesc || '';
+  if (!mergedRange) return rowDesc;
+
+  const totalPart =
+    lang === 'zh' ? `${totalPrefix}${mergedRange}` : `${totalPrefix} ${mergedRange}`;
+  return rowDesc ? `${rowDesc} · ${totalPart}` : totalPart;
+}
+
+// ==================== SIGN-BASED COLORS ====================
+function boxPaletteBySign(val: number | null): {
+  bg: string;
+  border: string;
+  numColor: string;
+  textColor: string;
+} {
+  if (val === null || roundDisplayMoney(val) === 0) {
+    return {
+      bg: '#1E2533',
+      border: '#475569',
+      numColor: '#CBD5E1',
+      textColor: '#CBD5E1',
+    };
+  }
+  if (val > 0) {
+    return {
+      bg: '#0E2820',
+      border: '#22C55E',
+      numColor: '#4ADE80',
+      textColor: '#BBF7D0',
+    };
+  }
+  return {
+    bg: '#2E131B',
+    border: '#EF4444',
+    numColor: '#F87171',
+    textColor: '#FECACA',
+  };
+}
+
+function heatCellFill(val: number | null, maxAbs: number): string {
+  if (val === null) return '#131824';
+  const r = roundDisplayMoney(val);
+  if (r === 0) return '#2A3241';
+  const ratio = maxAbs > 0 ? Math.min(1, Math.abs(r) / maxAbs) : 1;
+  if (r > 0) {
+    const a = 0.32 + 0.52 * ratio;
+    return `rgba(22, 163, 74, ${a.toFixed(2)})`;
+  }
+  // Keep strong red floor so even small negatives are clearly red!
+  const a = 0.38 + 0.50 * ratio;
+  return `rgba(195, 32, 42, ${a.toFixed(2)})`;
+}
+
+// ==================== MAIN EXPORT CARD RENDERER (UNIFIED TEMPLATE) ====================
 export async function downloadMatchBookMapCard(
   match: MatchRow,
   bm: BookMapRow,
@@ -86,13 +669,269 @@ export async function downloadMatchBookMapCard(
   lang: Lang = 'vi',
   snapMode: 'PREGAME' | 'INGAME' | 'DELTA' = 'PREGAME'
 ) {
-  const W = 1080;
-  const grid4 = bm.matrix_2d?.grid_4x4;
-  const dyn = bm.matrix_2d?.dynamic || (bm.matrix_2d?.rows ? bm.matrix_2d : null);
+  const ec = ecDict(lang);
   const isSoccer = bm.sport === 'SOCCER';
-  const use4 = !isSoccer && Boolean(grid4 && (mode === 'grid4x4' || !dyn));
+  const grid4 = !isSoccer ? bm.matrix_2d?.grid_4x4 || null : null;
+  const dyn =
+    !isSoccer ? bm.matrix_2d?.dynamic || (bm.matrix_2d?.rows ? bm.matrix_2d : null) : null;
 
-  const H = use4 ? 1270 : 1120;
+  const homeFull = formatTeamFull(bm.sport, match.home_team);
+  const awayFull = formatTeamFull(bm.sport, match.away_team);
+  const homeShort = formatTeamShort(bm.sport, match.home_team);
+  const awayShort = formatTeamShort(bm.sport, match.away_team);
+
+  // Build unified matrix structure (rows, cols, cells, totalBoxes, bottomBars)
+  let rowSpecs: RowSpec[] = [];
+  let colRanges: string[] = [];
+  let normCells: NormalizedCell[][] = [];
+  let totalBoxes: Array<{ range: string; val: number }> = [];
+  let bottomBars: Array<{ cond: string; val: number }> = [];
+
+  if (!isSoccer && grid4 && (mode === 'grid4x4' || !dyn)) {
+    const favCode = grid4.fav_team || match.home_team;
+    const dogCode =
+      grid4.dog_team || (favCode === match.home_team ? match.away_team : match.home_team);
+    const favShort = formatTeamShort(bm.sport, favCode);
+    const dogShort = formatTeamShort(bm.sport, dogCode);
+
+    const g4Rows = grid4.rows;
+    const g4Cols = grid4.cols;
+    const g4Cells = grid4.cells;
+    rowSpecs = g4Rows.map((r) => buildUsRowSpec(lang, r.key, r.range, favShort, dogShort));
+    colRanges = g4Cols.map((c) => normalizeColRange(c.range));
+    normCells = g4Rows.map((_, i) =>
+      g4Cols.map((__, j) => {
+        const c = g4Cells[i]?.[j];
+        if (!c || !c.valid || c.ev_pl === null || Number.isNaN(Number(c.ev_pl))) {
+          return { valid: false, val: null, dispVal: null, dispText: '' };
+        }
+        const v = Number(c.ev_pl);
+        return {
+          valid: true,
+          val: v,
+          dispVal: roundDisplayMoney(v),
+          dispText: formatExportMoneySigned(v),
+        };
+      })
+    );
+
+    if (grid4.marginals?.under && grid4.marginals?.over && grid4.total_line != null) {
+      const uVal = grid4.marginals.under.ev_pl;
+      const oVal = grid4.marginals.over.ev_pl;
+      if (uVal !== null && oVal !== null) {
+        totalBoxes = [
+          { range: formatPlainTotalBound('LOW', grid4.total_line), val: Number(uVal) },
+          { range: formatPlainTotalBound('HIGH', grid4.total_line), val: Number(oVal) },
+        ];
+      }
+    }
+
+    if (
+      grid4.marginals?.fav_cover &&
+      grid4.marginals?.dog_cover &&
+      grid4.fav_spread !== null &&
+      grid4.fav_spread !== undefined
+    ) {
+      const fVal = grid4.marginals.fav_cover.ev_pl;
+      const dVal = grid4.marginals.dog_cover.ev_pl;
+      if (fVal !== null && dVal !== null) {
+        bottomBars = [
+          {
+            cond: formatPlainMarginCondition(lang, favShort, grid4.fav_spread),
+            val: Number(fVal),
+          },
+          {
+            cond: formatPlainMarginCondition(lang, dogShort, -grid4.fav_spread),
+            val: Number(dVal),
+          },
+        ];
+      }
+    }
+  } else if (isSoccer && bm.matrix_2d?.pl) {
+    const pl = bm.matrix_2d.pl;
+    const ou = bm.matrix_2d.ou;
+    const line = bm.matrix_2d.line ?? 2.5;
+    const keys: Array<'H' | 'X' | 'A'> = ['H', 'X', 'A'];
+
+    rowSpecs = keys.map((k) => {
+      if (k === 'H') {
+        const txt = lang === 'zh' ? `${homeShort}${ec.winWord}` : `${homeShort} ${ec.winWord}`;
+        return { line1: txt, inlineDesc: txt };
+      }
+      if (k === 'X') {
+        return { line1: ec.drawWord, inlineDesc: ec.drawWord };
+      }
+      const txt = lang === 'zh' ? `${awayShort}${ec.winWord}` : `${awayShort} ${ec.winWord}`;
+      return { line1: txt, inlineDesc: txt };
+    });
+
+    if (ou) {
+      const lowBound = formatPlainTotalBound('LOW', line);
+      const highBound = formatPlainTotalBound('HIGH', line);
+      colRanges = [lowBound, highBound];
+      normCells = keys.map((k) => {
+        const vals = [Number(pl[k]) + Number(ou.U), Number(pl[k]) + Number(ou.O)];
+        return vals.map((v) => ({
+          valid: !Number.isNaN(v),
+          val: Number.isNaN(v) ? null : v,
+          dispVal: Number.isNaN(v) ? null : roundDisplayMoney(v),
+          dispText: Number.isNaN(v) ? '' : formatExportMoneySigned(v),
+        }));
+      });
+      totalBoxes = [
+        { range: lowBound, val: Number(ou.U) },
+        { range: highBound, val: Number(ou.O) },
+      ];
+      bottomBars = keys.map((k, idx) => ({
+        cond: rowSpecs[idx].inlineDesc,
+        val: Number(pl[k]),
+      }));
+    } else {
+      colRanges = [''];
+      normCells = keys.map((k) => {
+        const v = Number(pl[k]);
+        return [
+          {
+            valid: !Number.isNaN(v),
+            val: Number.isNaN(v) ? null : v,
+            dispVal: Number.isNaN(v) ? null : roundDisplayMoney(v),
+            dispText: Number.isNaN(v) ? '' : formatExportMoneySigned(v),
+          },
+        ];
+      });
+    }
+  } else if (dyn && dyn.rows && dyn.cols && dyn.cells) {
+    const dynRows = dyn.rows;
+    const dynCols = dyn.cols;
+    const dynCells = dyn.cells;
+    const favCode = dyn.fav_team || match.home_team;
+    const dogCode =
+      dyn.dog_team || (favCode === match.home_team ? match.away_team : match.home_team);
+    const favShort = formatTeamShort(bm.sport, favCode);
+    const dogShort = formatTeamShort(bm.sport, dogCode);
+    const favLine = dyn.fav_spread;
+
+    rowSpecs = dynRows.map((r) => {
+      if (r.key === 'FAV_COV' && favLine != null) {
+        const c = formatPlainMarginCondition(lang, favShort, favLine);
+        return { line1: c, inlineDesc: c };
+      }
+      if (r.key === 'DOG_COV' && favLine != null) {
+        const c = formatPlainMarginCondition(lang, dogShort, -favLine);
+        return { line1: c, inlineDesc: c };
+      }
+      if (r.key === 'FAV_WIN_NO_COV' && favLine != null) {
+        const maxNoCov = Math.max(1, Math.floor(Math.abs(favLine)));
+        const rng = maxNoCov === 1 ? '1' : `1-${maxNoCov}`;
+        return buildUsRowSpec(lang, r.key, rng, favShort, dogShort);
+      }
+      if (r.key === 'DOG_WIN') {
+        return buildUsRowSpec(lang, r.key, 'Win', favShort, dogShort);
+      }
+      const fb = sanitizeBookmakerNames(lang, r.short || r.label || '');
+      return { line1: fb, inlineDesc: fb };
+    });
+    colRanges = dynCols.map((c) => normalizeColRange(c.range || ''));
+    normCells = dynRows.map((_, i) =>
+      dynCols.map((__, j) => {
+        const c = dynCells[i]?.[j];
+        if (!c || !c.valid || c.ev_pl === null || Number.isNaN(Number(c.ev_pl))) {
+          return { valid: false, val: null, dispVal: null, dispText: '' };
+        }
+        const v = Number(c.ev_pl);
+        return {
+          valid: true,
+          val: v,
+          dispVal: roundDisplayMoney(v),
+          dispText: formatExportMoneySigned(v),
+        };
+      })
+    );
+  }
+
+  // Compute Dream & Nightmare from rounded displayed values
+  let maxDisp = -Infinity;
+  let minDisp = Infinity;
+  let maxAbs = 1;
+  for (let i = 0; i < normCells.length; i++) {
+    for (let j = 0; j < normCells[i].length; j++) {
+      const c = normCells[i][j];
+      if (!c.valid || c.dispVal === null) continue;
+      if (c.dispVal > maxDisp) maxDisp = c.dispVal;
+      if (c.dispVal < minDisp) minDisp = c.dispVal;
+      if (Math.abs(c.dispVal) > maxAbs) maxAbs = Math.abs(c.dispVal);
+    }
+  }
+
+  const dreamCells: Array<{ r: number; c: number }> = [];
+  const nightmareCells: Array<{ r: number; c: number }> = [];
+  if (maxDisp > -Infinity) {
+    for (let i = 0; i < normCells.length; i++) {
+      for (let j = 0; j < normCells[i].length; j++) {
+        const c = normCells[i][j];
+        if (!c.valid || c.dispVal === null) continue;
+        if (c.dispVal === maxDisp) dreamCells.push({ r: i, c: j });
+        if (c.dispVal === minDisp && minDisp !== maxDisp) nightmareCells.push({ r: i, c: j });
+      }
+    }
+  }
+
+  const hasMatrix = normCells.length > 0 && colRanges.length > 0 && maxDisp > -Infinity;
+  const dreamVal = dreamCells.length > 0 ? maxDisp : null;
+  const nightmareVal = nightmareCells.length > 0 ? minDisp : null;
+  const dreamDesc = buildExtremeSummary(dreamCells, rowSpecs, colRanges, isSoccer, lang);
+  const nightmareDesc = buildExtremeSummary(nightmareCells, rowSpecs, colRanges, isSoccer, lang);
+
+  const needsChips = buildNeedsChips(match, bm, lang);
+  const hasExtremes = dreamVal !== null && nightmareVal !== null;
+  const hasTotalBoxes = totalBoxes.length === 2;
+  const hasBottomBars = bottomBars.length >= 2;
+
+  // Dynamic Y layout calculation (ZERO empty gaps when sections are missing!)
+  const W = 1080;
+  const PAD_X = 40;
+  const CONTENT_W = W - PAD_X * 2;
+
+  let curY = 28;
+  const headerY = curY;
+  const headerH = 104;
+  curY += headerH + 22;
+
+  const titleY = curY;
+  curY += 76;
+
+  const needsY = curY;
+  const needsH = 102;
+  if (needsChips) curY += needsH + 16;
+
+  const extremeY = curY;
+  const extremeH = 118;
+  if (hasExtremes) curY += extremeH + 22;
+
+  const legendY = curY;
+  if (hasMatrix) curY += 28;
+
+  const totalBoxY = curY;
+  const totalBoxH = 56;
+  if (hasTotalBoxes) curY += totalBoxH + 18;
+
+  const axisY = curY;
+  const hasColHeaders = colRanges.some((r) => Boolean(r));
+  const colHeaderY = axisY + 26;
+  const gridStartY = hasColHeaders ? colHeaderY + 38 : axisY + 30;
+  const cellH = 96;
+  const rowGap = 16;
+  if (hasMatrix) {
+    curY = gridStartY + rowSpecs.length * cellH + Math.max(0, rowSpecs.length - 1) * rowGap + 20;
+  }
+
+  const botBarY = curY;
+  const botBarH = 74;
+  if (hasBottomBars) curY += botBarH + 22;
+
+  const footerY = curY + 4;
+  const H = footerY + 62;
+
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -102,463 +941,399 @@ export async function downloadMatchBookMapCard(
   // Background
   ctx.fillStyle = '#080C15';
   ctx.fillRect(0, 0, W, H);
-  const grad = ctx.createRadialGradient(W / 2, 0, 50, W / 2, 0, 780);
+  const grad = ctx.createRadialGradient(W / 2, 0, 40, W / 2, 0, 740);
   grad.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
   grad.addColorStop(1, 'rgba(8, 12, 21, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
-  // Header Box
-  drawRoundedRect(ctx, 40, 32, W - 80, 112, 20);
+  // ==================== 1. HEADER ====================
+  drawRoundedRect(ctx, PAD_X, headerY, CONTENT_W, headerH, 20);
   ctx.fillStyle = '#101726';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.35)';
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.38)';
   ctx.lineWidth = 2;
   ctx.stroke();
 
   const logo = await loadImage('/logo.png');
   if (logo) {
     ctx.save();
-    drawRoundedRect(ctx, 64, 50, 76, 76, 14);
+    drawRoundedRect(ctx, PAD_X + 20, headerY + 16, 72, 72, 14);
     ctx.clip();
-    ctx.drawImage(logo, 64, 50, 76, 76);
+    ctx.drawImage(logo, PAD_X + 20, headerY + 16, 72, 72);
     ctx.restore();
   }
 
+  const brandX = PAD_X + 108;
   ctx.fillStyle = '#EED278';
-  ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-  ctx.fillText('SIR HANDICAP', 158, 86);
+  setFont(ctx, 30, '700');
+  ctx.fillText('SIR HANDICAP', brandX, headerY + 48);
 
   ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 19px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'brandSubtitle'), 158, 118);
+  setFont(ctx, 18, '500');
+  ctx.fillText(ec.subtitle, brandX, headerY + 78);
+  const subtitleRight = brandX + ctx.measureText(ec.subtitle).width;
 
-  const snapTag =
+  // Pill badge (top-right, NEVER overlaps subtitle!)
+  const sportLabel = isSoccer ? ec.sportSoccer : bm.sport;
+  const stageLabel =
     snapMode === 'INGAME'
-      ? tr(lang, 'snapIngame')
+      ? ec.stageIngame
       : snapMode === 'DELTA'
-      ? tr(lang, 'snapDelta')
-      : tr(lang, 'snapPregame');
-  const sportBadge = `${bm.sport} · ${formatUsd(bm.total_stake_usd)} · ${snapTag}`;
-  const fittedBadge = fitFontText(ctx, sportBadge, 420, 18, 14, 'bold');
-  const bw = ctx.measureText(fittedBadge.text).width + 32;
-  drawRoundedRect(ctx, W - 64 - bw, 64, bw, 46, 12);
+      ? ec.stageDelta
+      : bm.sport === 'NBA'
+      ? ec.stagePregameNBA
+      : ec.stagePregameOther;
+  const stakeNum = Number(bm.total_stake_usd) || 0;
+  const badgeParts = [sportLabel, stageLabel];
+  if (stakeNum > 0) {
+    const amt = formatExportMoneyUnsigned(stakeNum);
+    badgeParts.push(
+      ec.inMarketPrefix ? `${ec.inMarketPrefix} ${amt}` : `${amt} ${ec.inMarketSuffix}`
+    );
+  }
+  const badgeText = badgeParts.join(' · ');
+  const maxBadgeW = Math.max(220, W - PAD_X - 20 - (subtitleRight + 24));
+  const fittedBadge = fitFontText(ctx, badgeText, maxBadgeW - 28, 16, 12, '700');
+  setFont(ctx, fittedBadge.size, '700');
+  const bw = ctx.measureText(fittedBadge.text).width + 28;
+  const bx = W - PAD_X - 20 - bw;
+  const by = headerY + 28;
+  drawRoundedRect(ctx, bx, by, bw, 42, 12);
   ctx.fillStyle = 'rgba(212, 175, 55, 0.14)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
-  ctx.stroke();
-  ctx.fillStyle = '#EED278';
-  ctx.fillText(fittedBadge.text, W - 64 - bw + 16, 94);
-
-  // Matchup Title + Kickoff + Flow recorded time
-  const homeFull = formatTeamFull(bm.sport, match.home_team);
-  const awayFull = formatTeamFull(bm.sport, match.away_team);
-  const title = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
-  const fittedTitle = fitFontText(ctx, title, W - 88, 38, 26, 'bold');
-  ctx.fillStyle = '#F8FAFC';
-  ctx.fillText(fittedTitle.text, 44, 200);
-
-  const updatedLabel = bm.updated_at ? `  ·  ${tr(lang, 'moneyRecordedAt')}: ${formatUpdatedVN(bm.updated_at)} +07` : '';
-  const subLine = `${match.league || bm.sport}  ·  ${formatKickoffLabel(match.kickoff_at, lang)}${updatedLabel}`;
-  const fittedSub = fitFontText(ctx, subLine, W - 88, 19, 15, '500');
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillText(fittedSub.text, 44, 232);
-
-  // Row 1 Banner: Vegas Needs (left) + Expected P/L (right, NO overlap, NO %)
-  const sum = bm.summary || {};
-  const needsText = translateDynamicText(
-    lang,
-    expandBettingText(
-      sum.vegas_needs || sum.diag_note || '—',
-      bm.sport,
-      match.home_team,
-      match.away_team
-    )
-  );
-  const expectedPl =
-    sum.expected_pl !== undefined && sum.expected_pl !== null ? Number(sum.expected_pl) : null;
-
-  drawRoundedRect(ctx, 44, 254, W - 88, 86, 16);
-  ctx.fillStyle = '#121C2E';
-  ctx.fill();
-  ctx.strokeStyle = '#26344E';
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
-
-  // Left: Vegas Needs
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 16px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'vegasNeeds'), 66, 282);
-
-  const maxNeedsW = expectedPl !== null ? 680 : W - 132;
-  const fittedNeeds = fitFontText(ctx, needsText, maxNeedsW, 24, 17, 'bold');
   ctx.fillStyle = '#EED278';
-  ctx.fillText(fittedNeeds.text, 66, 320);
+  ctx.fillText(fittedBadge.text, bx + 14, by + 27);
 
-  // Right: Expected P/L (Dollar Only)
-  if (expectedPl !== null) {
-    const rightX = W - 66;
-    const expLabel = tr(lang, 'expectedPl');
+  // ==================== 2. MATCH TITLE & TIME ====================
+  const matchTitle =
+    lang === 'en' && !isSoccer ? `${awayFull} @ ${homeFull}` : `${homeFull} vs ${awayFull}`;
+  const fittedTitle = fitFontText(ctx, matchTitle, CONTENT_W, 34, 24, '700');
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillText(fittedTitle.text, PAD_X + 2, titleY + 30);
+
+  const timeLine = formatExportTimeLine(sportLabel, match.kickoff_at, bm.updated_at, lang);
+  const fittedTime = fitFontText(ctx, timeLine, CONTENT_W, 18, 14, '500');
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText(fittedTime.text, PAD_X + 2, titleY + 60);
+
+  // ==================== 3. WHAT VEGAS NEEDS BOX (FULL WIDTH, 62/38 CHIPS) ====================
+  if (needsChips) {
+    drawRoundedRect(ctx, PAD_X, needsY, CONTENT_W, needsH, 16);
+    ctx.fillStyle = '#111B2E';
+    ctx.fill();
+    ctx.strokeStyle = '#26344E';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
     ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 16px system-ui, -apple-system, sans-serif';
-    ctx.fillText(expLabel, rightX - ctx.measureText(expLabel).width, 282);
+    setFont(ctx, 15, '600');
+    ctx.fillText(ec.needsTitle, PAD_X + 20, needsY + 28);
 
-    const expVal = formatSignedUsd(expectedPl);
-    ctx.fillStyle = expectedPl >= 0 ? '#34D399' : '#FB7185';
-    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-    ctx.fillText(expVal, rightX - ctx.measureText(expVal).width, 322);
+    const chipGap = 14;
+    const chipsInnerW = CONTENT_W - 40;
+    const chipY = needsY + 42;
+    const chipH = 46;
+
+    const drawChip = (x: number, w: number, label: string, val: string) => {
+      drawRoundedRect(ctx, x, chipY, w, chipH, 10);
+      ctx.fillStyle = 'rgba(212, 175, 55, 0.08)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(212, 175, 55, 0.42)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      const sep = lang === 'zh' ? '：' : ': ';
+      const prefix = `${label}${sep}`;
+      setFont(ctx, 17, '500');
+      const pw = ctx.measureText(prefix).width;
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillText(prefix, x + 16, chipY + 29);
+
+      const fittedVal = fitFontText(ctx, val, Math.max(80, w - 32 - pw), 19, 14, '700');
+      ctx.fillStyle = '#EED278';
+      ctx.fillText(fittedVal.text, x + 16 + pw, chipY + 29);
+    };
+
+    if (needsChips.chip2Label && needsChips.chip2Value) {
+      const w1 = Math.round((chipsInnerW - chipGap) * 0.62);
+      const w2 = chipsInnerW - chipGap - w1;
+      drawChip(PAD_X + 20, w1, needsChips.chip1Label, needsChips.chip1Value);
+      drawChip(PAD_X + 20 + w1 + chipGap, w2, needsChips.chip2Label, needsChips.chip2Value);
+    } else {
+      drawChip(PAD_X + 20, chipsInnerW, needsChips.chip1Label, needsChips.chip1Value);
+    }
   }
 
-  // Row 2: Best Case & Worst Case side-by-side (NO %)
-  const favCode = grid4?.fav_team || dyn?.fav_team || match.home_team;
-  const dogCode =
-    grid4?.dog_team ||
-    dyn?.dog_team ||
-    (favCode === match.home_team ? match.away_team : match.home_team);
-  const favShort = formatTeamShort(bm.sport, favCode);
-  const dogShort = formatTeamShort(bm.sport, dogCode);
-  const homeShort = formatTeamShort(bm.sport, match.home_team);
-  const awayShort = formatTeamShort(bm.sport, match.away_team);
+  // ==================== 4. DREAM & NIGHTMARE BOXES ====================
+  const halfGap = 16;
+  const halfW = (CONTENT_W - halfGap) / 2;
 
-  const cleanOutcome = (raw?: string | null) => {
-    const base = expandBettingText(raw, bm.sport, match.home_team, match.away_team);
-    const rep = isSoccer
-      ? base
-      : base
-          .replace(/Cửa trên/g, favShort)
-          .replace(/Cửa dưới/g, dogShort)
-          .replace(/^Chủ(?=\s|$)/g, homeShort)
-          .replace(/^Khách(?=\s|$)/g, awayShort);
-    return translateDynamicText(lang, rep);
-  };
-
-  const bestPl = sum.best_pl ?? grid4?.best_cell?.ev_pl ?? dyn?.best?.ev_pl ?? null;
-  const bestLabel = cleanOutcome(sum.best_label || dyn?.best?.label);
-  const worstPl = sum.worst_pl ?? grid4?.worst_cell?.ev_pl ?? dyn?.worst?.ev_pl ?? null;
-  const worstLabel = cleanOutcome(sum.worst_label || dyn?.worst?.label);
-
-  const bwBoxW = (W - 88 - 14) / 2;
-  const bwY = 354;
-
-  // Best Case box
-  drawRoundedRect(ctx, 44, bwY, bwBoxW, 96, 14);
-  ctx.fillStyle = '#0F2522';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 15px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'bestCase'), 64, bwY + 26);
-
-  ctx.fillStyle = '#4ADE80';
-  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-  ctx.fillText(bestPl !== null ? formatSignedUsd(bestPl) : '—', 64, bwY + 60);
-
-  const fittedBest = fitFontText(ctx, bestLabel || '—', bwBoxW - 40, 16, 13, '500');
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillText(fittedBest.text, 64, bwY + 84);
-
-  // Worst Case box
-  const wx = 44 + bwBoxW + 14;
-  drawRoundedRect(ctx, wx, bwY, bwBoxW, 96, 14);
-  ctx.fillStyle = '#2B131A';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(248, 113, 113, 0.45)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 15px system-ui, -apple-system, sans-serif';
-  ctx.fillText(tr(lang, 'worstCase'), wx + 20, bwY + 26);
-
-  ctx.fillStyle = '#F87171';
-  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-  ctx.fillText(worstPl !== null ? formatSignedUsd(worstPl) : '—', wx + 20, bwY + 60);
-
-  const fittedWorst = fitFontText(ctx, worstLabel || '—', bwBoxW - 40, 16, 13, '500');
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillText(fittedWorst.text, wx + 20, bwY + 84);
-
-  // ==================== 4x4 MATRIX RENDERING (PURE DOLLAR P/L, NO %) ====================
-  if (use4 && grid4) {
-    const labelW = 228;
-    const rightMargW = 144;
-    const gridX = 44 + labelW;
-    const gridW = W - 88 - labelW - rightMargW - 12;
-    const colW = gridW / 4;
-
-    // Top Marginal Under / Over banners (NO %)
-    const topY = 474;
-    const halfW = (gridW - 10) / 2;
-    const uM = grid4.marginals?.under;
-    const oM = grid4.marginals?.over;
-
-    const drawTopPill = (x: number, textTop: string, ev: number | null) => {
-      const pos = ev !== null && ev >= 0;
-      drawRoundedRect(ctx, x, topY, halfW, 66, 12);
-      ctx.fillStyle = pos ? '#113A28' : '#4B1820';
+  if (hasExtremes && dreamVal !== null && nightmareVal !== null) {
+    const drawExtremeBox = (x: number, title: string, val: number, desc: string) => {
+      const pal = boxPaletteBySign(val);
+      drawRoundedRect(ctx, x, extremeY, halfW, extremeH, 14);
+      ctx.fillStyle = pal.bg;
       ctx.fill();
-      ctx.strokeStyle = pos ? '#22C55E' : '#EF4444';
+      ctx.strokeStyle = pal.border;
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      ctx.fillStyle = pos ? '#BBF7D0' : '#FECACA';
-      ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-      const w1 = ctx.measureText(textTop).width;
-      ctx.fillText(textTop, x + (halfW - w1) / 2, topY + 26);
+      ctx.fillStyle = '#94A3B8';
+      setFont(ctx, 15, '600');
+      ctx.fillText(title, x + 20, extremeY + 26);
 
-      const line2 = `${pos ? tr(lang, 'vegasExpProfit') : tr(lang, 'vegasExpLoss')}: ${formatSignedUsd(ev)}`;
-      ctx.fillStyle = pos ? '#4ADE80' : '#F87171';
-      ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
-      const w2 = ctx.measureText(line2).width;
-      ctx.fillText(line2, x + (halfW - w2) / 2, topY + 53);
+      ctx.fillStyle = pal.numColor;
+      setFont(ctx, 30, '700');
+      ctx.fillText(formatExportMoneySigned(val), x + 20, extremeY + 62);
+
+      const lines = wrapTwoLines(ctx, desc, halfW - 40, 16, '500');
+      ctx.fillStyle = '#CBD5E1';
+      setFont(ctx, 16, '500');
+      if (lines.length === 1) {
+        ctx.fillText(lines[0], x + 20, extremeY + 94);
+      } else {
+        ctx.fillText(lines[0], x + 20, extremeY + 86);
+        ctx.fillText(lines[1], x + 20, extremeY + 106);
+      }
     };
 
-    if (uM && oM) {
-      drawTopPill(gridX, `${tr(lang, 'ifUnder')} ${grid4.total_line}`, uM.ev_pl);
-      drawTopPill(gridX + halfW + 10, `${tr(lang, 'ifOver')} ${grid4.total_line}`, oM.ev_pl);
+    drawExtremeBox(PAD_X, ec.dreamTitle, dreamVal, dreamDesc);
+    drawExtremeBox(PAD_X + halfW + halfGap, ec.nightmareTitle, nightmareVal, nightmareDesc);
+  }
+
+  // ==================== 5. COLOR LEGEND (CENTERED, 10px DOTS, NO EMOJI) ====================
+  if (hasMatrix) {
+    setFont(ctx, 16, '500');
+    const wg = ctx.measureText(ec.legendGreen).width;
+    const wr = ctx.measureText(ec.legendRed).width;
+    const dotD = 10;
+    const gapBetween = 34;
+    const totalLegW = dotD + 8 + wg + gapBetween + dotD + 8 + wr;
+    let lx = (W - totalLegW) / 2;
+
+    // Green dot
+    ctx.beginPath();
+    ctx.arc(lx + dotD / 2, legendY + 4, dotD / 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#22C55E';
+    ctx.fill();
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(ec.legendGreen, lx + dotD + 8, legendY + 10);
+
+    lx += dotD + 8 + wg + gapBetween;
+    ctx.beginPath();
+    ctx.arc(lx + dotD / 2, legendY + 4, dotD / 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#EF4444';
+    ctx.fill();
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(ec.legendRed, lx + dotD + 8, legendY + 10);
+  }
+
+  // ==================== 6. TWO TOTAL POINTS / GOALS BOXES ====================
+  if (hasTotalBoxes) {
+    const totPrefix = isSoccer ? ec.goalsPrefix : ec.totalPrefix;
+    totalBoxes.forEach((tb, idx) => {
+      const bx2 = idx === 0 ? PAD_X : PAD_X + halfW + halfGap;
+      const pal = boxPaletteBySign(tb.val);
+      drawRoundedRect(ctx, bx2, totalBoxY, halfW, totalBoxH, 12);
+      ctx.fillStyle = pal.bg;
+      ctx.fill();
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const rVal = roundDisplayMoney(tb.val);
+      const leftHead = lang === 'zh' ? `${totPrefix}${tb.range}` : `${totPrefix} ${tb.range}`;
+      const rightPhrase =
+        rVal > 0
+          ? `${ec.vegasProfits} ${formatExportMoneySigned(rVal)}`
+          : rVal < 0
+          ? `${ec.vegasLoses} ${formatExportMoneyUnsigned(rVal)}`
+          : `${ec.vegasEven} $0`;
+      const fullTxt = `${leftHead} → ${rightPhrase}`;
+      const fitted = fitFontText(ctx, fullTxt, halfW - 28, 19, 14, '700');
+      setFont(ctx, fitted.size, '700');
+      ctx.fillStyle = pal.textColor;
+      ctx.fillText(
+        fitted.text,
+        bx2 + (halfW - ctx.measureText(fitted.text).width) / 2,
+        totalBoxY + 35
+      );
+    });
+  }
+
+  // ==================== 7. HEATMAP TABLE (NO ROW TOTAL COLUMN!) ====================
+  if (hasMatrix) {
+    const labelW = 248;
+    const gridGapX = 12;
+    const gridX = PAD_X + labelW + gridGapX;
+    const gridW = CONTENT_W - labelW - gridGapX;
+    const colGap = 10;
+    const colCount = colRanges.length;
+    const colW = (gridW - colGap * (colCount - 1)) / colCount;
+
+    // Axis title row
+    ctx.fillStyle = '#94A3B8';
+    setFont(ctx, 13, '700');
+    ctx.fillText(ec.axisResult, PAD_X + 8, axisY + 14);
+
+    if (hasColHeaders) {
+      const topAxis = isSoccer ? ec.axisTotalGoals : ec.axisTotalPoints;
+      const aw = ctx.measureText(topAxis).width;
+      ctx.fillText(topAxis, gridX + (gridW - aw) / 2, axisY + 14);
+
+      // Column headers (range ONLY!)
+      colRanges.forEach((rangeStr, j) => {
+        const cx = gridX + j * (colW + colGap) + colW / 2;
+        const fitted = fitFontText(ctx, rangeStr, colW - 8, 21, 15, '700');
+        setFont(ctx, fitted.size, '700');
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(fitted.text, cx - ctx.measureText(fitted.text).width / 2, colHeaderY + 18);
+      });
     }
 
-    // Column headers (Range + short label, NO %)
-    const headY = 574;
-    grid4.cols.forEach((c, j) => {
-      const cx = gridX + j * colW + colW / 2;
-      ctx.fillStyle = '#F1F5F9';
-      ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
-      const tw = ctx.measureText(c.range).width;
-      ctx.fillText(c.range, cx - tw / 2, headY);
+    const dreamKeySet = new Set(dreamCells.map((p) => `${p.r}_${p.c}`));
+    const nightmareKeySet = new Set(nightmareCells.map((p) => `${p.r}_${p.c}`));
 
-      const colSub = translateColKey(lang, c.key);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '500 15px system-ui, -apple-system, sans-serif';
-      const sw = ctx.measureText(colSub).width;
-      ctx.fillText(colSub, cx - sw / 2, headY + 22);
-    });
+    rowSpecs.forEach((row, i) => {
+      const y = gridStartY + i * (cellH + rowGap);
 
-    // Right column header
-    ctx.fillStyle = '#EED278';
-    ctx.font = 'bold 17px system-ui, -apple-system, sans-serif';
-    const rHead = tr(lang, 'rowTotalCol');
-    const rhw = ctx.measureText(rHead).width;
-    ctx.fillText(rHead, gridX + gridW + 12 + (rightMargW - rhw) / 2, headY + 8);
-
-    const allVals: number[] = [];
-    grid4.cells.forEach((r) =>
-      r.forEach((c) => {
-        if (c.valid && c.ev_pl !== null) allVals.push(Math.abs(c.ev_pl));
-      })
-    );
-    const maxAbs = Math.max(1, ...allVals);
-
-    const startY = 614;
-    const cellH = 112;
-
-    grid4.rows.forEach((r, i) => {
-      const y = startY + i * (cellH + 10);
-      const rLbl = translate4x4RowLabel(
-        lang,
-        bm.sport,
-        r.key,
-        r.range,
-        grid4.fav_team || match.home_team,
-        grid4.dog_team || match.away_team
-      );
-
-      // Row header box (auto-fit font so NEVER clipped!)
-      drawRoundedRect(ctx, 44, y, labelW - 10, cellH, 12);
+      // Row label box
+      drawRoundedRect(ctx, PAD_X, y, labelW, cellH, 12);
       ctx.fillStyle = '#151F33';
       ctx.fill();
 
-      const fittedRow = fitFontText(ctx, rLbl, labelW - 34, 19, 14, 'bold');
-      ctx.fillStyle = '#F1F5F9';
-      ctx.fillText(fittedRow.text, 58, y + cellH / 2 + 6);
+      if (row.line2) {
+        const f1 = fitFontText(ctx, row.line1, labelW - 28, 19, 14, '700');
+        setFont(ctx, f1.size, '700');
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(f1.text, PAD_X + 16, y + (row.line2Muted ? 44 : 42));
 
-      grid4.cols.forEach((_, j) => {
-        const cell = grid4.cells[i]?.[j];
-        const x = gridX + j * colW + 4;
-        const w = colW - 8;
-        const isBest = grid4.best_cell && grid4.best_cell.r === i && grid4.best_cell.c === j;
-        const isWorst = grid4.worst_cell && grid4.worst_cell.r === i && grid4.worst_cell.c === j;
+        const f2 = fitFontText(
+          ctx,
+          row.line2,
+          labelW - 28,
+          row.line2Muted ? 14 : 18,
+          12,
+          row.line2Muted ? '500' : '700'
+        );
+        setFont(ctx, f2.size, row.line2Muted ? '500' : '700');
+        ctx.fillStyle = row.line2Muted ? '#94A3B8' : '#E2E8F0';
+        ctx.fillText(f2.text, PAD_X + 16, y + (row.line2Muted ? 68 : 68));
+      } else {
+        const f1 = fitFontText(ctx, row.line1, labelW - 28, 20, 14, '700');
+        setFont(ctx, f1.size, '700');
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(f1.text, PAD_X + 16, y + cellH / 2 + 7);
+      }
 
-        drawRoundedRect(ctx, x, y, w, cellH, 12);
-        if (!cell || !cell.valid || cell.ev_pl === null) {
+      // Data cells
+      for (let j = 0; j < colCount; j++) {
+        const cell = normCells[i]?.[j];
+        const x = gridX + j * (colW + colGap);
+        const key = `${i}_${j}`;
+        const isDream = dreamKeySet.has(key);
+        const isNightmare = nightmareKeySet.has(key);
+
+        drawRoundedRect(ctx, x, y, colW, cellH, 12);
+        if (!cell || !cell.valid || cell.dispVal === null) {
           ctx.fillStyle = '#131824';
           ctx.fill();
         } else {
-          ctx.fillStyle = heatFill(cell.ev_pl, maxAbs);
+          ctx.fillStyle = heatCellFill(cell.dispVal, maxAbs);
           ctx.fill();
-          if (isBest || isWorst) {
+
+          if (isDream || isNightmare) {
             ctx.strokeStyle = '#FACC15';
-            ctx.lineWidth = 4;
+            ctx.lineWidth = 3.5;
             ctx.stroke();
 
-            const tag = isBest ? tr(lang, 'booksBest') : tr(lang, 'booksWorst');
-            ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
-            const tagW = Math.min(w - 10, ctx.measureText(tag).width + 16);
-            drawRoundedRect(ctx, x + (w - tagW) / 2, y - 10, tagW, 24, 8);
+            const tag = isDream ? ec.badgeDream : ec.badgeNightmare;
+            const fittedTag = fitFontText(ctx, tag, colW - 20, 13, 10, '700');
+            setFont(ctx, fittedTag.size, '700');
+            const tagW = Math.min(colW - 8, ctx.measureText(fittedTag.text).width + 18);
+            const tagH = 22;
+            const tagX = x + (colW - tagW) / 2;
+            const tagY = y - 11;
+            drawRoundedRect(ctx, tagX, tagY, tagW, tagH, 8);
             ctx.fillStyle = '#FACC15';
             ctx.fill();
             ctx.fillStyle = '#080C15';
-            ctx.fillText(tag, x + (w - ctx.measureText(tag).width) / 2, y + 7);
+            ctx.fillText(
+              fittedTag.text,
+              x + (colW - ctx.measureText(fittedTag.text).width) / 2,
+              tagY + 15
+            );
           }
 
+          const fittedNum = fitFontText(ctx, cell.dispText, colW - 16, 27, 20, '700');
+          setFont(ctx, fittedNum.size, '700');
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = 'bold 27px system-ui, -apple-system, sans-serif';
-          const txt = formatSignedUsd(cell.ev_pl);
-          ctx.fillText(txt, x + (w - ctx.measureText(txt).width) / 2, y + cellH / 2 + 10);
+          ctx.fillText(
+            fittedNum.text,
+            x + (colW - ctx.measureText(fittedNum.text).width) / 2,
+            y + cellH / 2 + (isDream || isNightmare ? 12 : 9)
+          );
         }
-      });
-
-      // Right Marginal Box
-      const rm = grid4.marginals?.row_totals?.[i];
-      const rx = gridX + gridW + 12;
-      const rPos = rm?.ev_pl != null && rm.ev_pl >= 0;
-      drawRoundedRect(ctx, rx, y, rightMargW, cellH, 12);
-      ctx.fillStyle = rPos ? '#123927' : '#4C1A22';
-      ctx.fill();
-      ctx.strokeStyle = rPos ? '#22C55E66' : '#EF444466';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.fillStyle = rPos ? '#4ADE80' : '#F87171';
-      ctx.font = 'bold 23px system-ui, -apple-system, sans-serif';
-      const rTxt = rm?.ev_pl != null ? formatSignedUsd(rm.ev_pl) : '—';
-      ctx.fillText(rTxt, rx + (rightMargW - ctx.measureText(rTxt).width) / 2, y + cellH / 2 + 8);
-    });
-
-    // Bottom Marginal Bar: Fav Cover vs Dog Cover (NO %)
-    const botY = startY + 4 * (cellH + 10) + 14;
-    const botW = (W - 88 - 14) / 2;
-    const favSpd = grid4.fav_spread != null ? formatSigned(grid4.fav_spread) : '';
-    const dogSpd = grid4.fav_spread != null ? formatSigned(-grid4.fav_spread) : '';
-
-    const drawBotBar = (x: number, label: string, ev: number | null) => {
-      const pos = ev !== null && ev >= 0;
-      drawRoundedRect(ctx, x, botY, botW, 56, 12);
-      ctx.fillStyle = pos ? '#113A28' : '#4B1820';
-      ctx.fill();
-      ctx.strokeStyle = pos ? '#22C55E' : '#EF4444';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      const fullTxt = `${label}: ${formatSignedUsd(ev)}`;
-      const fitted = fitFontText(ctx, fullTxt, botW - 28, 20, 15, 'bold');
-      ctx.fillStyle = pos ? '#86EFAC' : '#FCA5A5';
-      ctx.fillText(fitted.text, x + (botW - ctx.measureText(fitted.text).width) / 2, botY + 35);
-    };
-
-    if (grid4.marginals?.fav_cover && grid4.marginals?.dog_cover) {
-      drawBotBar(44, `${favShort} ${favSpd} cover`, grid4.marginals.fav_cover.ev_pl);
-      drawBotBar(44 + botW + 14, `${dogShort} ${dogSpd} cover`, grid4.marginals.dog_cover.ev_pl);
-    }
-  } else if (isSoccer && bm.matrix_2d?.pl) {
-    // Soccer 1X2 x O/U
-    const pl = bm.matrix_2d.pl;
-    const ou = bm.matrix_2d.ou;
-    const line = bm.matrix_2d.line ?? 2.5;
-    const startY = 520;
-    const labelW = 230;
-    const gridX = 44 + labelW;
-    const gridW = W - 88 - labelW;
-    const cols = ou ? [`Under ${line}`, `Over ${line}`, '1X2'] : ['1X2'];
-    const rowKeys: Array<'H' | 'X' | 'A'> = ['H', 'X', 'A'];
-    const rowLabels = {
-      H: `${homeFull.slice(0, 15)} ${tr(lang, 'winWord')}`,
-      X: tr(lang, 'drawWord'),
-      A: `${awayFull.slice(0, 15)} ${tr(lang, 'winWord')}`,
-    };
-    const vals: number[] = [];
-    rowKeys.forEach((k) => {
-      vals.push(pl[k]);
-      if (ou) vals.push(pl[k] + ou.U, pl[k] + ou.O);
-    });
-    const maxAbs = Math.max(1, ...vals.map((v) => Math.abs(v)));
-    const colW = gridW / cols.length;
-    const cellH = 122;
-
-    cols.forEach((c, j) => {
-      ctx.fillStyle = '#CBD5E1';
-      ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-      ctx.fillText(c, gridX + j * colW + (colW - ctx.measureText(c).width) / 2, startY - 16);
-    });
-
-    rowKeys.forEach((k, i) => {
-      const y = startY + i * cellH;
-      const fitted = fitFontText(ctx, rowLabels[k], labelW - 20, 20, 15, 'bold');
-      ctx.fillStyle = '#E2E8F0';
-      ctx.fillText(fitted.text, 48, y + cellH / 2 + 8);
-      const rowCells = ou ? [pl[k] + ou.U, pl[k] + ou.O, pl[k]] : [pl[k]];
-      rowCells.forEach((val, j) => {
-        const x = gridX + j * colW + 5;
-        drawRoundedRect(ctx, x, y + 5, colW - 10, cellH - 10, 12);
-        ctx.fillStyle = heatFill(val, maxAbs);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-        const txt = formatSignedUsd(val);
-        ctx.fillText(txt, x + (colW - 10 - ctx.measureText(txt).width) / 2, y + cellH / 2 + 10);
-      });
-    });
-  } else if (dyn && dyn.rows && dyn.cols && dyn.cells) {
-    const dynRows = dyn.rows;
-    const dynCols = dyn.cols;
-    const dynCells = dyn.cells;
-    const startY = 520;
-    const labelW = 230;
-    const gridX = 44 + labelW;
-    const gridW = W - 88 - labelW;
-    const colW = gridW / dynCols.length;
-    const cellH = 120;
-    const vals: number[] = [];
-    dynCells.forEach((r) =>
-      r.forEach((c) => {
-        if (c.valid && c.ev_pl !== null) vals.push(Math.abs(c.ev_pl));
-      })
-    );
-    const maxAbs = Math.max(1, ...vals);
-
-    dynCols.forEach((c, j) => {
-      const lbl = c.range || translateColKey(lang, c.key, c.label);
-      ctx.fillStyle = '#CBD5E1';
-      ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-      ctx.fillText(lbl, gridX + j * colW + (colW - ctx.measureText(lbl).width) / 2, startY - 14);
-    });
-    dynRows.forEach((r, i) => {
-      const y = startY + i * cellH;
-      const fitted = fitFontText(ctx, r.label, labelW - 20, 19, 14, 'bold');
-      ctx.fillStyle = '#E2E8F0';
-      ctx.fillText(fitted.text, 46, y + cellH / 2 + 6);
-      dynCols.forEach((_, j) => {
-        const cell = dynCells[i]?.[j];
-        const x = gridX + j * colW + 4;
-        drawRoundedRect(ctx, x, y + 4, colW - 8, cellH - 8, 12);
-        if (!cell || !cell.valid || cell.ev_pl === null) {
-          ctx.fillStyle = '#131824';
-          ctx.fill();
-        } else {
-          ctx.fillStyle = heatFill(cell.ev_pl, maxAbs);
-          ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-          const txt = formatSignedUsd(cell.ev_pl);
-          ctx.fillText(txt, x + (colW - 8 - ctx.measureText(txt).width) / 2, y + cellH / 2 + 9);
-        }
-      });
+      }
     });
   }
 
-  // Simulation Disclaimer right above footer
-  const discFitted = fitFontText(ctx, `ⓘ ${tr(lang, 'simDisclaimer')}`, W - 88, 15, 12, '500');
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillText(discFitted.text, 44, H - 56);
+  // ==================== 8. BOTTOM MARGIN RESULT BARS (2 LINES EACH) ====================
+  if (hasBottomBars) {
+    const barGap = 14;
+    const barCount = bottomBars.length;
+    const barW = (CONTENT_W - barGap * (barCount - 1)) / barCount;
 
-  // Footer
+    bottomBars.forEach((bar, idx) => {
+      const bx3 = PAD_X + idx * (barW + barGap);
+      const pal = boxPaletteBySign(bar.val);
+      drawRoundedRect(ctx, bx3, botBarY, barW, botBarH, 12);
+      ctx.fillStyle = pal.bg;
+      ctx.fill();
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const colon = lang === 'zh' ? '：' : ':';
+      const line1 = `${bar.cond}${colon}`;
+      const f1 = fitFontText(ctx, line1, barW - 24, 17, 13, '500');
+      setFont(ctx, f1.size, '500');
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillText(f1.text, bx3 + (barW - ctx.measureText(f1.text).width) / 2, botBarY + 28);
+
+      const line2 = `${ec.houseLabel} ${formatExportMoneySigned(bar.val)}`;
+      const f2 = fitFontText(ctx, line2, barW - 24, 22, 16, '700');
+      setFont(ctx, f2.size, '700');
+      ctx.fillStyle = pal.numColor;
+      ctx.fillText(f2.text, bx3 + (barW - ctx.measureText(f2.text).width) / 2, botBarY + 57);
+    });
+  }
+
+  // ==================== 9. FOOTER ====================
+  const fDisc = fitFontText(ctx, ec.disclaimer, CONTENT_W, 14, 12, '500');
+  setFont(ctx, fDisc.size, '500');
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText(fDisc.text, PAD_X + 2, footerY + 14);
+
+  const brandFooter = `${DOMAIN_TEXT} · ${ec.brandLine}`;
+  const fBrand = fitFontText(ctx, brandFooter, CONTENT_W, 15, 12, '600');
+  setFont(ctx, fBrand.size, '600');
   ctx.fillStyle = '#64748B';
-  ctx.font = '500 17px system-ui, -apple-system, sans-serif';
-  ctx.fillText('sirhandi-web.vercel.app  ·  Sir Handicap Market Book Map', 44, H - 24);
+  ctx.fillText(fBrand.text, PAD_X + 2, footerY + 40);
+
+  // Unique timestamped filename so mobile NEVER prompts to overwrite!
+  const now = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(
+    now.getHours()
+  )}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
 
   const link = document.createElement('a');
-  link.download = `SirHandicap_${match.match_key}_${lang}.png`;
+  link.download = `SirHandicap_${match.match_key}_${lang}_${stamp}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
 }

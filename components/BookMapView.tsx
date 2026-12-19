@@ -7,7 +7,7 @@ import { formatUsd } from '@/lib/format';
 import { formatTeamShort } from '@/lib/teams';
 import { tr, type Lang } from '@/lib/i18n';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
-import { TreemapBoard, type BookMapItem } from './TreemapBoard';
+import { TreemapBoard, type BookMapItem, type TimeScope } from './TreemapBoard';
 import { BookMapDetail } from './BookMapDetail';
 
 interface Props {
@@ -36,11 +36,14 @@ export function BookMapView({
   lang,
 }: Props) {
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const [timeScope, setTimeScope] = useState<TimeScope>('LIVE');
   const [batchOpen, setBatchOpen] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<Record<string, boolean>>({});
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
 
-  const items: BookMapItem[] = useMemo(() => {
+  const nowMs = useMemo(() => Date.parse(serverNowIso) || Date.now(), [serverNowIso]);
+
+  const allItems: BookMapItem[] = useMemo(() => {
     const matchByKey = new Map(matches.map((m) => [m.match_key, m]));
     return bookMaps
       .map((bm) => {
@@ -51,6 +54,15 @@ export function BookMapView({
       .filter((x): x is BookMapItem => x !== null)
       .sort((a, b) => (b.bookMap.total_stake_usd || 0) - (a.bookMap.total_stake_usd || 0));
   }, [matches, bookMaps]);
+
+  // Đồng bộ bộ lọc Sắp đá / Đang đá cho cả Treemap lẫn khung chi tiết (không mở mặc định trận đã đá/trống giờ)
+  const items: BookMapItem[] = useMemo(() => {
+    if (timeScope === 'ALL24H') return allItems;
+    return allItems.filter((it) => {
+      const koMs = it.match.kickoff_at ? Date.parse(it.match.kickoff_at) : NaN;
+      return !Number.isNaN(koMs) && koMs >= nowMs - 3.5 * 3600000;
+    });
+  }, [allItems, timeScope, nowMs]);
 
   const activeItem = useMemo(() => {
     if (items.length === 0) return null;
@@ -63,8 +75,12 @@ export function BookMapView({
   }, [items, selectedKey]);
 
   useEffect(() => {
-    if (!selectedKey && items.length > 0) {
-      onSelectKey(items[0].match.match_key);
+    if (items.length > 0) {
+      const existsInScope = selectedKey && items.some((it) => it.match.match_key === selectedKey);
+      if (!existsInScope) {
+        const firstUnlocked = items.find((it) => !it.bookMap.is_locked);
+        onSelectKey((firstUnlocked || items[0]).match.match_key);
+      }
     }
   }, [selectedKey, items, onSelectKey]);
 
@@ -136,7 +152,7 @@ export function BookMapView({
     }
   };
 
-  if (items.length === 0) {
+  if (allItems.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-700 bg-panel/70 px-6 py-12 text-center">
         <p className="text-base font-semibold text-silver">{tr(lang, 'bmEmpty')}</p>
@@ -275,7 +291,8 @@ export function BookMapView({
         items={items}
         selectedKey={activeItem?.match.match_key || null}
         onSelect={handleSelectFromMap}
-        serverNowIso={serverNowIso}
+        timeScope={timeScope}
+        onTimeScopeChange={setTimeScope}
         lang={lang}
       />
 

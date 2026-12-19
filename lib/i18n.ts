@@ -60,7 +60,7 @@ const DICT = {
     soccerMarketLine: 'Thị trường',
     soccerDeepTrap: 'Cảnh báo kèo chấp sâu (Deep Trap) — cần thận trọng khi chọn cửa dưới.',
     usBox1: 'Mô phỏng / Fair Line & Edge',
-    usBox2: 'Betting Splits, Polymarket & Vegas Needs',
+    usBox2: 'Betting Splits & Định hướng nhà cái',
     homeWinProb: 'Xác suất thắng của',
     projScore: 'Dự kiến',
     simId: 'Mã mô phỏng',
@@ -82,9 +82,9 @@ const DICT = {
     bmLiquidity: 'Thanh khoản',
     downloadCard: 'Tải ảnh Card (PNG)',
     exportingCard: 'Đang tạo ảnh...',
-    vegasNeeds: 'Vegas Needs',
+    vegasNeeds: 'Nhà cái muốn',
     totalCounted: 'Tổng tiền đếm',
-    lineMovement: 'Biến động Line',
+    lineMovement: 'Biến động kèo',
     bestCase: 'Kịch bản tốt nhất (Nhà cái lời nhất)',
     worstCase: 'Kịch bản tệ nhất (Nhà cái lỗ nhất)',
     vegasLoss: 'Vegas lỗ',
@@ -173,7 +173,7 @@ const DICT = {
     lockedTipsGuestDesc: 'Đăng nhập tài khoản VIP để xem toàn bộ thông số kèo chốt, mô phỏng và xác suất. Các trận gắn nhãn "Miễn phí" luôn mở công khai.',
     lockedTipsFreeDesc: 'Tài khoản của bạn đang ở gói Free. Hãy liên hệ quản trị viên để kích hoạt quyền VIP, hoặc xem các trận gắn nhãn "Miễn phí".',
     lockedBmTitle: 'Book Map chi tiết dành riêng cho VIP',
-    lockedBmDesc: 'Ma trận nhiệt 2D, Vegas Needs và phân rã thanh khoản của trận này đang được khóa ở máy chủ. Hãy đăng nhập tài khoản VIP hoặc chọn trận gắn nhãn "Miễn phí".',
+    lockedBmDesc: 'Ma trận nhiệt 2D và phân tích định hướng nhà cái của trận này đang được khóa ở máy chủ. Hãy đăng nhập tài khoản VIP hoặc chọn trận gắn nhãn "Miễn phí".',
     statusVipUnlocked: 'Tài khoản VIP · Mở khóa toàn bộ',
     statusAdminUnlocked: 'Quyền Admin · Mở khóa toàn bộ',
     statusFreeLimited: 'Gói Free · Xem công khai các trận Admin mở',
@@ -242,7 +242,7 @@ const DICT = {
     soccerMarketLine: 'Market',
     soccerDeepTrap: 'Deep Trap Warning — use caution backing the underdog on deep lines.',
     usBox1: 'Model / Fair Line & Edge',
-    usBox2: 'Betting Splits, Polymarket & Vegas Needs',
+    usBox2: 'Betting Splits & Market Exposure',
     homeWinProb: 'Win Prob:',
     projScore: 'Projected',
     simId: 'Sim ID',
@@ -442,7 +442,7 @@ const DICT = {
     bmLiquidity: '流动性',
     downloadCard: '下载数据卡片 (PNG)',
     exportingCard: '生成图片中...',
-    vegasNeeds: '庄家需求 (Vegas Needs)',
+    vegasNeeds: '庄家倾向',
     totalCounted: '统计资金量',
     lineMovement: '盘口变动',
     bestCase: '庄家最佳剧本 (最大盈利)',
@@ -663,8 +663,22 @@ export function formatKickoffLabel(iso: string | null, lang: Lang): string {
  * Dịch các chuỗi động sinh ra từ Google Sheets / Hub / Vegas / SoccerEval
  * sang EN hoặc 中文 giản thể để giao diện đa ngôn ngữ không bị sót tiếng Việt.
  */
-export function translateDynamicText(lang: Lang, raw: string | null | undefined): string {
+export function sanitizeBookmakerNames(lang: Lang, raw: string | null | undefined): string {
   const s = String(raw || '').trim();
+  if (!s) return '';
+  const marketWord = lang === 'en' ? 'Market' : lang === 'zh' ? '市场' : 'Thị trường';
+  return s
+    .replace(/Betfair\s*(?:cần|needs|需要)\s*:\s*/gi, '')
+    .replace(/Theo dõi thanh khoản Betfair/gi, lang === 'en' ? 'Market Liquidity Watch' : lang === 'zh' ? '市场流动性追踪' : 'Theo dõi thanh khoản thị trường')
+    .replace(/Tham khảo Betfair/gi, lang === 'en' ? 'Market reference' : lang === 'zh' ? '市场参考' : 'Tham khảo thị trường')
+    .replace(/Betfair\s*\(ước tính\)/gi, lang === 'en' ? 'Market (est.)' : lang === 'zh' ? '市场 (估算)' : 'Thị trường (ước tính)')
+    .replace(/\bBetfair\b/gi, marketWord)
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function translateDynamicText(lang: Lang, raw: string | null | undefined): string {
+  const s = sanitizeBookmakerNames(lang, raw);
   if (!s || lang === 'vi') return s;
 
   let out = s;
@@ -676,8 +690,6 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
       'Không có': 'None',
       'Cân bằng': 'Balanced',
       'Kèo sát — Bỏ qua': 'Tight Line — Skip',
-      'Tham khảo Betfair': 'Betfair reference',
-      'Theo dõi thanh khoản Betfair': 'Betfair Liquidity Watch',
       'Các sàn đang dồn tiền vào cửa khác nhau.': 'Venues are split on different sides.',
     };
     if (exactMap[out]) return exactMap[out];
@@ -693,8 +705,6 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
       [/Đồng thuận/g, 'Consensus'],
       [/Mâu thuẫn/g, 'Conflict'],
       [/KIỂM DỮ LIỆU/g, 'Check Data'],
-      [/Betfair \(ước tính\)/g, 'Betfair (est.)'],
-      [/Betfair cần:/g, 'Betfair needs:'],
       [/Kèo chấp sâu/g, 'Deep Handicap'],
       [/— nên đọc theo kèo chấp, hạn chế đọc 1X2\./g, '— focus on Asian Handicap rather than 1X2.'],
       [/Kèo sát — Bỏ qua/g, 'Tight Line — Skip'],
@@ -732,8 +742,6 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
     'Không có': '无',
     'Cân bằng': '盘口均衡',
     'Kèo sát — Bỏ qua': '盘口贴合 — 跳过',
-    'Tham khảo Betfair': 'Betfair 参考',
-    'Theo dõi thanh khoản Betfair': 'Betfair 流动性追踪',
     'Các sàn đang dồn tiền vào cửa khác nhau.': '各平台资金方向存在分歧。',
   };
   if (exactZh[out]) return exactZh[out];
@@ -749,8 +757,6 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
     [/Đồng thuận/g, '多源共振'],
     [/Mâu thuẫn/g, '方向分歧'],
     [/KIỂM DỮ LIỆU/g, '核对数据'],
-    [/Betfair \(ước tính\)/g, 'Betfair (估算)'],
-    [/Betfair cần:/g, 'Betfair 需要:'],
     [/Kèo chấp sâu/g, '深盘'],
     [/— nên đọc theo kèo chấp, hạn chế đọc 1X2\./g, '— 建议参考亚盘而非胜平负。'],
     [/Kèo sát — Bỏ qua/g, '盘口贴合 — 跳过'],
@@ -821,4 +827,128 @@ export function formatRelativeAge(
   const days = Math.floor(hrs / 24);
   const dTxt = lang === 'en' ? `${days}d ago` : lang === 'zh' ? `${days}天前` : `${days} ngày trước`;
   return { text: dTxt, level: 'stale' };
+}
+
+// ==================== EXPORT CARD PNG I18N NAMESPACE ====================
+export const EXPORT_CARD_DICT = {
+  en: {
+    subtitle: 'Market Money & Game Scenarios',
+    sportSoccer: 'Soccer',
+    stagePregameNBA: 'Before tip-off',
+    stagePregameOther: 'Before kick-off',
+    stageIngame: 'In-game',
+    stageDelta: 'Live shift',
+    inMarketPrefix: '',
+    inMarketSuffix: 'in market',
+    updatedPrefix: 'Updated',
+    needsTitle: 'What Vegas Needs',
+    chipMargin: 'Margin',
+    chipResult: 'Result',
+    chipTotal: 'Total',
+    chipGoals: 'Total',
+    balanced: 'Balanced',
+    dreamTitle: 'Vegas Dream',
+    nightmareTitle: 'Vegas Nightmare',
+    legendGreen: 'Green (+) = Vegas profits',
+    legendRed: 'Red (-) = Bettors profit',
+    totalPrefix: 'Total',
+    goalsPrefix: 'Total',
+    vegasProfits: 'Vegas profits',
+    vegasLoses: 'Vegas loses',
+    vegasEven: 'Vegas breaks even',
+    axisResult: 'GAME RESULT',
+    axisTotalPoints: 'TOTAL POINTS',
+    axisTotalGoals: 'TOTAL GOALS',
+    anyMarginSub: 'any margin',
+    anyMarginInline: 'win (any margin)',
+    winWord: 'win',
+    drawWord: 'Draw',
+    badgeDream: 'DREAM',
+    badgeNightmare: 'NIGHTMARE',
+    houseLabel: 'Vegas',
+    disclaimer: 'Estimated from the market, not official sportsbook accounting.',
+    brandLine: 'Sir Handicap Market Book Map',
+  },
+  vi: {
+    subtitle: 'Tiền thị trường & Kịch bản trận đấu',
+    sportSoccer: 'Bóng đá',
+    stagePregameNBA: 'Trước trận',
+    stagePregameOther: 'Trước trận',
+    stageIngame: 'Trong trận',
+    stageDelta: 'Biến động trực tiếp',
+    inMarketPrefix: '',
+    inMarketSuffix: 'tiền thị trường',
+    updatedPrefix: 'Cập nhật',
+    needsTitle: 'Nhà cái cần gì để lời?',
+    chipMargin: 'Cách biệt',
+    chipResult: 'Kết quả',
+    chipTotal: 'Tổng điểm',
+    chipGoals: 'Tổng bàn',
+    balanced: 'Cân bằng',
+    dreamTitle: 'Nhà cái thích nhất',
+    nightmareTitle: 'Nhà cái sợ nhất',
+    legendGreen: 'Xanh (+) = Nhà cái lời',
+    legendRed: 'Đỏ (-) = Người chơi lời',
+    totalPrefix: 'Tổng',
+    goalsPrefix: 'Tổng',
+    vegasProfits: 'Nhà cái lời',
+    vegasLoses: 'Nhà cái lỗ',
+    vegasEven: 'Nhà cái hòa',
+    axisResult: 'KẾT QUẢ',
+    axisTotalPoints: 'TỔNG ĐIỂM',
+    axisTotalGoals: 'TỔNG BÀN THẮNG',
+    anyMarginSub: 'mọi cách biệt',
+    anyMarginInline: 'thắng mọi cách biệt',
+    winWord: 'thắng',
+    drawWord: 'Hòa',
+    badgeDream: 'THÍCH NHẤT',
+    badgeNightmare: 'SỢ NHẤT',
+    houseLabel: 'Nhà cái',
+    disclaimer: 'Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.',
+    brandLine: 'Sir Handicap · Bản đồ dòng tiền',
+  },
+  zh: {
+    subtitle: '市场资金与比赛剧本',
+    sportSoccer: '足球',
+    stagePregameNBA: '赛前',
+    stagePregameOther: '赛前',
+    stageIngame: '赛中',
+    stageDelta: '实时变动',
+    inMarketPrefix: '市场资金',
+    inMarketSuffix: '',
+    updatedPrefix: '更新',
+    needsTitle: '庄家需要什么结果',
+    chipMargin: '分差',
+    chipResult: '赛果',
+    chipTotal: '总分',
+    chipGoals: '总进球',
+    balanced: '盘口均衡',
+    dreamTitle: '庄家最爱剧本',
+    nightmareTitle: '庄家最怕剧本',
+    legendGreen: '绿色 (+) = 庄家盈利',
+    legendRed: '红色 (-) = 玩家盈利',
+    totalPrefix: '总分',
+    goalsPrefix: '总进球',
+    vegasProfits: '庄家盈利',
+    vegasLoses: '庄家亏损',
+    vegasEven: '庄家持平',
+    axisResult: '比赛结果',
+    axisTotalPoints: '全场总分',
+    axisTotalGoals: '全场总进球',
+    anyMarginSub: '任意分差',
+    anyMarginInline: '获胜（任意分差）',
+    winWord: '获胜',
+    drawWord: '平局',
+    badgeDream: '最爱',
+    badgeNightmare: '最怕',
+    houseLabel: '庄家',
+    disclaimer: '市场估算，非庄家官方数据。',
+    brandLine: 'Sir Handicap · 市场资金图',
+  },
+} as const;
+
+export type ExportCardDict = (typeof EXPORT_CARD_DICT)[Lang];
+
+export function ecDict(lang: Lang): ExportCardDict {
+  return EXPORT_CARD_DICT[lang] || EXPORT_CARD_DICT.vi;
 }

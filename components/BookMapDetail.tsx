@@ -365,46 +365,50 @@ export function BookMapDetail({
         </div>
       )}
 
-      {/* Row 1: Vegas Needs + Expected P/L (Dollar Only) + Line Movement */}
+      {/* Row 1: Biến động kèo (tách lên trên để khung chụp điện thoại gom trọn Nhà cái muốn + P/L + Heatmap) */}
+      <SummaryTile
+        label={tr(lang, 'lineMovement')}
+        value={
+          isSoccer
+            ? sum.pin_ah_line != null
+              ? `Handicap ${formatSigned(sum.pin_ah_line)} · Total ${sum.pin_tot_line ?? '—'}`
+              : refSoccerOdds
+              ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
+              : '—'
+            : t.spd_now != null
+            ? `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
+            : '—'
+        }
+        sub={translateDynamicText(
+          lang,
+          expandBettingText(
+            t.splits_flag || t.agreement || '—',
+            bookMap.sport,
+            match.home_team,
+            match.away_team
+          )
+        )}
+      />
+
+      {/* Row 2: Nhà cái muốn + Expected P/L nằm sát cụm Best/Worst & Heatmap */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
-        <SummaryTile
-          label={tr(lang, 'vegasNeeds')}
-          value={paywallEnabled && !v ? '🔒 VIP' : vegasNeedsDisplay}
-          accent="gold"
-          sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
-        />
+        <div className="sm:col-span-2">
+          <SummaryTile
+            label={tr(lang, 'vegasNeeds')}
+            value={paywallEnabled && !v ? '🔒 VIP' : vegasNeedsDisplay}
+            accent="gold"
+            sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
+          />
+        </div>
         <SummaryTile
           label={tr(lang, 'expectedPl')}
           value={expectedPl !== null ? formatSignedUsd(expectedPl) : '—'}
           accent={expectedPl !== null && expectedPl < 0 ? 'rose' : 'emerald'}
           sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
         />
-        <SummaryTile
-          label={tr(lang, 'lineMovement')}
-          value={
-            isSoccer
-              ? sum.pin_ah_line != null
-                ? `Handicap ${formatSigned(sum.pin_ah_line)} · Total ${sum.pin_tot_line ?? '—'}`
-                : refSoccerOdds
-                ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
-                : '—'
-              : t.spd_now != null
-              ? `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
-              : '—'
-          }
-          sub={translateDynamicText(
-            lang,
-            expandBettingText(
-              t.splits_flag || t.agreement || '—',
-              bookMap.sport,
-              match.home_team,
-              match.away_team
-            )
-          )}
-        />
       </div>
 
-      {/* Row 2: Best Case & Worst Case side-by-side right above Heatmap */}
+      {/* Row 3: Best Case & Worst Case side-by-side right above Heatmap */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <SummaryTile
           label={tr(lang, 'bestCase')}
@@ -498,7 +502,7 @@ export function BookMapDetail({
                     {activeVenues.map((vn) => (
                       <tr key={vn.name}>
                         <td className="py-2.5 pr-2 font-medium text-slate-100">
-                          {translateDynamicText(lang, vn.name)}
+                          {vn.name}
                         </td>
                         <td className="py-2.5 px-2 text-right font-semibold text-goldSoft">
                           {formatUsd(vn.stake_usd)}

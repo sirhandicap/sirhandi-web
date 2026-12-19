@@ -885,7 +885,7 @@ function MatchCard({
                     </div>
                     {match.book_map_needs && (
                       <div className="text-emerald-300">
-                        • Vegas Needs:{' '}
+                        • {tr(lang, 'vegasNeeds')}:{' '}
                         <strong>
                           {translateDynamicText(
                             lang,
