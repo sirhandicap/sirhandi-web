@@ -1,5 +1,5 @@
 import type { BookMapRow, MatchRow, Sport } from './supabase';
-import { formatSigned } from './format';
+import { formatSigned, parsePctNumber } from './format';
 import { formatTeamFull, formatTeamShort } from './teams';
 import { ecDict, sanitizeBookmakerNames, type Lang } from './i18n';
 
@@ -887,6 +887,58 @@ export async function downloadMatchBookMapCard(
   const hasTotalBoxes = totalBoxes.length === 2;
   const hasBottomBars = bottomBars.length >= 2;
 
+  // Betting Splits & Server-Computed Flow Direction (NBA / NFL only)
+  const tData = match.teaser_data || {};
+  const vData = match.vip_data;
+  const bmSum = bm.summary || {};
+  const spdBetsPct = !isSoccer ? parsePctNumber(bmSum.spd_bets_home_pct ?? vData?.spd_bets_home) : null;
+  const spdMoneyPct = !isSoccer ? parsePctNumber(bmSum.spd_money_home_pct ?? vData?.spd_money_home) : null;
+  const totBetsPct = !isSoccer ? parsePctNumber(bmSum.tot_bets_over_pct ?? vData?.tot_bets_over) : null;
+  const totMoneyPct = !isSoccer ? parsePctNumber(bmSum.tot_money_over_pct ?? vData?.tot_money_over) : null;
+  const hasSpdSplit = spdBetsPct !== null || spdMoneyPct !== null;
+  const hasTotSplit = totBetsPct !== null || totMoneyPct !== null;
+  const flowDir = !isSoccer ? bmSum.splits_direction || null : null;
+  const hasSplitsCard = !isSoccer && (hasSpdSplit || hasTotSplit || Boolean(flowDir));
+
+  // Build plain-language directional conclusion string for Export Card PNG (zero R1-R5 / T1 / jargon)
+  const spdNowNum =
+    tData.spd_now !== null && tData.spd_now !== undefined && tData.spd_now !== ''
+      ? Number(tData.spd_now)
+      : NaN;
+  const totNowNum =
+    tData.tot_now !== null && tData.tot_now !== undefined && tData.tot_now !== ''
+      ? Number(tData.tot_now)
+      : NaN;
+
+  const flowDirParts: string[] = [];
+  if (flowDir) {
+    if (flowDir.spread_side) {
+      const sideTeam = flowDir.spread_side === 'HOME' ? homeShort : awayShort;
+      if (!Number.isNaN(spdNowNum)) {
+        const lineForSide = flowDir.spread_side === 'HOME' ? spdNowNum : -spdNowNum;
+        flowDirParts.push(formatPlainMarginCondition(lang, sideTeam, lineForSide));
+      } else {
+        flowDirParts.push(sideTeam);
+      }
+    } else if (flowDir.spread_strength === 'CONFLICT') {
+      flowDirParts.push(`${ec.chipMargin}: ${ec.flowDirConflict}`);
+    }
+
+    if (flowDir.total_side) {
+      if (!Number.isNaN(totNowNum)) {
+        const bound = formatPlainTotalBound(flowDir.total_side === 'UNDER' ? 'LOW' : 'HIGH', totNowNum);
+        flowDirParts.push(lang === 'zh' ? `${ec.totalPrefix}${bound}` : `${ec.totalPrefix} ${bound}`);
+      } else {
+        const sideWord = flowDir.total_side === 'OVER' ? ec.splitsHighWord : ec.splitsLowWord;
+        flowDirParts.push(lang === 'zh' ? `${ec.totalPrefix}${sideWord}` : `${ec.totalPrefix} ${sideWord}`);
+      }
+    } else if (flowDir.total_strength === 'CONFLICT') {
+      flowDirParts.push(`${ec.chipTotal}: ${ec.flowDirConflict}`);
+    }
+  }
+  const hasActiveFlowDir = flowDirParts.length > 0;
+  const flowDirDisplayText = hasActiveFlowDir ? flowDirParts.join(' · ') : ec.flowDirNeutral;
+
   // Dynamic Y layout calculation (ZERO empty gaps when sections are missing!)
   const W = 1080;
   const PAD_X = 40;
@@ -927,7 +979,11 @@ export async function downloadMatchBookMapCard(
 
   const botBarY = curY;
   const botBarH = 74;
-  if (hasBottomBars) curY += botBarH + 22;
+  if (hasBottomBars) curY += botBarH + 20;
+
+  const splitsCardY = curY;
+  const splitsCardH = hasSpdSplit || hasTotSplit ? (flowDir ? 212 : 160) : 76;
+  if (hasSplitsCard) curY += splitsCardH + 20;
 
   const footerY = curY + 4;
   const H = footerY + 62;
@@ -1311,6 +1367,139 @@ export async function downloadMatchBookMapCard(
       ctx.fillStyle = pal.numColor;
       ctx.fillText(f2.text, bx3 + (barW - ctx.measureText(f2.text).width) / 2, botBarY + 57);
     });
+  }
+
+  // ==================== 8B. BETTING SPLITS & FLOW DIRECTION ====================
+  if (hasSplitsCard) {
+    drawRoundedRect(ctx, PAD_X, splitsCardY, CONTENT_W, splitsCardH, 16);
+    ctx.fillStyle = '#111B2E';
+    ctx.fill();
+    ctx.strokeStyle = '#26344E';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const innerPad = 20;
+    const innerX = PAD_X + innerPad;
+    const innerW = CONTENT_W - innerPad * 2;
+    let sy = splitsCardY + 28;
+
+    if (hasSpdSplit || hasTotSplit) {
+      ctx.fillStyle = '#94A3B8';
+      setFont(ctx, 15, '600');
+      ctx.fillText(ec.splitsTitle, innerX, sy);
+      sy += 16;
+
+      const splitGap = 24;
+      const bothSplits = hasSpdSplit && hasTotSplit;
+      const colW = bothSplits ? (innerW - splitGap) / 2 : innerW;
+
+      const drawSplitCol = (
+        cx: number,
+        cw: number,
+        colTitle: string,
+        leftLbl: string,
+        rightLbl: string,
+        betsPct: number | null,
+        moneyPct: number | null
+      ) => {
+        let cy = sy + 12;
+        const ft = fitFontText(ctx, colTitle, cw, 16, 13, '700');
+        setFont(ctx, ft.size, '700');
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(ft.text, cx, cy);
+        cy += 20;
+
+        const drawBarRow = (rowLabel: string, pct: number | null, fillHex: string) => {
+          const leftPct = pct !== null ? Math.round(pct) : null;
+          const rightPct = leftPct !== null ? 100 - leftPct : null;
+          const leftText = `${rowLabel}: ${leftLbl} ${leftPct !== null ? `${leftPct}%` : '—'}`;
+          const rightText = `${rightLbl} ${rightPct !== null ? `${rightPct}%` : '—'}`;
+
+          setFont(ctx, 14, '500');
+          ctx.fillStyle = '#CBD5E1';
+          ctx.fillText(leftText, cx, cy);
+          const rw = ctx.measureText(rightText).width;
+          ctx.fillText(rightText, cx + cw - rw, cy);
+
+          cy += 8;
+          const barH = 10;
+          drawRoundedRect(ctx, cx, cy, cw, barH, 5);
+          ctx.fillStyle = '#1E293B';
+          ctx.fill();
+
+          const ratio = leftPct !== null ? Math.max(0.02, Math.min(1, leftPct / 100)) : 0.5;
+          drawRoundedRect(ctx, cx, cy, Math.max(8, cw * ratio), barH, 5);
+          ctx.fillStyle = fillHex;
+          ctx.fill();
+
+          cy += barH + 18;
+        };
+
+        drawBarRow(ec.splitsTickets, betsPct, '#38BDF8');
+        drawBarRow(ec.splitsMoney, moneyPct, '#EAB308');
+      };
+
+      let nextX = innerX;
+      if (hasSpdSplit) {
+        const spdColTitle = !Number.isNaN(spdNowNum)
+          ? formatPlainMarginCondition(lang, homeShort, spdNowNum)
+          : `${homeShort} vs ${awayShort}`;
+        drawSplitCol(nextX, colW, spdColTitle, homeShort, awayShort, spdBetsPct, spdMoneyPct);
+        nextX += colW + splitGap;
+      }
+
+      if (hasTotSplit) {
+        const totColTitle = !Number.isNaN(totNowNum)
+          ? lang === 'zh'
+            ? `${ec.totalPrefix} ${totNowNum}`
+            : `${ec.totalPrefix} ${totNowNum}`
+          : ec.chipTotal;
+        const leftTotLbl = !Number.isNaN(totNowNum)
+          ? isHalfLine(totNowNum)
+            ? formatPlainTotalBound('HIGH', totNowNum)
+            : `${ec.splitsHighWord} ${totNowNum}`
+          : ec.splitsHighWord;
+        const rightTotLbl = !Number.isNaN(totNowNum)
+          ? isHalfLine(totNowNum)
+            ? formatPlainTotalBound('LOW', totNowNum)
+            : `${ec.splitsLowWord} ${totNowNum}`
+          : ec.splitsLowWord;
+        drawSplitCol(nextX, colW, totColTitle, leftTotLbl, rightTotLbl, totBetsPct, totMoneyPct);
+      }
+
+      sy = splitsCardY + splitsCardH - 58;
+    } else {
+      sy = splitsCardY + 15;
+    }
+
+    if (flowDir) {
+      const stripH = 44;
+      drawRoundedRect(ctx, innerX, sy, innerW, stripH, 10);
+      ctx.fillStyle = hasActiveFlowDir ? 'rgba(212, 175, 55, 0.10)' : 'rgba(30, 41, 59, 0.7)';
+      ctx.fill();
+      ctx.strokeStyle = hasActiveFlowDir ? 'rgba(212, 175, 55, 0.45)' : '#334155';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      const sep = lang === 'zh' ? '：' : ': ';
+      const prefix = `${ec.flowDirLabel}${sep}`;
+      setFont(ctx, 16, '600');
+      const pw = ctx.measureText(prefix).width;
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillText(prefix, innerX + 16, sy + 28);
+
+      const fittedDir = fitFontText(
+        ctx,
+        flowDirDisplayText,
+        Math.max(120, innerW - 32 - pw),
+        18,
+        13,
+        '700'
+      );
+      setFont(ctx, fittedDir.size, '700');
+      ctx.fillStyle = hasActiveFlowDir ? '#EED278' : '#94A3B8';
+      ctx.fillText(fittedDir.text, innerX + 16 + pw, sy + 28);
+    }
   }
 
   // ==================== 9. FOOTER ====================

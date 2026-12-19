@@ -130,7 +130,11 @@ export function BookMapView({
                 ou: preSnap.ou ?? null,
                 dc_grid: preSnap.dc_grid ?? null,
               },
-              summary: { ...it.bookMap.summary, ...preSnap.summary },
+              summary: {
+                ...it.bookMap.summary,
+                ...preSnap.summary,
+                splits_direction: it.bookMap.summary?.splits_direction ?? null,
+              },
               updated_at: preSnap.captured_at || it.bookMap.updated_at,
             }
           : it.bookMap;

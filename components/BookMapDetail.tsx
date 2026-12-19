@@ -15,7 +15,7 @@ import {
   Radio,
   TrendingUp,
 } from 'lucide-react';
-import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow } from '@/lib/supabase';
+import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow, SplitsDirectionSummary } from '@/lib/supabase';
 import {
   formatDecimal,
   formatSigned,
@@ -99,7 +99,13 @@ export function BookMapDetail({
 
   const activeStake = activeSnap ? activeSnap.total_stake_usd : bookMap.total_stake_usd;
   const activeVenues = activeSnap ? activeSnap.venues : bookMap.venues;
-  const sum = activeSnap ? { ...bookMap.summary, ...activeSnap.summary } : bookMap.summary || {};
+  const sum = activeSnap
+    ? {
+        ...bookMap.summary,
+        ...activeSnap.summary,
+        splits_direction: bookMap.summary?.splits_direction ?? activeSnap.summary?.splits_direction ?? null,
+      }
+    : bookMap.summary || {};
 
   const preStake = preSnap ? preSnap.total_stake_usd : bookMap.total_stake_usd;
   const inStake = inSnap ? inSnap.total_stake_usd : null;
@@ -549,6 +555,17 @@ export function BookMapDetail({
                 moneyPct={totMoney}
                 lang={lang}
               />
+              {sum.splits_direction && (
+                <SplitsDirectionBox
+                  direction={sum.splits_direction}
+                  homeFull={homeFull}
+                  awayFull={awayFull}
+                  spdNow={t.spd_now}
+                  totNow={t.tot_now}
+                  isAdmin={isAdmin}
+                  lang={lang}
+                />
+              )}
               {isAdmin && t.poly_vol60 ? (
                 <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 sm:text-sm">
                   <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {t.poly_side || '—'} ·{' '}
@@ -699,6 +716,119 @@ function SplitsBar({
           <div style={{ width: `${moneyPct ?? 50}%` }} className="h-full bg-gold" />
         </div>
       </div>
+    </div>
+  );
+}
+
+function SplitsDirectionBox({
+  direction,
+  homeFull,
+  awayFull,
+  spdNow,
+  totNow,
+  isAdmin,
+  lang,
+}: {
+  direction: SplitsDirectionSummary;
+  homeFull: string;
+  awayFull: string;
+  spdNow: number | string | null | undefined;
+  totNow: number | string | null | undefined;
+  isAdmin: boolean;
+  lang: Lang;
+}) {
+  const spdNum = spdNow !== null && spdNow !== undefined && spdNow !== '' ? Number(spdNow) : NaN;
+  const hasSpdNum = !Number.isNaN(spdNum);
+
+  const spreadLabel = (() => {
+    if (direction.spread_strength === 'CONFLICT') {
+      return `Spread: ${tr(lang, 'flowDirConflict')}`;
+    }
+    if (!direction.spread_side) return null;
+    if (direction.spread_side === 'HOME') {
+      return hasSpdNum ? `${homeFull} ${formatSigned(spdNum)}` : homeFull;
+    }
+    return hasSpdNum ? `${awayFull} ${formatSigned(-spdNum)}` : awayFull;
+  })();
+
+  const totalLabel = (() => {
+    if (direction.total_strength === 'CONFLICT') {
+      return `Total: ${tr(lang, 'flowDirConflict')}`;
+    }
+    if (!direction.total_side) return null;
+    const totStr = totNow !== null && totNow !== undefined && totNow !== '' ? ` ${totNow}` : '';
+    if (direction.total_side === 'OVER') {
+      return lang === 'zh' ? `大分${totStr}` : `Over${totStr}`;
+    }
+    return lang === 'zh' ? `小分${totStr}` : `Under${totStr}`;
+  })();
+
+  const hasSignal = Boolean(spreadLabel || totalLabel);
+
+  const badgeCls = (st: SplitsDirectionSummary['spread_strength']) =>
+    st === 'STRONG'
+      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+      : st === 'CONFLICT'
+      ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+      : 'border-gold/45 bg-gold/15 text-goldSoft';
+
+  const strengthText = (st: SplitsDirectionSummary['spread_strength']) =>
+    st === 'STRONG'
+      ? tr(lang, 'flowDirStrong')
+      : st === 'CONFLICT'
+      ? tr(lang, 'flowDirConflict')
+      : tr(lang, 'flowDirLean');
+
+  return (
+    <div
+      className={`rounded-xl border px-3.5 py-3 ${
+        hasSignal
+          ? 'border-gold/40 bg-gold/10'
+          : 'border-slate-700/80 bg-panelSoft/50'
+      }`}
+    >
+      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+        {tr(lang, 'flowDirTitle')}
+      </div>
+
+      {hasSignal ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {spreadLabel && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
+              <span>{spreadLabel}</span>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
+                  direction.spread_strength
+                )}`}
+              >
+                {strengthText(direction.spread_strength)}
+              </span>
+            </span>
+          )}
+          {totalLabel && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
+              <span>{totalLabel}</span>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
+                  direction.total_strength
+                )}`}
+              >
+                {strengthText(direction.total_strength)}
+              </span>
+            </span>
+          )}
+        </div>
+      ) : (
+        <div className="mt-1.5 text-xs font-medium text-slate-400 sm:text-sm">
+          {tr(lang, 'flowDirNeutral')}
+        </div>
+      )}
+
+      {isAdmin && direction.admin_rules && direction.admin_rules.length > 0 && (
+        <div className="mt-2 border-t border-slate-800/80 pt-1.5 text-[11px] text-amber-300/90">
+          <strong>Admin Rules:</strong> {direction.admin_rules.join(' · ')}
+        </div>
+      )}
     </div>
   );
 }

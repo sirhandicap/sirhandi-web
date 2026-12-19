@@ -195,6 +195,17 @@ export interface BookMapSummary {
   ingame_updated_at?: string | null;
   ingame_stake_delta?: number | null;
   money_changed_at?: string | null;
+  splits_direction?: SplitsDirectionSummary | null;
+}
+
+export type FlowStrength = 'STRONG' | 'LEAN' | 'CONFLICT' | 'NEUTRAL';
+
+export interface SplitsDirectionSummary {
+  spread_side: 'HOME' | 'AWAY' | null;
+  spread_strength: FlowStrength;
+  total_side: 'OVER' | 'UNDER' | null;
+  total_strength: FlowStrength;
+  admin_rules?: string[];
 }
 
 export interface BookMapSnapshot {
