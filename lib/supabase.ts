@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { SoccerEvalInternal, SoccerEvalPublic } from './soccerFormula';
+import type { SoccerEvalInternal, SoccerEvalPublic } from './soccerTypes';
 
 export type Sport = 'SOCCER' | 'NBA' | 'NFL';
 

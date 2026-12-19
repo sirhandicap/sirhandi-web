@@ -54,7 +54,7 @@ const DICT = {
     soccerO25Prob: 'Tỉ lệ Over 2.5',
     soccerFav: 'Cửa trên',
     soccerMarketHint: 'Gợi ý thị trường',
-    soccerPolyFlow: 'Dòng tiền Polymarket',
+    soccerPolyFlow: 'Dòng tiền lớn',
     soccerPending: 'Đang chờ duyệt thông số',
     soccerFairAh: 'Kèo hợp lý',
     soccerMarketLine: 'Thị trường',
@@ -236,7 +236,7 @@ const DICT = {
     soccerO25Prob: 'Over 2.5 Probability',
     soccerFav: 'Favorite',
     soccerMarketHint: 'Market Direction',
-    soccerPolyFlow: 'Polymarket Whale Flow',
+    soccerPolyFlow: 'Whale Flow',
     soccerPending: 'Pending review',
     soccerFairAh: 'Fair Line',
     soccerMarketLine: 'Market',
@@ -415,7 +415,7 @@ const DICT = {
     soccerO25Prob: '大2.5球概率',
     soccerFav: '热门方',
     soccerMarketHint: '市场方向参考',
-    soccerPolyFlow: 'Polymarket 巨鲸资金流',
+    soccerPolyFlow: '大额资金流',
     soccerPending: '等待审核数据',
     soccerFairAh: '公平亚盘',
     soccerMarketLine: '市场盘口',
@@ -672,7 +672,8 @@ export function sanitizeBookmakerNames(lang: Lang, raw: string | null | undefine
     .replace(/Theo dõi thanh khoản Betfair/gi, lang === 'en' ? 'Market Liquidity Watch' : lang === 'zh' ? '市场流动性追踪' : 'Theo dõi thanh khoản thị trường')
     .replace(/Tham khảo Betfair/gi, lang === 'en' ? 'Market reference' : lang === 'zh' ? '市场参考' : 'Tham khảo thị trường')
     .replace(/Betfair\s*\(ước tính\)/gi, lang === 'en' ? 'Market (est.)' : lang === 'zh' ? '市场 (估算)' : 'Thị trường (ước tính)')
-    .replace(/\bBetfair\b/gi, marketWord)
+    .replace(/\b(?:Betfair|Polymarket|Kalshi|Pinnacle|1xBet|SBOBET|OddsPapi|MakeYourStats|RotoWire)\b/gi, marketWord)
+    .replace(/\bPoly\b/g, marketWord)
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -696,7 +697,7 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
 
     const rules: Array<[RegExp, string]> = [
       [/Chỉ có 1X2 \(chờ đối chiếu\)/g, '1X2 Only (Pending Cross-check)'],
-      [/Một nguồn Poly/g, 'Single source: Polymarket'],
+      [/Một nguồn Poly/g, 'Single-source signal'],
       [/Một nguồn/g, 'Single source'],
       [/Khác thị trường/g, 'Cross-market'],
       [/1X2 Tài/g, '1X2 Over'],
@@ -748,7 +749,7 @@ export function translateDynamicText(lang: Lang, raw: string | null | undefined)
 
   const rulesZh: Array<[RegExp, string]> = [
     [/Chỉ có 1X2 \(chờ đối chiếu\)/g, '仅1X2 (待交叉验证)'],
-    [/Một nguồn Poly/g, '单一来源: Polymarket'],
+    [/Một nguồn Poly/g, '单一信号来源'],
     [/Một nguồn/g, '单一来源'],
     [/Khác thị trường/g, '跨盘口'],
     [/1X2 Tài/g, '1X2 大球'],

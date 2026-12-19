@@ -586,7 +586,8 @@ export function BookMapDetail({
                         </strong>
                       </div>
                       <div>
-                        • <strong>Asian Handicap:</strong> {v.soccer_eval.fair_ah} ·{' '}
+                        • <strong>Asian Handicap:</strong>{' '}
+                        {v.soccer_eval.fair_ah ? `${v.soccer_eval.fair_ah} · ` : ''}
                         {translateDynamicText(lang, v.soccer_eval.ah_verdict)}
                       </div>
                     </>

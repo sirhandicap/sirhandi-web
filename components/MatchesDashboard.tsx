@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { BookMapRow, MatchRow, Sport } from '@/lib/supabase';
 import type { SessionUser } from '@/lib/auth';
-import type { PillarStatus } from '@/lib/soccerFormula';
+import type { PillarStatus } from '@/lib/soccerTypes';
 import {
   addDaysVN,
   formatDecimal,
@@ -575,6 +575,7 @@ function MatchCard({
   hasBookMap,
   onOpenBookMap,
   isLoggedIn,
+  isAdmin,
   onOpenAuth,
   lang,
 }: {
@@ -584,6 +585,7 @@ function MatchCard({
   hasBookMap: boolean;
   onOpenBookMap: () => void;
   isLoggedIn: boolean;
+  isAdmin: boolean;
   onOpenAuth: () => void;
   lang: Lang;
 }) {
@@ -716,9 +718,9 @@ function MatchCard({
               {translateSoccerO25Verdict(lang, sEval.o25_verdict)}
             </span>
           )}
-          {t.poly_vol60 ? (
+          {isAdmin && t.poly_vol60 ? (
             <span className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-sky-200">
-              Polymarket {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
+              Poly {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
             </span>
           ) : null}
           {t.top2_summary && (
@@ -794,7 +796,7 @@ function MatchCard({
                         <span className="text-emerald-300 font-semibold">{refSignalLabel}</span>
                       </div>
                     )}
-                    {t.poly_vol60 ? (
+                    {isAdmin && t.poly_vol60 ? (
                       <div>
                         • {tr(lang, 'soccerPolyFlow')}: {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
                         {t.poly_move ? ` · ${t.poly_move}` : ''}
@@ -819,29 +821,45 @@ function MatchCard({
                             {translateSoccerO25Verdict(lang, sEval.o25_verdict)}
                           </span>
                         </div>
-                        <div className="flex flex-wrap gap-2 text-xs">
-                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
-                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xg)}`} />
-                            xG: <strong>{sEval.tong_xg}</strong>
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
-                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xga)}`} />
-                            xGA: <strong>{sEval.tong_xga}</strong>
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
-                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.cs)}`} />
-                            CS: <strong>{sEval.tong_cs}%</strong>
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
-                            <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.fts)}`} />
-                            FTS: <strong>{sEval.tong_fts}%</strong>
-                          </span>
-                        </div>
+                        {sEval.pillars && (
+                          <div className="flex flex-wrap gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                              <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xg)}`} />
+                              xG: <strong>{sEval.tong_xg}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                              <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.xga)}`} />
+                              xGA: <strong>{sEval.tong_xga}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                              <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.cs)}`} />
+                              CS: <strong>{sEval.tong_cs}%</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 rounded bg-obsidian px-2 py-1">
+                              <span className={`h-2 w-2 rounded-full ${pillarDot(sEval.pillars.fts)}`} />
+                              FTS: <strong>{sEval.tong_fts}%</strong>
+                            </span>
+                          </div>
+                        )}
                         <div>
-                          • <strong>Asian Handicap:</strong> {tr(lang, 'soccerFairAh')} <strong>{sEval.fair_ah}</strong>
-                          {sEval.ah_line !== null
-                            ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${translateDynamicText(lang, sEval.ah_verdict)}`
-                            : ` → ${translateDynamicText(lang, sEval.ah_verdict)}`}
+                          • <strong>Asian Handicap:</strong>{' '}
+                          {sEval.fair_ah ? (
+                            <>
+                              {tr(lang, 'soccerFairAh')} <strong>{sEval.fair_ah}</strong>
+                              {sEval.ah_line !== null && sEval.ah_edge != null
+                                ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${translateDynamicText(lang, sEval.ah_verdict)}`
+                                : ` → ${translateDynamicText(lang, sEval.ah_verdict)}`}
+                            </>
+                          ) : (
+                            <>
+                              {sEval.ah_line !== null
+                                ? `${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} → `
+                                : ''}
+                              <strong className="text-goldSoft">
+                                {translateDynamicText(lang, sEval.ah_verdict)}
+                              </strong>
+                            </>
+                          )}
                         </div>
                         {sEval.deep_trap && (
                           <div className="text-xs font-semibold text-rose-300">
@@ -879,10 +897,12 @@ function MatchCard({
                   <InfoBox title={tr(lang, 'usBox2')}>
                     <div>• Spread Splits ({homeFull}): {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)} {tr(lang, 'money')}</div>
                     <div>• Total Splits (Over): {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)} {tr(lang, 'money')}</div>
-                    <div>
-                      • Polymarket: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}{' '}
-                      {t.poly_odds_dec ? `· Odds ${t.poly_odds_dec}` : ''}
-                    </div>
+                    {isAdmin && (t.poly_side || t.poly_move || t.poly_odds_dec) && (
+                      <div>
+                        • {tr(lang, 'soccerPolyFlow')}: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}{' '}
+                        {t.poly_odds_dec ? `· Odds ${t.poly_odds_dec}` : ''}
+                      </div>
+                    )}
                     {match.book_map_needs && (
                       <div className="text-emerald-300">
                         • {tr(lang, 'vegasNeeds')}:{' '}

@@ -1,62 +1,17 @@
-export type PillarStatus = 'GREEN' | 'YELLOW' | 'RED';
-
-export interface SoccerFormulaInput {
-  h_gs: number;
-  h_xg: number;
-  h_xga: number;
-  h_cs: number;  // 0..100
-  h_fts: number; // 0..100
-  a_gs: number;
-  a_xg: number;
-  a_xga: number;
-  a_cs: number;  // 0..100
-  a_fts: number; // 0..100
-  ah_line?: number | null; // Home perspective: negative = Home favored (e.g. -0.5)
-  filter_note?: string;
-}
-
-export interface SoccerEvalPublic {
-  o25_verdict: 'PASS' | 'PASS LỎNG' | 'SKIP';
-  o25_label: string;
-  tong_xg: number;
-  tong_xga: number;
-  tong_cs: number;
-  tong_fts: number;
-  sum_cs_fts: number;
-  pillars: {
-    xg: PillarStatus;
-    xga: PillarStatus;
-    cs: PillarStatus;
-    fts: PillarStatus;
-  };
-  soft_pillars: string[];
-  ah_delta: number;
-  fair_ah: string;
-  ah_line: number | null;
-  ah_edge: number | null;
-  ah_verdict: string;
-  deep_trap: boolean;
-  filter_note?: string;
-  approved_at?: string;
-}
-
-export interface SoccerEvalInternal {
-  h_conversion: number;
-  h_conv_flag: 'OK' | 'Chân Gỗ' | 'Overperform';
-  a_conversion: number;
-  a_conv_flag: 'OK' | 'Chân Gỗ' | 'Overperform';
-  ngoi_no: number;
-  ngoi_no_src: string;
-  monster_carry: boolean;
-  high_variance: boolean;
-  ah_risk_flags: string[];
-  inputs: SoccerFormulaInput;
-}
-
-export interface SoccerEvalResult {
-  public_eval: SoccerEvalPublic;
-  internal_eval: SoccerEvalInternal;
-}
+// SERVER-ONLY: Không import file này vào bất kỳ Client Component nào.
+// Các kiểu dữ liệu dùng chung nằm ở lib/soccerTypes.ts.
+export type {
+  PillarStatus,
+  SoccerEvalInternal,
+  SoccerEvalPublic,
+  SoccerEvalResult,
+  SoccerFormulaInput,
+} from './soccerTypes';
+import type {
+  PillarStatus,
+  SoccerEvalResult,
+  SoccerFormulaInput,
+} from './soccerTypes';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;

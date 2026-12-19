@@ -12,11 +12,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { MatchRow } from '@/lib/supabase';
-import {
-  evaluateSoccerFormula,
-  parseMakeYourStatsText,
-  type SoccerFormulaInput,
-} from '@/lib/soccerFormula';
+import type {
+  SoccerEvalResult,
+  SoccerFormulaInput,
+} from '@/lib/soccerTypes';
 import { formatKickoffVN, formatSigned } from '@/lib/format';
 import { BrandLogo } from './BrandLogo';
 
@@ -82,6 +81,7 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [pasteBox, setPasteBox] = useState('');
   const [includePast, setIncludePast] = useState(false);
+  const [liveEval, setLiveEval] = useState<SoccerEvalResult | null>(null);
   const [origin, setOrigin] = useState('https://sirhandi-web.vercel.app');
 
   useEffect(() => {
@@ -103,16 +103,15 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
       try {
         const parsed = JSON.parse(prefillRaw) as Partial<SoccerFormulaInput> & { raw?: string };
         if (parsed.raw) {
-          const ex = parseMakeYourStatsText(parsed.raw);
-          setForm((prev) => ({ ...prev, ...toFormState(ex) }));
           setPasteBox(parsed.raw);
+          void parseRawOnServer(parsed.raw);
         } else {
           setForm((prev) => ({ ...prev, ...toFormState(parsed) }));
+          setStatusMsg({
+            type: 'ok',
+            text: 'Đã nhận sẵn 10 thông số. Hãy chọn đúng trận bên trái rồi bấm Lưu.',
+          });
         }
-        setStatusMsg({
-          type: 'ok',
-          text: 'Đã nhận sẵn 10 thông số từ Bookmarklet MakeYourStats. Hãy chọn đúng trận bên trái rồi bấm Lưu.',
-        });
       } catch {
         // ignore invalid prefill
       }
@@ -166,26 +165,48 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
     }
   };
 
+  const parseRawOnServer = async (rawText: string) => {
+    if (!rawText.trim()) return;
+    try {
+      const res = await fetch('/api/admin/soccer', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(secret.trim() ? { 'x-sync-secret': secret.trim() } : {}),
+        },
+        body: JSON.stringify({ action: 'parse', raw_text: rawText }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        extracted?: Partial<SoccerFormulaInput>;
+      };
+      if (!res.ok || !json.ok || !json.extracted) return;
+      const extracted = json.extracted;
+      const foundCount = Object.keys(extracted).length;
+      if (foundCount > 0) {
+        setForm((prev) => {
+          const next = { ...prev };
+          (Object.keys(extracted) as Array<keyof SoccerFormulaInput>).forEach((k) => {
+            const val = extracted[k];
+            if (val !== undefined && val !== null && k in next) {
+              (next as Record<string, string>)[k] = String(val);
+            }
+          });
+          return next;
+        });
+        setStatusMsg({
+          type: 'ok',
+          text: `Đã tự trích xuất ${foundCount}/10 chỉ số trên máy chủ.`,
+        });
+      }
+    } catch {
+      // ignore transient parse errors
+    }
+  };
+
   const handleParsePaste = (rawText: string) => {
     setPasteBox(rawText);
-    const extracted = parseMakeYourStatsText(rawText);
-    const foundCount = Object.keys(extracted).length;
-    if (foundCount > 0) {
-      setForm((prev) => {
-        const next = { ...prev };
-        (Object.keys(extracted) as Array<keyof SoccerFormulaInput>).forEach((k) => {
-          const val = extracted[k];
-          if (val !== undefined && val !== null && k in next) {
-            (next as Record<string, string>)[k] = String(val);
-          }
-        });
-        return next;
-      });
-      setStatusMsg({
-        type: 'ok',
-        text: `Đã tự trích xuất ${foundCount}/10 chỉ số từ đoạn dán MakeYourStats.`,
-      });
-    }
+    void parseRawOnServer(rawText);
   };
 
   const canCompute = useMemo(() => {
@@ -196,28 +217,56 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
     return req.every((k) => form[k].trim() !== '' && !Number.isNaN(Number(form[k])));
   }, [form]);
 
-  const liveEval = useMemo(() => {
-    if (!canCompute) return null;
-    const inp: SoccerFormulaInput = {
-      h_gs: Number(form.h_gs),
-      h_xg: Number(form.h_xg),
-      h_xga: Number(form.h_xga),
-      h_cs: Number(form.h_cs),
-      h_fts: Number(form.h_fts),
-      a_gs: Number(form.a_gs),
-      a_xg: Number(form.a_xg),
-      a_xga: Number(form.a_xga),
-      a_cs: Number(form.a_cs),
-      a_fts: Number(form.a_fts),
-      ah_line: form.ah_line.trim() !== '' ? Number(form.ah_line) : null,
-      filter_note: form.filter_note,
-    };
-    return evaluateSoccerFormula(
-      inp,
-      selectedMatch?.home_team || 'Đội nhà',
-      selectedMatch?.away_team || 'Đội khách'
-    );
-  }, [canCompute, form, selectedMatch]);
+  useEffect(() => {
+    if (!canCompute || !unlocked) {
+      setLiveEval(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/admin/soccer', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(secret.trim() ? { 'x-sync-secret': secret.trim() } : {}),
+          },
+          body: JSON.stringify({
+            action: 'preview',
+            home_team: selectedMatch?.home_team || 'Đội nhà',
+            away_team: selectedMatch?.away_team || 'Đội khách',
+            inputs: {
+              h_gs: Number(form.h_gs),
+              h_xg: Number(form.h_xg),
+              h_xga: Number(form.h_xga),
+              h_cs: Number(form.h_cs),
+              h_fts: Number(form.h_fts),
+              a_gs: Number(form.a_gs),
+              a_xg: Number(form.a_xg),
+              a_xga: Number(form.a_xga),
+              a_cs: Number(form.a_cs),
+              a_fts: Number(form.a_fts),
+              ah_line: form.ah_line.trim() !== '' ? Number(form.ah_line) : null,
+              filter_note: form.filter_note,
+            },
+          }),
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          public_eval?: SoccerEvalResult['public_eval'];
+          internal_eval?: SoccerEvalResult['internal_eval'];
+        };
+        if (res.ok && json.ok && json.public_eval && json.internal_eval) {
+          setLiveEval({
+            public_eval: json.public_eval,
+            internal_eval: json.internal_eval,
+          });
+        }
+      } catch {
+        // ignore preview network error
+      }
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [canCompute, unlocked, form, selectedMatch, secret]);
 
   const handleSave = async () => {
     if (!selectedMatch || !canCompute) return;
@@ -349,7 +398,7 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
             <div className="flex items-center gap-2 text-slate-300">
               <Bookmark className="h-4 w-4 text-goldSoft shrink-0" />
               <span>
-                <strong>Mẹo nhanh trên PC:</strong> Kéo nút bên phải thả lên thanh dấu trang Chrome. Khi mở trận trên <code className="text-goldSoft">makeyourstats.com</code>, bấm 1 cú để tự bắn 10 số sang đây.
+                <strong>Mẹo nhanh trên PC:</strong> Kéo nút bên phải thả lên thanh dấu trang Chrome. Khi mở trang bảng chỉ số L5, bấm 1 cú để tự bắn 10 số sang đây.
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -360,7 +409,7 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
                 className="cursor-grab rounded-xl border border-gold/50 bg-gold/15 px-3 py-1.5 text-xs font-bold text-goldSoft hover:bg-gold/25"
                 title="Kéo thả nút này lên thanh dấu trang trình duyệt"
               >
-                ⚡ Lấy số MakeYourStats
+                ⚡ Lấy số L5 nhanh
               </a>
               <button
                 type="button"
@@ -465,13 +514,13 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
                   <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-goldSoft">
                       <ClipboardPaste className="h-4 w-4" />
-                      Dán nhanh cột phải từ makeyourstats.com (tự điền 10 ô bên dưới)
+                      Dán nhanh bảng chỉ số L5 (tự điền 10 ô bên dưới trên máy chủ)
                     </label>
                     <textarea
                       rows={3}
                       value={pasteBox}
                       onChange={(e) => handleParsePaste(e.target.value)}
-                      placeholder="Bôi đen bảng chỉ số bên phải của makeyourstats.com (Avg. goals scored -> Failed to score), bấm Ctrl+C rồi dán vào đây..."
+                      placeholder="Bôi đen bảng chỉ số L5 (Avg. goals scored -> Failed to score), bấm Ctrl+C rồi dán vào đây..."
                       className="w-full rounded-xl border border-slate-700 bg-obsidian p-3 text-xs text-slate-200 placeholder:text-slate-500 focus:border-gold/60 focus:outline-none"
                     />
                   </div>
@@ -533,16 +582,18 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
                           <strong className="text-emerald-300">{liveEval.public_eval.o25_verdict}</strong>{' '}
                           ({liveEval.public_eval.o25_label})
                         </div>
-                        <div className="text-xs text-slate-300">
-                          4 trụ: xG <strong>{liveEval.public_eval.tong_xg}</strong> ({liveEval.public_eval.pillars.xg}) ·
-                          xGA <strong>{liveEval.public_eval.tong_xga}</strong> ({liveEval.public_eval.pillars.xga}) ·
-                          CS <strong>{liveEval.public_eval.tong_cs}%</strong> ({liveEval.public_eval.pillars.cs}) ·
-                          FTS <strong>{liveEval.public_eval.tong_fts}%</strong> ({liveEval.public_eval.pillars.fts})
-                        </div>
+                        {liveEval.public_eval.pillars && (
+                          <div className="text-xs text-slate-300">
+                            4 trụ: xG <strong>{liveEval.public_eval.tong_xg}</strong> ({liveEval.public_eval.pillars.xg}) ·
+                            xGA <strong>{liveEval.public_eval.tong_xga}</strong> ({liveEval.public_eval.pillars.xga}) ·
+                            CS <strong>{liveEval.public_eval.tong_cs}%</strong> ({liveEval.public_eval.pillars.cs}) ·
+                            FTS <strong>{liveEval.public_eval.tong_fts}%</strong> ({liveEval.public_eval.pillars.fts})
+                          </div>
+                        )}
                         <div>
                           • <strong>2. Asian Handicap:</strong> Delta {formatSigned(liveEval.public_eval.ah_delta)} → Kèo hợp lý{' '}
                           <strong>{liveEval.public_eval.fair_ah}</strong>
-                          {liveEval.public_eval.ah_edge !== null
+                          {liveEval.public_eval.ah_edge !== null && liveEval.public_eval.ah_edge !== undefined
                             ? ` · Edge ${formatSigned(liveEval.public_eval.ah_edge)} → ${liveEval.public_eval.ah_verdict}`
                             : ''}
                         </div>

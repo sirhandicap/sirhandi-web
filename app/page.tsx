@@ -2,17 +2,195 @@ import { unstable_noStore as noStore } from 'next/cache';
 import {
   getSupabaseAdmin,
   isPaywallEnabled,
+  type BookMapMatrix2D,
   type BookMapRow,
+  type BookMapSnapshot,
+  type BookMapSummary,
   type MatchRow,
+  type TeaserData,
   type VipData,
 } from '@/lib/supabase';
 import { getCurrentUser } from '@/lib/auth';
 import { soccerPairSignature, tierRank } from '@/lib/format';
+import { sanitizeBookmakerNames } from '@/lib/i18n';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const fetchCache = 'force-no-store';
+
+function sanitizeSummaryForCustomer(raw: BookMapSummary | null | undefined): BookMapSummary {
+  if (!raw) return {};
+  return {
+    vegas_needs: raw.vegas_needs ? sanitizeBookmakerNames('vi', raw.vegas_needs) : undefined,
+    spread_needs: raw.spread_needs ? sanitizeBookmakerNames('vi', raw.spread_needs) : undefined,
+    total_needs: raw.total_needs ? sanitizeBookmakerNames('vi', raw.total_needs) : undefined,
+    expected_pl: raw.expected_pl ?? null,
+    spd_money_home_pct: raw.spd_money_home_pct ?? null,
+    tot_money_over_pct: raw.tot_money_over_pct ?? null,
+    spd_bets_home_pct: raw.spd_bets_home_pct ?? null,
+    tot_bets_over_pct: raw.tot_bets_over_pct ?? null,
+    best_label: raw.best_label ? sanitizeBookmakerNames('vi', raw.best_label) : undefined,
+    best_pl: raw.best_pl ?? null,
+    worst_label: raw.worst_label ? sanitizeBookmakerNames('vi', raw.worst_label) : undefined,
+    worst_pl: raw.worst_pl ?? null,
+    diag_status: raw.diag_status,
+    diag_note: raw.diag_note ? sanitizeBookmakerNames('vi', raw.diag_note) : undefined,
+    snapshot_status: raw.snapshot_status,
+    pregame_frozen_at: raw.pregame_frozen_at ?? null,
+    ingame_updated_at: raw.ingame_updated_at ?? null,
+    ingame_stake_delta: raw.ingame_stake_delta ?? null,
+    money_changed_at: raw.money_changed_at ?? null,
+  };
+}
+
+function stripProbFromGrid4(
+  g4: BookMapMatrix2D['grid_4x4']
+): BookMapMatrix2D['grid_4x4'] {
+  if (!g4) return null;
+  return {
+    ...g4,
+    rows: g4.rows.map((r) => ({ ...r, prob: 0 })),
+    cols: g4.cols.map((c) => ({ ...c, prob: 0 })),
+    cells: g4.cells.map((row) =>
+      row.map((cell) => ({
+        valid: cell.valid,
+        ev_pl: cell.ev_pl,
+        prob: 0,
+      }))
+    ),
+    marginals: {
+      under: { ev_pl: g4.marginals.under.ev_pl, prob: 0 },
+      over: { ev_pl: g4.marginals.over.ev_pl, prob: 0 },
+      fav_cover: { ev_pl: g4.marginals.fav_cover.ev_pl, prob: 0 },
+      dog_cover: { ev_pl: g4.marginals.dog_cover.ev_pl, prob: 0 },
+      row_totals: g4.marginals.row_totals.map((m) => ({ ev_pl: m.ev_pl, prob: 0 })),
+      col_totals: g4.marginals.col_totals.map((m) => ({ ev_pl: m.ev_pl, prob: 0 })),
+    },
+    best_cell: g4.best_cell ? { ...g4.best_cell, prob: 0 } : null,
+    worst_cell: g4.worst_cell ? { ...g4.worst_cell, prob: 0 } : null,
+  };
+}
+
+function stripProbFromDynamic(
+  dyn: BookMapMatrix2D['dynamic']
+): BookMapMatrix2D['dynamic'] {
+  if (!dyn) return null;
+  return {
+    ...dyn,
+    cells: dyn.cells.map((row) =>
+      row.map((cell) => ({
+        valid: cell.valid,
+        ev_pl: cell.ev_pl,
+        prob: 0,
+      }))
+    ),
+    best: dyn.best ? { ...dyn.best, prob: 0 } : null,
+    worst: dyn.worst ? { ...dyn.worst, prob: 0 } : null,
+  };
+}
+
+function sanitizeSnapshotForCustomer(snap: BookMapSnapshot | null | undefined): BookMapSnapshot | null {
+  if (!snap) return null;
+  return {
+    captured_at: snap.captured_at,
+    total_stake_usd: snap.total_stake_usd,
+    venues: [],
+    grid_4x4: stripProbFromGrid4(snap.grid_4x4),
+    dynamic: stripProbFromDynamic(snap.dynamic),
+    static_grid: null,
+    line: snap.line ?? null,
+    pl: snap.pl ?? null,
+    ou: snap.ou ?? null,
+    dc_grid: null,
+    summary: sanitizeSummaryForCustomer(snap.summary),
+  };
+}
+
+function sanitizeMatrixForCustomer(m2d: BookMapMatrix2D | null | undefined): BookMapMatrix2D {
+  if (!m2d) return {};
+  return {
+    type: m2d.type,
+    fav_team: m2d.fav_team,
+    dog_team: m2d.dog_team,
+    fav_spread: m2d.fav_spread ?? null,
+    total_line: m2d.total_line ?? null,
+    has_ml: m2d.has_ml,
+    rows: m2d.rows,
+    cols: m2d.cols,
+    cells: m2d.cells
+      ? m2d.cells.map((row) =>
+          row.map((cell) => ({ valid: cell.valid, ev_pl: cell.ev_pl, prob: 0 }))
+        )
+      : undefined,
+    best: m2d.best ? { ...m2d.best, prob: 0 } : null,
+    worst: m2d.worst ? { ...m2d.worst, prob: 0 } : null,
+    grid_4x4: stripProbFromGrid4(m2d.grid_4x4),
+    dynamic: stripProbFromDynamic(m2d.dynamic),
+    static_grid: null,
+    line: m2d.line ?? null,
+    pl: m2d.pl ?? null,
+    ou: m2d.ou ?? null,
+    dc_grid: null,
+    pregame_snapshot: sanitizeSnapshotForCustomer(m2d.pregame_snapshot),
+    ingame_current: sanitizeSnapshotForCustomer(m2d.ingame_current),
+  };
+}
+
+function sanitizeTeaserForCustomer(raw: TeaserData | null | undefined): TeaserData {
+  if (!raw) return {};
+  const mergedOdds = raw.odds_1x || raw.odds_pin || null;
+  return {
+    spd_open: raw.spd_open ?? null,
+    spd_now: raw.spd_now ?? null,
+    tot_open: raw.tot_open ?? null,
+    tot_now: raw.tot_now ?? null,
+    splits_flag: raw.splits_flag ? sanitizeBookmakerNames('vi', raw.splits_flag) : undefined,
+    line_move: raw.line_move ? sanitizeBookmakerNames('vi', raw.line_move) : undefined,
+    odds_1x: mergedOdds,
+    book_stake_usd: raw.book_stake_usd ?? null,
+    venue_weather: raw.venue_weather,
+    lineup_status: raw.lineup_status,
+  };
+}
+
+function sanitizeVipForCustomer(
+  sport: MatchRow['sport'],
+  raw: VipData | null | undefined
+): VipData {
+  if (!raw) return {};
+  if (sport === 'SOCCER') {
+    const cleanEval = raw.soccer_eval
+      ? {
+          o25_verdict: raw.soccer_eval.o25_verdict,
+          o25_label: raw.soccer_eval.o25_label,
+          ah_line: raw.soccer_eval.ah_line,
+          ah_verdict: sanitizeBookmakerNames('vi', raw.soccer_eval.ah_verdict),
+          deep_trap: raw.soccer_eval.deep_trap,
+          approved_at: raw.soccer_eval.approved_at,
+        }
+      : null;
+    return {
+      o25_implied_1x: raw.o25_implied_1x ?? raw.o25_implied_pin ?? null,
+      soccer_eval: cleanEval,
+    };
+  }
+
+  // NBA / NFL: giữ dự phóng đầu ra & splits tổng hợp, ẩn hoàn toàn sim_id, ghi chú nội bộ và nguồn
+  return {
+    model_spread: raw.model_spread ?? null,
+    model_total: raw.model_total ?? null,
+    proj_away: raw.proj_away ?? null,
+    proj_home: raw.proj_home ?? null,
+    home_win_prob: raw.home_win_prob ?? null,
+    edge_spd: raw.edge_spd ?? null,
+    edge_tot: raw.edge_tot ?? null,
+    spd_bets_home: raw.spd_bets_home ?? null,
+    spd_money_home: raw.spd_money_home ?? null,
+    tot_bets_over: raw.tot_bets_over ?? null,
+    tot_money_over: raw.tot_money_over ?? null,
+  };
+}
 
 function deduplicateSoccerRows(rows: MatchRow[]): MatchRow[] {
   const out: MatchRow[] = [];
@@ -60,6 +238,7 @@ export default async function HomePage() {
   const paywallEnabled = isPaywallEnabled();
   const supabase = getSupabaseAdmin();
   const currentUser = await getCurrentUser();
+  const isAdminUser = Boolean(currentUser?.isAdmin);
 
   if (!supabase) {
     return (
@@ -128,11 +307,9 @@ export default async function HomePage() {
     );
   }
 
-  // Admin hoặc VIP còn hạn -> mở toàn bộ; Guest / Free -> chỉ mở các trận Admin gắn is_public = true
   const hasFullAccess = !paywallEnabled || Boolean(currentUser?.isVip);
 
   const cutoffMs = nowMs - 24 * 3600 * 1000;
-  // Loại bỏ các trận trống giờ đá đã cũ quá 24h (theo updated_at) hoặc mang ngày quá khứ trong match_key
   const freshMatchData = (matchData || []).filter((r) => {
     const ko = r.kickoff_at ? Date.parse(String(r.kickoff_at)) : NaN;
     if (!Number.isNaN(ko)) return ko >= cutoffMs;
@@ -163,7 +340,6 @@ export default async function HomePage() {
       const isUnlocked = hasFullAccess || isPub;
 
       if (!isUnlocked) {
-        // Cắt bỏ toàn bộ ma trận 2D, Vegas Needs, Expected P/L ngay tại máy chủ (chống F12 đọc trộm)
         return {
           match_key: row.match_key,
           sport: row.sport,
@@ -177,27 +353,28 @@ export default async function HomePage() {
         };
       }
 
-      const isAdminUser = Boolean(currentUser?.isAdmin);
-      const rawM2d = { ...((row.matrix_2d || {}) as BookMapRow['matrix_2d']) };
-      if (!isAdminUser) {
-        // Ẩn tên sàn / nguồn dữ liệu ngay tại máy chủ đối với khách & VIP để giữ bí mật nguồn
-        if (rawM2d.pregame_snapshot) {
-          rawM2d.pregame_snapshot = { ...rawM2d.pregame_snapshot, venues: [] };
-        }
-        if (rawM2d.ingame_current) {
-          rawM2d.ingame_current = { ...rawM2d.ingame_current, venues: [] };
-        }
+      if (isAdminUser) {
+        return {
+          match_key: row.match_key,
+          sport: row.sport,
+          total_stake_usd: Number(row.total_stake_usd) || 0,
+          venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
+          matrix_2d: (row.matrix_2d || {}) as BookMapMatrix2D,
+          summary: (row.summary || {}) as BookMapSummary,
+          updated_at: row.updated_at,
+          is_locked: false,
+          is_public: isPub,
+        };
       }
 
+      // Khách / VIP: cắt sạch tên nguồn sàn, prob phân phối chuẩn, Dixon-Coles grid và thông số nhà cái gốc ngay trên Server
       return {
         match_key: row.match_key,
         sport: row.sport,
         total_stake_usd: Number(row.total_stake_usd) || 0,
-        venues: isAdminUser
-          ? ((Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'])
-          : [],
-        matrix_2d: rawM2d,
-        summary: (row.summary || {}) as BookMapRow['summary'],
+        venues: [],
+        matrix_2d: sanitizeMatrixForCustomer(row.matrix_2d as BookMapMatrix2D),
+        summary: sanitizeSummaryForCustomer(row.summary as BookMapSummary),
         updated_at: row.updated_at,
         is_locked: false,
         is_public: isPub,
@@ -216,20 +393,26 @@ export default async function HomePage() {
       latestUpdated = updatedAt;
     }
     const key = String(row.match_key || '');
+    const sport = row.sport as MatchRow['sport'];
     const isPub = Boolean(row.is_public);
     const isUnlocked = hasFullAccess || isPub;
     const bm = bmByKey.get(key);
+
+    const rawTeaser = (row.teaser_data || {}) as TeaserData;
+    const safeTeaser = isAdminUser ? rawTeaser : sanitizeTeaserForCustomer(rawTeaser);
 
     let safeVip: VipData | null = null;
     if (isUnlocked) {
       const rawVip = { ...((row.vip_data || {}) as VipData) };
       delete rawVip.soccer_eval_internal;
-      safeVip = rawVip;
+      safeVip = isAdminUser ? rawVip : sanitizeVipForCustomer(sport, rawVip);
     }
+
+    const rawNeeds = isUnlocked ? bm?.summary?.vegas_needs || bm?.summary?.diag_note || '' : '';
 
     return {
       match_key: key,
-      sport: row.sport as MatchRow['sport'],
+      sport,
       league: row.league ? String(row.league) : null,
       home_team: String(row.home_team || ''),
       away_team: String(row.away_team || ''),
@@ -238,12 +421,12 @@ export default async function HomePage() {
       signal_tier: String(row.signal_tier || 'NONE'),
       is_public: isPub,
       is_locked: !isUnlocked,
-      teaser_data: (row.teaser_data || {}) as MatchRow['teaser_data'],
+      teaser_data: safeTeaser,
       vip_data: safeVip,
       result_data: (row.result_data || {}) as MatchRow['result_data'],
       updated_at: updatedAt,
       book_map_stake: bm?.total_stake_usd ?? 0,
-      book_map_needs: isUnlocked ? (bm?.summary?.vegas_needs || bm?.summary?.diag_note || '') : '',
+      book_map_needs: isAdminUser ? rawNeeds : sanitizeBookmakerNames('vi', rawNeeds),
     };
   });
 

@@ -1,20 +1,55 @@
 import { revalidatePath } from 'next/cache';
-import { isAuthorizedAdmin } from '@/lib/auth';
 import { NextRequest, NextResponse } from 'next/server';
+import { isAuthorizedAdmin } from '@/lib/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { evaluateSoccerFormula, type SoccerFormulaInput } from '@/lib/soccerFormula';
+import {
+  evaluateSoccerFormula,
+  parseMakeYourStatsText,
+  type SoccerFormulaInput,
+} from '@/lib/soccerFormula';
 import { soccerPairSignature } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const fetchCache = 'force-no-store';
 
+function parseFormulaInput(rawInputs: Record<string, unknown>): SoccerFormulaInput {
+  const toNum = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const ahRaw = rawInputs.ah_line;
+  const ahParsed =
+    ahRaw !== undefined &&
+    ahRaw !== null &&
+    String(ahRaw).trim() !== '' &&
+    Number.isFinite(Number(ahRaw))
+      ? Number(ahRaw)
+      : null;
 
+  return {
+    h_gs: toNum(rawInputs.h_gs),
+    h_xg: toNum(rawInputs.h_xg),
+    h_xga: toNum(rawInputs.h_xga),
+    h_cs: toNum(rawInputs.h_cs),
+    h_fts: toNum(rawInputs.h_fts),
+    a_gs: toNum(rawInputs.a_gs),
+    a_xg: toNum(rawInputs.a_xg),
+    a_xga: toNum(rawInputs.a_xga),
+    a_cs: toNum(rawInputs.a_cs),
+    a_fts: toNum(rawInputs.a_fts),
+    ah_line: ahParsed,
+    filter_note:
+      typeof rawInputs.filter_note === 'string'
+        ? rawInputs.filter_note
+        : 'Home Last 5 vs Away Last 5',
+  };
+}
 
 export async function GET(req: NextRequest) {
   const auth = await isAuthorizedAdmin(req.headers.get('x-sync-secret'));
   if (!auth.ok) {
-    return NextResponse.json({ ok: false, error: 'Sai mã quản trị (SYNC_SECRET).' }, { status: 401 });
+    return NextResponse.json({ ok: false, error: 'Chỉ tài khoản Admin mới được truy cập.' }, { status: 401 });
   }
   const supabase = getSupabaseAdmin();
   if (!supabase) {
@@ -28,7 +63,9 @@ export async function GET(req: NextRequest) {
 
   const { data, error } = await supabase
     .from('matches')
-    .select('match_key, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, updated_at')
+    .select(
+      'match_key, league, home_team, away_team, kickoff_at, status, signal_tier, teaser_data, vip_data, updated_at'
+    )
     .eq('sport', 'SOCCER')
     .gte('kickoff_at', cutoffIso)
     .order('kickoff_at', { ascending: true, nullsFirst: false })
@@ -70,11 +107,38 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'JSON không hợp lệ.' }, { status: 400 });
   }
 
-  const auth = await isAuthorizedAdmin(req.headers.get('x-sync-secret'), typeof body.secret === 'string' ? body.secret : '');
+  const auth = await isAuthorizedAdmin(
+    req.headers.get('x-sync-secret'),
+    typeof body.secret === 'string' ? body.secret : ''
+  );
   if (!auth.ok) {
-    return NextResponse.json({ ok: false, error: 'Sai mã quản trị (SYNC_SECRET).' }, { status: 401 });
+    return NextResponse.json({ ok: false, error: 'Chỉ tài khoản Admin mới được truy cập.' }, { status: 401 });
   }
 
+  const action = String(body.action || 'save').toLowerCase();
+
+  // Mode 1: Parse raw stats text strictly on server
+  if (action === 'parse') {
+    const rawText = String(body.raw_text || '');
+    const extracted = parseMakeYourStatsText(rawText);
+    return NextResponse.json({ ok: true, extracted });
+  }
+
+  // Mode 2: Server-only preview calculation (zero formula code shipped to browser)
+  if (action === 'preview') {
+    const rawInputs = (body.inputs || {}) as Record<string, unknown>;
+    const inputs = parseFormulaInput(rawInputs);
+    const homeTeam = String(body.home_team || 'Đội nhà');
+    const awayTeam = String(body.away_team || 'Đội khách');
+    const result = evaluateSoccerFormula(inputs, homeTeam, awayTeam);
+    return NextResponse.json({
+      ok: true,
+      public_eval: result.public_eval,
+      internal_eval: result.internal_eval,
+    });
+  }
+
+  // Mode 3: Save & Publish to Supabase
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     return NextResponse.json({ ok: false, error: 'Thiếu cấu hình Supabase.' }, { status: 500 });
@@ -93,35 +157,13 @@ export async function POST(req: NextRequest) {
     .single();
 
   if (fetchErr || !row) {
-    return NextResponse.json({ ok: false, error: 'Không tìm thấy trận đấu trong Supabase.' }, { status: 404 });
+    return NextResponse.json(
+      { ok: false, error: 'Không tìm thấy trận đấu trong Supabase.' },
+      { status: 404 }
+    );
   }
 
-  const toNum = (v: unknown): number => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
-  };
-
-  const ahRaw = rawInputs.ah_line;
-  const ahParsed =
-    ahRaw !== undefined && ahRaw !== null && String(ahRaw).trim() !== '' && Number.isFinite(Number(ahRaw))
-      ? Number(ahRaw)
-      : null;
-
-  const inputs: SoccerFormulaInput = {
-    h_gs: toNum(rawInputs.h_gs),
-    h_xg: toNum(rawInputs.h_xg),
-    h_xga: toNum(rawInputs.h_xga),
-    h_cs: toNum(rawInputs.h_cs),
-    h_fts: toNum(rawInputs.h_fts),
-    a_gs: toNum(rawInputs.a_gs),
-    a_xg: toNum(rawInputs.a_xg),
-    a_xga: toNum(rawInputs.a_xga),
-    a_cs: toNum(rawInputs.a_cs),
-    a_fts: toNum(rawInputs.a_fts),
-    ah_line: ahParsed,
-    filter_note: typeof rawInputs.filter_note === 'string' ? rawInputs.filter_note : 'Home Last 5 vs Away Last 5',
-  };
-
+  const inputs = parseFormulaInput(rawInputs);
   const result = evaluateSoccerFormula(inputs, row.home_team, row.away_team);
   const nowIso = new Date().toISOString();
   result.public_eval.approved_at = nowIso;
@@ -133,10 +175,10 @@ export async function POST(req: NextRequest) {
     soccer_eval_internal: result.internal_eval,
   };
 
-  // Tự nâng tier hiển thị nếu trận đạt PASS hoặc có Value AH rõ
   let nextTier = String(row.signal_tier || 'NONE');
   const hasStrongAh =
     result.public_eval.ah_edge !== null &&
+    result.public_eval.ah_edge !== undefined &&
     Math.abs(result.public_eval.ah_edge) >= 0.25 &&
     !result.public_eval.deep_trap;
 

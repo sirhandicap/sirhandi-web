@@ -60,6 +60,8 @@ export function AdminHub({ initialUser }: Props) {
   const [sport, setSport] = useState<SportScope>('ALL');
   const [onlyPublic, setOnlyPublic] = useState(false);
   const [query, setQuery] = useState('');
+  const [userQuery, setUserQuery] = useState('');
+  const [customDays, setCustomDays] = useState<Record<string, string>>({});
 
   const authHeaders = (sec?: string): Record<string, string> => {
     const s = (sec ?? secret).trim();
@@ -201,6 +203,22 @@ export function AdminHub({ initialUser }: Props) {
       return true;
     });
   }, [matches, sport, onlyPublic, query]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) => (u.email || u.id).toLowerCase().includes(q));
+  }, [users, userQuery]);
+
+  const formatRemainingVip = (iso: string | null) => {
+    if (!iso) return '';
+    const diffMs = Date.parse(iso) - Date.now();
+    if (Number.isNaN(diffMs) || diffMs <= 0) return 'Đã hết hạn';
+    const hrs = Math.floor(diffMs / 3600000);
+    const days = Math.floor(hrs / 24);
+    const remH = hrs % 24;
+    return days > 0 ? `còn ${days} ngày ${remH} giờ` : `còn ${Math.max(1, remH)} giờ`;
+  };
 
   return (
     <div className="mx-auto max-w-6xl px-3.5 pb-16 pt-5 sm:px-6">
@@ -439,18 +457,36 @@ export function AdminHub({ initialUser }: Props) {
 
           {/* TAB 2: USER ROLE & VIP ACCESS */}
           {tab === 'USERS' && (
-            <div className="rounded-2xl border border-slate-800 bg-panel/90 p-4">
-              {users.length === 0 ? (
+            <div className="space-y-3 rounded-2xl border border-slate-800 bg-panel/90 p-4">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="rounded-xl border border-gold/30 bg-gold/10 px-3.5 py-2 text-xs text-goldSoft">
+                  <strong>Quy trình cấp Trial 3 ngày:</strong> Khách vào trang chủ bấm <strong>Đăng nhập → Đăng ký</strong> tạo tài khoản → Tên email hiện ngay bên dưới → Bạn bấm nút <strong>+3 ngày (Trial)</strong>. Hết 72 giờ hệ thống tự động khóa lại quyền VIP.
+                </div>
+                <div className="relative w-full shrink-0 sm:w-64">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userQuery}
+                    onChange={(e) => setUserQuery(e.target.value)}
+                    placeholder="Tìm email người dùng..."
+                    className="w-full rounded-xl border border-slate-700 bg-obsidian py-2 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-gold/50 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {filteredUsers.length === 0 ? (
                 <div className="py-10 text-center text-sm text-slate-400">
-                  Chưa có tài khoản nào đăng ký.
+                  Chưa có tài khoản nào khớp bộ lọc.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-800/80">
-                  {users.map((u) => {
+                  {filteredUsers.map((u) => {
                     const expMs = u.vip_expires_at ? Date.parse(u.vip_expires_at) : NaN;
                     const activeVip =
                       u.role === 'ADMIN' || (!Number.isNaN(expMs) && expMs > Date.now());
+                    const isExpired = u.role !== 'ADMIN' && Boolean(u.vip_expires_at) && !activeVip;
                     const isBusy = busyKey === u.id;
+                    const customVal = customDays[u.id] ?? '';
 
                     return (
                       <div
@@ -468,7 +504,11 @@ export function AdminHub({ initialUser }: Props) {
                               </span>
                             ) : activeVip ? (
                               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
-                                <Crown className="h-3 w-3" /> VIP đến {formatUpdatedVN(u.vip_expires_at)}
+                                <Crown className="h-3 w-3" /> VIP · {formatRemainingVip(u.vip_expires_at)} (đến {formatUpdatedVN(u.vip_expires_at)})
+                              </span>
+                            ) : isExpired ? (
+                              <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-0.5 text-xs font-semibold text-rose-300">
+                                Hết hạn VIP ({formatUpdatedVN(u.vip_expires_at)})
                               </span>
                             ) : (
                               <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
@@ -482,6 +522,14 @@ export function AdminHub({ initialUser }: Props) {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void updateUser(u.id, 'grant_vip', { days: 3 })}
+                            className="rounded-lg border border-gold/60 bg-gold/20 px-2.5 py-1.5 text-xs font-bold text-goldSoft hover:bg-gold/30"
+                          >
+                            +3 ngày (Trial)
+                          </button>
                           <button
                             type="button"
                             disabled={isBusy}
@@ -506,6 +554,31 @@ export function AdminHub({ initialUser }: Props) {
                           >
                             +30 ngày
                           </button>
+                          <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-700 bg-obsidian">
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              placeholder="Ngày"
+                              value={customVal}
+                              onChange={(e) =>
+                                setCustomDays((prev) => ({ ...prev, [u.id]: e.target.value }))
+                              }
+                              className="w-14 bg-transparent px-2 py-1 text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy || !customVal || Number(customVal) < 1}
+                              onClick={() => {
+                                const d = Math.max(1, Math.min(365, Math.floor(Number(customVal))));
+                                void updateUser(u.id, 'grant_vip', { days: d });
+                                setCustomDays((prev) => ({ ...prev, [u.id]: '' }));
+                              }}
+                              className="border-l border-slate-700 bg-panelSoft px-2 py-1.5 text-xs font-semibold text-silver hover:text-goldSoft disabled:opacity-40"
+                            >
+                              Cấp
+                            </button>
+                          </div>
                           {u.vip_expires_at && (
                             <button
                               type="button"

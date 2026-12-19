@@ -1,3 +1,4 @@
+import { redirect } from 'next/navigation';
 import { unstable_noStore as noStore } from 'next/cache';
 import { getCurrentUser } from '@/lib/auth';
 import { AdminHub } from '@/components/AdminHub';
@@ -8,5 +9,8 @@ export const revalidate = 0;
 export default async function AdminPage() {
   noStore();
   const user = await getCurrentUser();
+  if (!user?.isAdmin) {
+    redirect('/');
+  }
   return <AdminHub initialUser={user} />;
 }
