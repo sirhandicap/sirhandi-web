@@ -277,7 +277,7 @@ export function BookMapDetail({
               {formatKickoffLabel(match.kickoff_at, lang)}
             </span>
           </div>
-          <h3 className="mt-2 text-lg font-bold text-white sm:text-2xl">
+          <h3 className="mt-2 select-text text-lg font-bold text-white sm:text-2xl">
             {matchupTitle}
           </h3>
 
@@ -540,7 +540,7 @@ export function BookMapDetail({
           {!isSoccer ? (
             <div className="space-y-4">
               <SplitsBar
-                title={`Spread (${homeFull} ${formatSigned(t.spd_now)})`}
+                title={`${tr(lang, 'splitsSpreadPrefix')} (${homeFull} ${formatSigned(t.spd_now)})`}
                 leftLabel={homeFull}
                 rightLabel={awayFull}
                 betsPct={spdBets}
@@ -548,9 +548,21 @@ export function BookMapDetail({
                 lang={lang}
               />
               <SplitsBar
-                title={`Total (${t.tot_now ?? '—'})`}
-                leftLabel="Over"
-                rightLabel="Under"
+                title={
+                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
+                    ? `${tr(lang, 'splitsTotalPrefix')} (${tr(lang, 'splitsLineWord')} ${t.tot_now})`
+                    : tr(lang, 'splitsTotalPrefix')
+                }
+                leftLabel={
+                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
+                    ? `${tr(lang, 'splitsAboveWord')} ${t.tot_now}`
+                    : tr(lang, 'splitsAboveWord')
+                }
+                rightLabel={
+                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
+                    ? `${tr(lang, 'splitsBelowWord')} ${t.tot_now}`
+                    : tr(lang, 'splitsBelowWord')
+                }
                 betsPct={totBets}
                 moneyPct={totMoney}
                 lang={lang}
@@ -692,10 +704,11 @@ function SplitsBar({
       <div className="space-y-1">
         <div className="flex justify-between gap-2 text-xs text-slate-400">
           <span className="truncate">
-            % {tr(lang, 'tickets')}: {leftLabel} {betsPct !== null ? `${Math.round(betsPct)}%` : '—'}
+            {tr(lang, 'splitsPeopleLabel')}: {leftLabel}{' '}
+            {betsPct !== null ? `(${Math.round(betsPct)}%)` : '—'}
           </span>
           <span className="shrink-0">
-            {rightLabel} {betsPct !== null ? `${100 - Math.round(betsPct)}%` : '—'}
+            {rightLabel} {betsPct !== null ? `(${100 - Math.round(betsPct)}%)` : '—'}
           </span>
         </div>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -706,10 +719,11 @@ function SplitsBar({
       <div className="space-y-1">
         <div className="flex justify-between gap-2 text-xs text-slate-300">
           <span className="truncate">
-            % {tr(lang, 'money')}: {leftLabel} {moneyPct !== null ? `${Math.round(moneyPct)}%` : '—'}
+            {tr(lang, 'splitsMoneyLabel')}: {leftLabel}{' '}
+            {moneyPct !== null ? `(${Math.round(moneyPct)}%)` : '—'}
           </span>
           <span className="shrink-0">
-            {rightLabel} {moneyPct !== null ? `${100 - Math.round(moneyPct)}%` : '—'}
+            {rightLabel} {moneyPct !== null ? `(${100 - Math.round(moneyPct)}%)` : '—'}
           </span>
         </div>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -758,9 +772,9 @@ function SplitsDirectionBox({
     if (!direction.total_side) return null;
     const totStr = totNow !== null && totNow !== undefined && totNow !== '' ? ` ${totNow}` : '';
     if (direction.total_side === 'OVER') {
-      return lang === 'zh' ? `大分${totStr}` : `Over${totStr}`;
+      return `${tr(lang, 'splitsAboveWord')}${totStr}`;
     }
-    return lang === 'zh' ? `小分${totStr}` : `Under${totStr}`;
+    return `${tr(lang, 'splitsBelowWord')}${totStr}`;
   })();
 
   const hasSignal = Boolean(spreadLabel || totalLabel);
@@ -783,11 +797,11 @@ function SplitsDirectionBox({
     <div
       className={`rounded-xl border px-3.5 py-3 ${
         hasSignal
-          ? 'border-gold/40 bg-gold/10'
+          ? 'border-sky-500/45 bg-sky-500/10'
           : 'border-slate-700/80 bg-panelSoft/50'
       }`}
     >
-      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+      <div className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
         {tr(lang, 'flowDirTitle')}
       </div>
 

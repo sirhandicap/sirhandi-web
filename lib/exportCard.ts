@@ -94,7 +94,6 @@ function wrapTwoLines(
   setFont(ctx, size, weight);
   if (ctx.measureText(text).width <= maxWidth) return [text];
 
-  // Try splitting on ' · ' first for clean natural breaks
   if (text.includes(' · ')) {
     const [a, b] = text.split(' · ', 2);
     if (ctx.measureText(a).width <= maxWidth && ctx.measureText(b).width <= maxWidth) {
@@ -126,7 +125,7 @@ function wrapTwoLines(
   return [line1, fitted2];
 }
 
-// ==================== MONEY FORMATTING (UNIFIED RULE, NO $0K, NO $0.6K) ====================
+// ==================== MONEY FORMATTING ====================
 export function roundDisplayMoney(val: number): number {
   const av = Math.abs(val);
   const sign = val < 0 ? -1 : 1;
@@ -156,7 +155,7 @@ export function formatExportMoneySigned(val: number): string {
   return `${sign}${formatExportMoneyUnsigned(r)}`;
 }
 
-// ==================== TIMEZONE FORMATTING (REAL Intl.DateTimeFormat) ====================
+// ==================== TIMEZONE FORMATTING ====================
 function parseValidDate(iso: string | null | undefined): Date | null {
   if (!iso) return null;
   const d = new Date(iso);
@@ -238,7 +237,6 @@ function formatExportTimeLine(
     return segments.join(' · ');
   }
 
-  // ZH (Asia/Shanghai)
   const tz = 'Asia/Shanghai';
   if (ko) {
     const dp = new Intl.DateTimeFormat('en-US', {
@@ -268,18 +266,23 @@ function formatExportTimeLine(
   return segments.join(' · ');
 }
 
-// ==================== PLAIN LANGUAGE HELPERS (NO SPREAD/COVER/OVER/UNDER) ====================
+// ==================== PLAIN LANGUAGE HELPERS ====================
 function isHalfLine(line: number): boolean {
   return Math.abs((Math.abs(line) % 1) - 0.5) < 0.01;
 }
 
-function formatPlainMarginCondition(lang: Lang, teamShort: string, line: number): string {
+function formatPlainMarginCondition(
+  lang: Lang,
+  teamShort: string,
+  line: number,
+  compact = false
+): string {
   const ec = ecDict(lang);
   if (isHalfLine(line)) {
     if (line < 0) {
       const n = Math.ceil(Math.abs(line));
       if (lang === 'en') return `${teamShort} win by ${n}+`;
-      if (lang === 'vi') return `${teamShort} thắng từ ${n} điểm`;
+      if (lang === 'vi') return compact ? `${teamShort} thắng ${n}+` : `${teamShort} thắng từ ${n} điểm`;
       return `${teamShort}至少赢${n}分`;
     }
     const n = Math.floor(Math.abs(line));
@@ -288,10 +291,9 @@ function formatPlainMarginCondition(lang: Lang, teamShort: string, line: number)
         ? `${teamShort} win or lose by 1`
         : `${teamShort} win or lose by ${n} or less`;
     }
-    if (lang === 'vi') return `${teamShort} không thua quá ${n} điểm`;
+    if (lang === 'vi') return compact ? `${teamShort} không thua quá ${n}` : `${teamShort} không thua quá ${n} điểm`;
     return `${teamShort}赢球或最多输${n}分`;
   }
-  // Whole-integer line fallback: do NOT invent push/tie phrasing
   if (line === 0) {
     return lang === 'zh' ? `${teamShort}${ec.winWord}` : `${teamShort} ${ec.winWord}`;
   }
@@ -357,39 +359,26 @@ function resolveTeamShortFromText(
   return formatTeamShort(sport, clean);
 }
 
-interface NeedsChips {
-  chip1Label: string;
-  chip1Value: string;
-  chip2Label?: string;
-  chip2Value?: string;
-}
-
-function buildNeedsChips(
-  match: MatchRow,
-  bm: BookMapRow,
-  lang: Lang
-): NeedsChips | null {
+function buildHouseNeedsLine(match: MatchRow, bm: BookMapRow, lang: Lang): string {
   const ec = ecDict(lang);
   const rawNeeds = sanitizeBookmakerNames(lang, bm.summary?.vegas_needs || '');
   const isSoccer = bm.sport === 'SOCCER';
+  const partsOut: string[] = [];
 
   if (isSoccer) {
     const homeShort = formatTeamShort('SOCCER', match.home_team);
     const awayShort = formatTeamShort('SOCCER', match.away_team);
-    let resultVal = '';
-    let goalsVal = '';
-
     if (rawNeeds) {
       const parts = rawNeeds.split('|').map((p) => p.trim()).filter(Boolean);
       for (const p of parts) {
         const totMatch = p.match(/(?:Under|Xỉu|Over|Tài)\s*(\d+(?:\.\d+)?)/i);
         if (totMatch) {
           const isLow = /^(?:Under|Xỉu)/i.test(totMatch[0]);
-          goalsVal = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', Number(totMatch[1]));
+          const bound = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', Number(totMatch[1]));
+          partsOut.push(lang === 'zh' ? `${ec.goalsPrefix}${bound}` : `${ec.goalsPrefix} ${bound}`);
           continue;
         }
-        // Clean 1X2 / Result phrasing without forbidden words
-        let cleaned = p
+        const cleaned = p
           .replace(/^(?:1X2|Result|Kết quả|赛果)\s*:\s*/i, '')
           .replace(/\b(?:Chủ|Home)\b/gi, lang === 'zh' ? `${homeShort}${ec.winWord}` : `${homeShort} ${ec.winWord}`)
           .replace(/\b(?:Khách|Away)\b/gi, lang === 'zh' ? `${awayShort}${ec.winWord}` : `${awayShort} ${ec.winWord}`)
@@ -397,36 +386,19 @@ function buildNeedsChips(
           .replace(/\((?:H|A|X)\)/gi, '')
           .replace(/\s{2,}/g, ' ')
           .trim();
-        if (cleaned) resultVal = cleaned;
+        if (cleaned) partsOut.push(cleaned);
       }
     }
-
-    if (!resultVal && !goalsVal) return null;
-    if (resultVal && goalsVal) {
-      return {
-        chip1Label: ec.chipResult,
-        chip1Value: resultVal,
-        chip2Label: ec.chipGoals,
-        chip2Value: goalsVal,
-      };
-    }
-    if (resultVal) {
-      return { chip1Label: ec.chipResult, chip1Value: resultVal };
-    }
-    return { chip1Label: ec.chipGoals, chip1Value: goalsVal };
+    return partsOut.join(' · ');
   }
-
-  // US Sports: translate existing vegas_needs direction ONLY (never re-pick by P/L sign!)
-  let marginVal = '';
-  let totalVal = '';
 
   if (rawNeeds) {
     const spdMatch = rawNeeds.match(/(?:Spd|Spread)\s*:\s*([^|]+)/i);
     if (spdMatch) {
       const seg = spdMatch[1].trim();
-      if (/^(?:Cân bằng|Balanced|None|Không có)$/i.test(seg)) {
-        marginVal = /Cân bằng|Balanced/i.test(seg) ? ec.balanced : '';
-      } else {
+      if (/^(?:Cân bằng|Balanced)$/i.test(seg)) {
+        partsOut.push(ec.balanced);
+      } else if (!/^(?:None|Không có)$/i.test(seg)) {
         const m = seg.match(/^(.+?)\s*([+-]?\d+(?:\.\d+)?)\s*$/);
         if (m) {
           const teamShort = resolveTeamShortFromText(
@@ -437,7 +409,7 @@ function buildNeedsChips(
           );
           const line = Number(m[2]);
           if (teamShort && !Number.isNaN(line)) {
-            marginVal = formatPlainMarginCondition(lang, teamShort, line);
+            partsOut.push(formatPlainMarginCondition(lang, teamShort, line, true));
           }
         }
       }
@@ -451,26 +423,17 @@ function buildNeedsChips(
         const isLow = /^(?:Under|Xỉu)$/i.test(tm[1]);
         const line = Number(tm[2]);
         if (!Number.isNaN(line)) {
-          totalVal = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', line);
+          const bound = formatPlainTotalBound(isLow ? 'LOW' : 'HIGH', line);
+          partsOut.push(lang === 'zh' ? `${ec.totalPrefix}${bound}` : `${ec.totalPrefix} ${bound}`);
         }
       }
     }
   }
 
-  if (!marginVal && !totalVal) return null;
-  if (marginVal && totalVal) {
-    return {
-      chip1Label: ec.chipMargin,
-      chip1Value: marginVal,
-      chip2Label: ec.chipTotal,
-      chip2Value: totalVal,
-    };
-  }
-  if (marginVal) return { chip1Label: ec.chipMargin, chip1Value: marginVal };
-  return { chip1Label: ec.chipTotal, chip1Value: totalVal };
+  return partsOut.join(' · ');
 }
 
-// ==================== ROW LABELS (PLAIN, NO "no cov", NO "1-1") ====================
+// ==================== ROW LABELS ====================
 function buildUsRowSpec(
   lang: Lang,
   rowKey: string,
@@ -506,7 +469,6 @@ function buildUsRowSpec(
     };
   }
 
-  // Plus range (e.g. "10+", "18+")
   const plusMatch = range.match(/^(\d+)\+$/);
   if (plusMatch || rowKey === 'FAV_BLOWOUT') {
     const n = plusMatch ? plusMatch[1] : range.replace(/\D/g, '') || '10';
@@ -518,8 +480,7 @@ function buildUsRowSpec(
     }
     if (lang === 'vi') {
       return {
-        line1: `${favShort} thắng`,
-        line2: `từ ${n} điểm`,
+        line1: `${favShort} thắng ${n}+`,
         inlineDesc: `${favShort} thắng từ ${n} điểm`,
       };
     }
@@ -529,7 +490,6 @@ function buildUsRowSpec(
     };
   }
 
-  // Exact single point (e.g. "1" or normalized from "1-1") or band (e.g. "2-9", "1-2", "1-10")
   if (lang === 'en') {
     return {
       line1: `${favShort} by ${range}`,
@@ -538,8 +498,7 @@ function buildUsRowSpec(
   }
   if (lang === 'vi') {
     return {
-      line1: `${favShort} thắng`,
-      line2: `${range} điểm`,
+      line1: `${favShort} thắng ${range}`,
       inlineDesc: `${favShort} thắng ${range} điểm`,
     };
   }
@@ -549,7 +508,7 @@ function buildUsRowSpec(
   };
 }
 
-// ==================== RANGE MERGING FOR TIED MAX / MIN CELLS ====================
+// ==================== TIED MAX / MIN RANGE MERGING ====================
 function parseColRangeBounds(range: string): { low: number | null; high: number | null } | null {
   const s = normalizeColRange(range);
   const le = s.match(/^≤(\d+)$/);
@@ -577,7 +536,6 @@ function mergeContiguousRanges(colRanges: string[], colIndices: number[]): strin
   if (first.low === null && last.high !== null) return `≤${last.high}`;
   if (first.low !== null && last.high === null) return `≥${first.low}`;
   if (first.low !== null && last.high !== null) return `${first.low}-${last.high}`;
-  // Covers all possible totals (-Infinity .. +Infinity)
   return '';
 }
 
@@ -603,7 +561,6 @@ function buildExtremeSummary(
     mergedRange = mergeContiguousRanges(colRanges, colSet);
   }
   if (mergedRange === null) {
-    // Not contiguous or different rows -> pick first cell (row-major order)
     chosenRow = matched[0].r;
     mergedRange = colRanges[matched[0].c] ? normalizeColRange(colRanges[matched[0].c]) : '';
   }
@@ -653,15 +610,22 @@ function heatCellFill(val: number | null, maxAbs: number): string {
   if (r === 0) return '#2A3241';
   const ratio = maxAbs > 0 ? Math.min(1, Math.abs(r) / maxAbs) : 1;
   if (r > 0) {
-    const a = 0.32 + 0.52 * ratio;
+    const a = 0.30 + 0.50 * ratio;
     return `rgba(22, 163, 74, ${a.toFixed(2)})`;
   }
-  // Keep strong red floor so even small negatives are clearly red!
-  const a = 0.38 + 0.50 * ratio;
+  const a = 0.36 + 0.48 * ratio;
   return `rgba(195, 32, 42, ${a.toFixed(2)})`;
 }
 
-// ==================== MAIN EXPORT CARD RENDERER (UNIFIED TEMPLATE) ====================
+function formatHousePlPhrase(val: number, lang: Lang): string {
+  const ec = ecDict(lang);
+  const rv = roundDisplayMoney(val);
+  if (rv > 0) return `${ec.vegasProfits} ${formatExportMoneySigned(rv)}`;
+  if (rv < 0) return `${ec.vegasLoses} ${formatExportMoneyUnsigned(rv)}`;
+  return `${ec.vegasEven} $0`;
+}
+
+// ==================== MAIN EXPORT CARD RENDERER (AIRY 2-SIDE TEMPLATE) ====================
 export async function downloadMatchBookMapCard(
   match: MatchRow,
   bm: BookMapRow,
@@ -680,7 +644,6 @@ export async function downloadMatchBookMapCard(
   const homeShort = formatTeamShort(bm.sport, match.home_team);
   const awayShort = formatTeamShort(bm.sport, match.away_team);
 
-  // Build unified matrix structure (rows, cols, cells, totalBoxes, bottomBars)
   let rowSpecs: RowSpec[] = [];
   let colRanges: string[] = [];
   let normCells: NormalizedCell[][] = [];
@@ -737,11 +700,11 @@ export async function downloadMatchBookMapCard(
       if (fVal !== null && dVal !== null) {
         bottomBars = [
           {
-            cond: formatPlainMarginCondition(lang, favShort, grid4.fav_spread),
+            cond: formatPlainMarginCondition(lang, favShort, grid4.fav_spread, false),
             val: Number(fVal),
           },
           {
-            cond: formatPlainMarginCondition(lang, dogShort, -grid4.fav_spread),
+            cond: formatPlainMarginCondition(lang, dogShort, -grid4.fav_spread, false),
             val: Number(dVal),
           },
         ];
@@ -813,11 +776,11 @@ export async function downloadMatchBookMapCard(
 
     rowSpecs = dynRows.map((r) => {
       if (r.key === 'FAV_COV' && favLine != null) {
-        const c = formatPlainMarginCondition(lang, favShort, favLine);
+        const c = formatPlainMarginCondition(lang, favShort, favLine, true);
         return { line1: c, inlineDesc: c };
       }
       if (r.key === 'DOG_COV' && favLine != null) {
-        const c = formatPlainMarginCondition(lang, dogShort, -favLine);
+        const c = formatPlainMarginCondition(lang, dogShort, -favLine, true);
         return { line1: c, inlineDesc: c };
       }
       if (r.key === 'FAV_WIN_NO_COV' && favLine != null) {
@@ -849,7 +812,7 @@ export async function downloadMatchBookMapCard(
     );
   }
 
-  // Compute Dream & Nightmare from rounded displayed values
+  // Dream & Nightmare from rounded displayed values
   let maxDisp = -Infinity;
   let minDisp = Infinity;
   let maxAbs = 1;
@@ -882,12 +845,7 @@ export async function downloadMatchBookMapCard(
   const dreamDesc = buildExtremeSummary(dreamCells, rowSpecs, colRanges, isSoccer, lang);
   const nightmareDesc = buildExtremeSummary(nightmareCells, rowSpecs, colRanges, isSoccer, lang);
 
-  const needsChips = buildNeedsChips(match, bm, lang);
-  const hasExtremes = dreamVal !== null && nightmareVal !== null;
-  const hasTotalBoxes = totalBoxes.length === 2;
-  const hasBottomBars = bottomBars.length >= 2;
-
-  // Betting Splits & Server-Computed Flow Direction (NBA / NFL only)
+  // Betting Splits & Server-Computed Shark Money Pick (NBA / NFL only)
   const tData = match.teaser_data || {};
   const vData = match.vip_data;
   const bmSum = bm.summary || {};
@@ -898,9 +856,7 @@ export async function downloadMatchBookMapCard(
   const hasSpdSplit = spdBetsPct !== null || spdMoneyPct !== null;
   const hasTotSplit = totBetsPct !== null || totMoneyPct !== null;
   const flowDir = !isSoccer ? bmSum.splits_direction || null : null;
-  const hasSplitsCard = !isSoccer && (hasSpdSplit || hasTotSplit || Boolean(flowDir));
 
-  // Build plain-language directional conclusion string for Export Card PNG (zero R1-R5 / T1 / jargon)
   const spdNowNum =
     tData.spd_now !== null && tData.spd_now !== undefined && tData.spd_now !== ''
       ? Number(tData.spd_now)
@@ -910,83 +866,105 @@ export async function downloadMatchBookMapCard(
       ? Number(tData.tot_now)
       : NaN;
 
-  const flowDirParts: string[] = [];
+  const houseNeedsLine = buildHouseNeedsLine(match, bm, lang);
+  const sharkParts: string[] = [];
   if (flowDir) {
     if (flowDir.spread_side) {
       const sideTeam = flowDir.spread_side === 'HOME' ? homeShort : awayShort;
       if (!Number.isNaN(spdNowNum)) {
         const lineForSide = flowDir.spread_side === 'HOME' ? spdNowNum : -spdNowNum;
-        flowDirParts.push(formatPlainMarginCondition(lang, sideTeam, lineForSide));
+        sharkParts.push(formatPlainMarginCondition(lang, sideTeam, lineForSide, true));
       } else {
-        flowDirParts.push(sideTeam);
+        sharkParts.push(sideTeam);
       }
     } else if (flowDir.spread_strength === 'CONFLICT') {
-      flowDirParts.push(`${ec.chipMargin}: ${ec.flowDirConflict}`);
+      sharkParts.push(`${ec.chipMargin}: ${ec.flowDirConflict}`);
     }
 
     if (flowDir.total_side) {
       if (!Number.isNaN(totNowNum)) {
         const bound = formatPlainTotalBound(flowDir.total_side === 'UNDER' ? 'LOW' : 'HIGH', totNowNum);
-        flowDirParts.push(lang === 'zh' ? `${ec.totalPrefix}${bound}` : `${ec.totalPrefix} ${bound}`);
+        sharkParts.push(lang === 'zh' ? `${ec.totalPrefix}${bound}` : `${ec.totalPrefix} ${bound}`);
       } else {
         const sideWord = flowDir.total_side === 'OVER' ? ec.splitsHighWord : ec.splitsLowWord;
-        flowDirParts.push(lang === 'zh' ? `${ec.totalPrefix}${sideWord}` : `${ec.totalPrefix} ${sideWord}`);
+        sharkParts.push(lang === 'zh' ? `${ec.totalPrefix}${sideWord}` : `${ec.totalPrefix} ${sideWord}`);
       }
     } else if (flowDir.total_strength === 'CONFLICT') {
-      flowDirParts.push(`${ec.chipTotal}: ${ec.flowDirConflict}`);
+      sharkParts.push(`${ec.chipTotal}: ${ec.flowDirConflict}`);
     }
   }
-  const hasActiveFlowDir = flowDirParts.length > 0;
-  const flowDirDisplayText = hasActiveFlowDir ? flowDirParts.join(' · ') : ec.flowDirNeutral;
+  const hasSharkPick = !isSoccer && Boolean(flowDir);
+  const sharkLine = sharkParts.length > 0 ? sharkParts.join(' · ') : ec.flowDirNeutral;
+  const hasSharkActive = sharkParts.length > 0;
 
-  // Dynamic Y layout calculation (ZERO empty gaps when sections are missing!)
+  const hasHouseBox = Boolean(houseNeedsLine);
+  const hasTopCompare = hasHouseBox || hasSharkPick;
+  const hasExtremes = dreamVal !== null && nightmareVal !== null;
+  const hasTotalBoxes = totalBoxes.length === 2;
+  const hasBottomBars = bottomBars.length >= 2;
+  const hasSplitsSec = !isSoccer && (hasSpdSplit || hasTotSplit);
+
+  // ==================== DYNAMIC LAYOUT CALCULATION (AIRY, ZERO DEAD SPACE) ====================
   const W = 1080;
-  const PAD_X = 40;
-  const CONTENT_W = W - PAD_X * 2;
+  const PAD = 44;
+  const CW = W - PAD * 2;
+  const halfGap = 18;
+  const halfW = (CW - halfGap) / 2;
 
   let curY = 28;
   const headerY = curY;
-  const headerH = 104;
-  curY += headerH + 22;
+  const headerH = 94;
+  curY += headerH + 24;
 
   const titleY = curY;
-  curY += 76;
+  curY += 78;
 
-  const needsY = curY;
-  const needsH = 102;
-  if (needsChips) curY += needsH + 16;
+  const compareY = curY;
+  const compareH = 96;
+  if (hasTopCompare) curY += compareH + 26;
+
+  const sec1HeaderY = curY;
+  if (hasExtremes || hasMatrix) curY += 32;
 
   const extremeY = curY;
-  const extremeH = 118;
-  if (hasExtremes) curY += extremeH + 22;
+  const extremeH = 104;
+  if (hasExtremes) curY += extremeH + 18;
 
-  const legendY = curY;
-  if (hasMatrix) curY += 28;
-
-  const totalBoxY = curY;
-  const totalBoxH = 56;
-  if (hasTotalBoxes) curY += totalBoxH + 18;
-
-  const axisY = curY;
+  // Framed table box height
+  const tableBoxY = curY;
+  const inPad = 18;
+  const topPillH = 54;
   const hasColHeaders = colRanges.some((r) => Boolean(r));
-  const colHeaderY = axisY + 26;
-  const gridStartY = hasColHeaders ? colHeaderY + 38 : axisY + 30;
-  const cellH = 96;
-  const rowGap = 16;
+  const cellH = 92;
+  const rowGap = 14;
+  const botBarH = 64;
+
+  let tableInnerH = inPad;
+  const topPillOffset = tableInnerH;
+  if (hasTotalBoxes) tableInnerH += topPillH + 16;
+
+  const colHeaderOffset = tableInnerH;
+  tableInnerH += hasColHeaders ? 36 : 24;
+
+  const gridRowsOffset = tableInnerH;
   if (hasMatrix) {
-    curY = gridStartY + rowSpecs.length * cellH + Math.max(0, rowSpecs.length - 1) * rowGap + 20;
+    tableInnerH += rowSpecs.length * cellH + Math.max(0, rowSpecs.length - 1) * rowGap + 18;
   }
 
-  const botBarY = curY;
-  const botBarH = 74;
-  if (hasBottomBars) curY += botBarH + 20;
+  const botBarOffset = tableInnerH;
+  if (hasBottomBars) tableInnerH += botBarH + inPad;
+  else tableInnerH += inPad - 4;
 
-  const splitsCardY = curY;
-  const splitsCardH = hasSpdSplit || hasTotSplit ? (flowDir ? 212 : 160) : 76;
-  if (hasSplitsCard) curY += splitsCardH + 20;
+  const tableBoxH = tableInnerH;
+  if (hasMatrix) curY += tableBoxH + 26;
 
-  const footerY = curY + 4;
-  const H = footerY + 62;
+  const sec2HeaderY = curY;
+  const splitsBoxY = sec2HeaderY + 30;
+  const splitsBoxH = 158;
+  if (hasSplitsSec) curY = splitsBoxY + splitsBoxH + 24;
+
+  const footerY = curY + 2;
+  const H = footerY + 58;
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -994,43 +972,42 @@ export async function downloadMatchBookMapCard(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Background
+  // Background + soft gold glow
   ctx.fillStyle = '#080C15';
   ctx.fillRect(0, 0, W, H);
   const grad = ctx.createRadialGradient(W / 2, 0, 40, W / 2, 0, 740);
-  grad.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
+  grad.addColorStop(0, 'rgba(212, 175, 55, 0.13)');
   grad.addColorStop(1, 'rgba(8, 12, 21, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
-  // ==================== 1. HEADER ====================
-  drawRoundedRect(ctx, PAD_X, headerY, CONTENT_W, headerH, 20);
-  ctx.fillStyle = '#101726';
+  // ==================== 1. COMPACT HEADER ====================
+  drawRoundedRect(ctx, PAD, headerY, CW, headerH, 20);
+  ctx.fillStyle = '#0F1624';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.38)';
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.42)';
   ctx.lineWidth = 2;
   ctx.stroke();
 
   const logo = await loadImage('/logo.png');
   if (logo) {
     ctx.save();
-    drawRoundedRect(ctx, PAD_X + 20, headerY + 16, 72, 72, 14);
+    drawRoundedRect(ctx, PAD + 18, headerY + 15, 64, 64, 14);
     ctx.clip();
-    ctx.drawImage(logo, PAD_X + 20, headerY + 16, 72, 72);
+    ctx.drawImage(logo, PAD + 18, headerY + 15, 64, 64);
     ctx.restore();
   }
 
-  const brandX = PAD_X + 108;
+  const brandX = PAD + 98;
   ctx.fillStyle = '#EED278';
-  setFont(ctx, 30, '700');
-  ctx.fillText('SIR HANDICAP', brandX, headerY + 48);
+  setFont(ctx, 28, '700');
+  ctx.fillText('SIR HANDICAP', brandX, headerY + 44);
 
   ctx.fillStyle = '#94A3B8';
-  setFont(ctx, 18, '500');
-  ctx.fillText(ec.subtitle, brandX, headerY + 78);
+  setFont(ctx, 17, '500');
+  ctx.fillText(ec.subtitle, brandX, headerY + 72);
   const subtitleRight = brandX + ctx.measureText(ec.subtitle).width;
 
-  // Pill badge (top-right, NEVER overlaps subtitle!)
   const sportLabel: string = isSoccer ? ec.sportSoccer : bm.sport;
   const stageLabel: string =
     snapMode === 'INGAME'
@@ -1043,22 +1020,19 @@ export async function downloadMatchBookMapCard(
   const stakeNum = Number(bm.total_stake_usd) || 0;
   const badgeParts: string[] = [sportLabel, stageLabel];
   if (stakeNum > 0) {
-    const amt = formatExportMoneyUnsigned(stakeNum);
-    badgeParts.push(
-      ec.inMarketPrefix ? `${ec.inMarketPrefix} ${amt}` : `${amt} ${ec.inMarketSuffix}`
-    );
+    badgeParts.push(formatExportMoneyUnsigned(stakeNum));
   }
   const badgeText = badgeParts.join(' · ');
-  const maxBadgeW = Math.max(220, W - PAD_X - 20 - (subtitleRight + 24));
+  const maxBadgeW = Math.max(200, W - PAD - 18 - (subtitleRight + 22));
   const fittedBadge = fitFontText(ctx, badgeText, maxBadgeW - 28, 16, 12, '700');
   setFont(ctx, fittedBadge.size, '700');
   const bw = ctx.measureText(fittedBadge.text).width + 28;
-  const bx = W - PAD_X - 20 - bw;
-  const by = headerY + 28;
+  const bx = W - PAD - 18 - bw;
+  const by = headerY + 26;
   drawRoundedRect(ctx, bx, by, bw, 42, 12);
   ctx.fillStyle = 'rgba(212, 175, 55, 0.14)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.fillStyle = '#EED278';
@@ -1067,67 +1041,113 @@ export async function downloadMatchBookMapCard(
   // ==================== 2. MATCH TITLE & TIME ====================
   const matchTitle =
     lang === 'en' && !isSoccer ? `${awayFull} @ ${homeFull}` : `${homeFull} vs ${awayFull}`;
-  const fittedTitle = fitFontText(ctx, matchTitle, CONTENT_W, 34, 24, '700');
+  const fittedTitle = fitFontText(ctx, matchTitle, CW, 36, 24, '700');
   ctx.fillStyle = '#F8FAFC';
-  ctx.fillText(fittedTitle.text, PAD_X + 2, titleY + 30);
+  ctx.fillText(fittedTitle.text, PAD + 2, titleY + 32);
 
   const timeLine = formatExportTimeLine(sportLabel, match.kickoff_at, bm.updated_at, lang);
-  const fittedTime = fitFontText(ctx, timeLine, CONTENT_W, 18, 14, '500');
+  const fittedTime = fitFontText(ctx, timeLine, CW, 18, 14, '500');
   ctx.fillStyle = '#94A3B8';
-  ctx.fillText(fittedTime.text, PAD_X + 2, titleY + 60);
+  ctx.fillText(fittedTime.text, PAD + 2, titleY + 62);
 
-  // ==================== 3. WHAT VEGAS NEEDS BOX (FULL WIDTH, 62/38 CHIPS) ====================
-  if (needsChips) {
-    drawRoundedRect(ctx, PAD_X, needsY, CONTENT_W, needsH, 16);
-    ctx.fillStyle = '#111B2E';
-    ctx.fill();
-    ctx.strokeStyle = '#26344E';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = '#94A3B8';
-    setFont(ctx, 15, '600');
-    ctx.fillText(ec.needsTitle, PAD_X + 20, needsY + 28);
-
-    const chipGap = 14;
-    const chipsInnerW = CONTENT_W - 40;
-    const chipY = needsY + 42;
-    const chipH = 46;
-
-    const drawChip = (x: number, w: number, label: string, val: string) => {
-      drawRoundedRect(ctx, x, chipY, w, chipH, 10);
-      ctx.fillStyle = 'rgba(212, 175, 55, 0.08)';
+  // ==================== 3. TOP 2-SIDE COMPARISON (HOUSE vs SHARK MONEY) ====================
+  if (hasTopCompare) {
+    const drawSideCard = (
+      x: number,
+      w: number,
+      title: string,
+      sub: string,
+      body: string,
+      theme: 'gold' | 'sky' | 'muted'
+    ) => {
+      drawRoundedRect(ctx, x, compareY, w, compareH, 16);
+      ctx.fillStyle =
+        theme === 'gold' ? '#1C1910' : theme === 'sky' ? '#0E1C2E' : '#141A29';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(212, 175, 55, 0.42)';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle =
+        theme === 'gold' ? '#BE9B37' : theme === 'sky' ? '#38BDF8' : '#334155';
+      ctx.lineWidth = 1.75;
       ctx.stroke();
 
-      const sep = lang === 'zh' ? '：' : ': ';
-      const prefix = `${label}${sep}`;
-      setFont(ctx, 17, '500');
-      const pw = ctx.measureText(prefix).width;
-      ctx.fillStyle = '#CBD5E1';
-      ctx.fillText(prefix, x + 16, chipY + 29);
+      setFont(ctx, 14, '700');
+      ctx.fillStyle =
+        theme === 'gold' ? '#EED278' : theme === 'sky' ? '#7DD3FC' : '#94A3B8';
+      ctx.fillText(title, x + 20, compareY + 30);
+      const tw = ctx.measureText(title).width;
 
-      const fittedVal = fitFontText(ctx, val, Math.max(80, w - 32 - pw), 19, 14, '700');
-      ctx.fillStyle = '#EED278';
-      ctx.fillText(fittedVal.text, x + 16 + pw, chipY + 29);
+      const subMaxW = w - 40 - tw - 10;
+      if (subMaxW > 60) {
+        const fSub = fitFontText(ctx, sub, subMaxW, 13, 11, '500');
+        setFont(ctx, fSub.size, '500');
+        ctx.fillStyle = '#94A3B8';
+        ctx.fillText(fSub.text, x + 20 + tw + 8, compareY + 30);
+      }
+
+      const fBody = fitFontText(ctx, body, w - 40, 23, 15, '700');
+      setFont(ctx, fBody.size, '700');
+      ctx.fillStyle =
+        theme === 'gold' ? '#FEF3C7' : theme === 'sky' ? '#E0F2FE' : '#94A3B8';
+      ctx.fillText(fBody.text, x + 20, compareY + 72);
     };
 
-    if (needsChips.chip2Label && needsChips.chip2Value) {
-      const w1 = Math.round((chipsInnerW - chipGap) * 0.62);
-      const w2 = chipsInnerW - chipGap - w1;
-      drawChip(PAD_X + 20, w1, needsChips.chip1Label, needsChips.chip1Value);
-      drawChip(PAD_X + 20 + w1 + chipGap, w2, needsChips.chip2Label, needsChips.chip2Value);
-    } else {
-      drawChip(PAD_X + 20, chipsInnerW, needsChips.chip1Label, needsChips.chip1Value);
+    if (hasHouseBox && hasSharkPick) {
+      drawSideCard(PAD, halfW, ec.houseSideTitle, ec.houseSideSub, houseNeedsLine, 'gold');
+      drawSideCard(
+        PAD + halfW + halfGap,
+        halfW,
+        ec.sharkSideTitle,
+        ec.sharkSideSub,
+        sharkLine,
+        hasSharkActive ? 'sky' : 'muted'
+      );
+    } else if (hasHouseBox) {
+      drawSideCard(PAD, CW, ec.houseSideTitle, ec.houseSideSub, houseNeedsLine, 'gold');
+    } else if (hasSharkPick) {
+      drawSideCard(
+        PAD,
+        CW,
+        ec.sharkSideTitle,
+        ec.sharkSideSub,
+        sharkLine,
+        hasSharkActive ? 'sky' : 'muted'
+      );
     }
   }
 
-  // ==================== 4. DREAM & NIGHTMARE BOXES ====================
-  const halfGap = 16;
-  const halfW = (CONTENT_W - halfGap) / 2;
+  // ==================== 4. SECTION 1 HEADER + INLINE COLOR LEGEND ====================
+  if (hasExtremes || hasMatrix) {
+    setFont(ctx, 15, '500');
+    const wr = ctx.measureText(ec.legendRed).width;
+    const wg = ctx.measureText(ec.legendGreen).width;
+    const dotD = 10;
+    const legendBlockW = dotD + 7 + wg + 24 + dotD + 7 + wr;
 
+    const maxSec1W = Math.max(240, CW - legendBlockW - 20);
+    const fSec1 = fitFontText(ctx, ec.sec1Title, maxSec1W, 16, 13, '700');
+    setFont(ctx, fSec1.size, '700');
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fillText(fSec1.text, PAD + 2, sec1HeaderY + 16);
+
+    // Right-aligned inline legend
+    setFont(ctx, 15, '500');
+    let lx = W - PAD - 2 - legendBlockW;
+    ctx.beginPath();
+    ctx.arc(lx + dotD / 2, sec1HeaderY + 11, dotD / 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#22C55E';
+    ctx.fill();
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(ec.legendGreen, lx + dotD + 7, sec1HeaderY + 16);
+
+    lx += dotD + 7 + wg + 24;
+    ctx.beginPath();
+    ctx.arc(lx + dotD / 2, sec1HeaderY + 11, dotD / 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#EF4444';
+    ctx.fill();
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(ec.legendRed, lx + dotD + 7, sec1HeaderY + 16);
+  }
+
+  // ==================== 5. EXTREME BOXES (HOUSE DREAM / NIGHTMARE) ====================
   if (hasExtremes && dreamVal !== null && nightmareVal !== null) {
     const drawExtremeBox = (x: number, title: string, val: number, desc: string) => {
       const pal = boxPaletteBySign(val);
@@ -1135,158 +1155,145 @@ export async function downloadMatchBookMapCard(
       ctx.fillStyle = pal.bg;
       ctx.fill();
       ctx.strokeStyle = pal.border;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.75;
       ctx.stroke();
 
       ctx.fillStyle = '#94A3B8';
       setFont(ctx, 15, '600');
       ctx.fillText(title, x + 20, extremeY + 26);
 
-      ctx.fillStyle = pal.numColor;
+      const numStr = formatExportMoneySigned(val);
       setFont(ctx, 30, '700');
-      ctx.fillText(formatExportMoneySigned(val), x + 20, extremeY + 62);
+      ctx.fillStyle = pal.numColor;
+      ctx.fillText(numStr, x + 20, extremeY + 62);
+      const nw = ctx.measureText(numStr).width;
 
-      const lines = wrapTwoLines(ctx, desc, halfW - 40, 16, '500');
-      ctx.fillStyle = '#CBD5E1';
+      // Put scenario inline beside money if it fits cleanly; otherwise wrap neatly below
       setFont(ctx, 16, '500');
-      if (lines.length === 1) {
-        ctx.fillText(lines[0], x + 20, extremeY + 94);
+      const inlineSpace = halfW - 40 - nw - 16;
+      if (ctx.measureText(desc).width <= inlineSpace) {
+        ctx.fillStyle = '#CBD5E1';
+        ctx.fillText(desc, x + 20 + nw + 16, extremeY + 58);
       } else {
+        const lines = wrapTwoLines(ctx, desc, halfW - 40, 15, '500');
+        ctx.fillStyle = '#CBD5E1';
+        setFont(ctx, 15, '500');
         ctx.fillText(lines[0], x + 20, extremeY + 86);
-        ctx.fillText(lines[1], x + 20, extremeY + 106);
+        if (lines[1]) {
+          ctx.fillText(lines[1], x + 20, extremeY + 102);
+        }
       }
     };
 
-    drawExtremeBox(PAD_X, ec.dreamTitle, dreamVal, dreamDesc);
-    drawExtremeBox(PAD_X + halfW + halfGap, ec.nightmareTitle, nightmareVal, nightmareDesc);
+    drawExtremeBox(PAD, ec.dreamTitle, dreamVal, dreamDesc);
+    drawExtremeBox(PAD + halfW + halfGap, ec.nightmareTitle, nightmareVal, nightmareDesc);
   }
 
-  // ==================== 5. COLOR LEGEND (CENTERED, 10px DOTS, NO EMOJI) ====================
+  // ==================== 6. FRAMED HEATMAP TABLE CARD ====================
   if (hasMatrix) {
-    setFont(ctx, 16, '500');
-    const wg = ctx.measureText(ec.legendGreen).width;
-    const wr = ctx.measureText(ec.legendRed).width;
-    const dotD = 10;
-    const gapBetween = 34;
-    const totalLegW = dotD + 8 + wg + gapBetween + dotD + 8 + wr;
-    let lx = (W - totalLegW) / 2;
-
-    // Green dot
-    ctx.beginPath();
-    ctx.arc(lx + dotD / 2, legendY + 4, dotD / 2, 0, Math.PI * 2);
-    ctx.fillStyle = '#22C55E';
+    drawRoundedRect(ctx, PAD, tableBoxY, CW, tableBoxH, 18);
+    ctx.fillStyle = '#0C121E';
     ctx.fill();
-    ctx.fillStyle = '#CBD5E1';
-    ctx.fillText(ec.legendGreen, lx + dotD + 8, legendY + 10);
+    ctx.strokeStyle = '#1E293B';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
 
-    lx += dotD + 8 + wg + gapBetween;
-    ctx.beginPath();
-    ctx.arc(lx + dotD / 2, legendY + 4, dotD / 2, 0, Math.PI * 2);
-    ctx.fillStyle = '#EF4444';
-    ctx.fill();
-    ctx.fillStyle = '#CBD5E1';
-    ctx.fillText(ec.legendRed, lx + dotD + 8, legendY + 10);
-  }
-
-  // ==================== 6. TWO TOTAL POINTS / GOALS BOXES ====================
-  if (hasTotalBoxes) {
-    const totPrefix = isSoccer ? ec.goalsPrefix : ec.totalPrefix;
-    totalBoxes.forEach((tb, idx) => {
-      const bx2 = idx === 0 ? PAD_X : PAD_X + halfW + halfGap;
-      const pal = boxPaletteBySign(tb.val);
-      drawRoundedRect(ctx, bx2, totalBoxY, halfW, totalBoxH, 12);
-      ctx.fillStyle = pal.bg;
-      ctx.fill();
-      ctx.strokeStyle = pal.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      const rVal = roundDisplayMoney(tb.val);
-      const leftHead = lang === 'zh' ? `${totPrefix}${tb.range}` : `${totPrefix} ${tb.range}`;
-      const rightPhrase =
-        rVal > 0
-          ? `${ec.vegasProfits} ${formatExportMoneySigned(rVal)}`
-          : rVal < 0
-          ? `${ec.vegasLoses} ${formatExportMoneyUnsigned(rVal)}`
-          : `${ec.vegasEven} $0`;
-      const fullTxt = `${leftHead} → ${rightPhrase}`;
-      const fitted = fitFontText(ctx, fullTxt, halfW - 28, 19, 14, '700');
-      setFont(ctx, fitted.size, '700');
-      ctx.fillStyle = pal.textColor;
-      ctx.fillText(
-        fitted.text,
-        bx2 + (halfW - ctx.measureText(fitted.text).width) / 2,
-        totalBoxY + 35
-      );
-    });
-  }
-
-  // ==================== 7. HEATMAP TABLE (NO ROW TOTAL COLUMN!) ====================
-  if (hasMatrix) {
-    const labelW = 248;
+    const gx0 = PAD + inPad;
+    const iw = CW - inPad * 2;
+    const lblW = 216;
     const gridGapX = 12;
-    const gridX = PAD_X + labelW + gridGapX;
-    const gridW = CONTENT_W - labelW - gridGapX;
+    const gridX = gx0 + lblW + gridGapX;
+    const gridW = iw - lblW - gridGapX;
     const colGap = 10;
     const colCount = colRanges.length;
     const colW = (gridW - colGap * (colCount - 1)) / colCount;
 
-    // Axis title row
-    ctx.fillStyle = '#94A3B8';
-    setFont(ctx, 13, '700');
-    ctx.fillText(ec.axisResult, PAD_X + 8, axisY + 14);
+    // 6A. Top 2 Total Summary Pills with EXPLICIT House Profit / Loss label
+    if (hasTotalBoxes) {
+      const tpY = tableBoxY + topPillOffset;
+      const tpGap = 10;
+      const tpW = (gridW - tpGap) / 2;
+      const unitWord = isSoccer ? ec.goalsWord : ec.pointsWord;
 
-    if (hasColHeaders) {
-      const topAxis = isSoccer ? ec.axisTotalGoals : ec.axisTotalPoints;
-      const aw = ctx.measureText(topAxis).width;
-      ctx.fillText(topAxis, gridX + (gridW - aw) / 2, axisY + 14);
+      totalBoxes.forEach((tb, idx) => {
+        const px = gridX + idx * (tpW + tpGap);
+        const pal = boxPaletteBySign(tb.val);
+        drawRoundedRect(ctx, px, tpY, tpW, topPillH, 10);
+        ctx.fillStyle = pal.bg;
+        ctx.fill();
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1.75;
+        ctx.stroke();
 
-      // Column headers (range ONLY!)
-      colRanges.forEach((rangeStr, j) => {
-        const cx = gridX + j * (colW + colGap) + colW / 2;
-        const fitted = fitFontText(ctx, rangeStr, colW - 8, 21, 15, '700');
-        setFont(ctx, fitted.size, '700');
-        ctx.fillStyle = '#F1F5F9';
-        ctx.fillText(fitted.text, cx - ctx.measureText(fitted.text).width / 2, colHeaderY + 18);
+        const condLine =
+          lang === 'zh'
+            ? `${ec.ifTotalPrefix}${tb.range}${unitWord}`
+            : `${ec.ifTotalPrefix} ${tb.range} ${unitWord}`;
+        const fTop = fitFontText(ctx, condLine, tpW - 20, 13, 11, '500');
+        setFont(ctx, fTop.size, '500');
+        ctx.fillStyle = pal.textColor;
+        ctx.fillText(fTop.text, px + (tpW - ctx.measureText(fTop.text).width) / 2, tpY + 20);
+
+        const plPhrase = formatHousePlPhrase(tb.val, lang);
+        const fBot = fitFontText(ctx, plPhrase, tpW - 20, 19, 14, '700');
+        setFont(ctx, fBot.size, '700');
+        ctx.fillStyle = pal.numColor;
+        ctx.fillText(fBot.text, px + (tpW - ctx.measureText(fBot.text).width) / 2, tpY + 43);
       });
     }
 
+    // 6B. Column Header Row
+    const chY = tableBoxY + colHeaderOffset;
+    ctx.fillStyle = '#94A3B8';
+    setFont(ctx, 13, '700');
+    ctx.fillText(ec.axisResult, gx0 + 10, chY + 18);
+
+    if (hasColHeaders) {
+      colRanges.forEach((rangeStr, j) => {
+        const cx = gridX + j * (colW + colGap) + colW / 2;
+        const fitted = fitFontText(ctx, rangeStr, colW - 8, 20, 15, '700');
+        setFont(ctx, fitted.size, '700');
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(fitted.text, cx - ctx.measureText(fitted.text).width / 2, chY + 20);
+      });
+    }
+
+    // 6C. Matrix Rows & Cells
     const dreamKeySet = new Set(dreamCells.map((p) => `${p.r}_${p.c}`));
     const nightmareKeySet = new Set(nightmareCells.map((p) => `${p.r}_${p.c}`));
+    const startY = tableBoxY + gridRowsOffset;
 
     rowSpecs.forEach((row, i) => {
-      const y = gridStartY + i * (cellH + rowGap);
+      const y = startY + i * (cellH + rowGap);
 
-      // Row label box
-      drawRoundedRect(ctx, PAD_X, y, labelW, cellH, 12);
+      drawRoundedRect(ctx, gx0, y, lblW, cellH, 12);
       ctx.fillStyle = '#151F33';
       ctx.fill();
 
       if (row.line2) {
-        const f1 = fitFontText(ctx, row.line1, labelW - 28, 19, 14, '700');
+        const f1 = fitFontText(ctx, row.line1, lblW - 28, 19, 14, '700');
         setFont(ctx, f1.size, '700');
         ctx.fillStyle = '#F1F5F9';
-        ctx.fillText(f1.text, PAD_X + 16, y + (row.line2Muted ? 44 : 42));
+        ctx.fillText(f1.text, gx0 + 16, y + (row.line2Muted ? 42 : 40));
 
         const f2 = fitFontText(
           ctx,
           row.line2,
-          labelW - 28,
+          lblW - 28,
           row.line2Muted ? 14 : 18,
           12,
           row.line2Muted ? '500' : '700'
         );
         setFont(ctx, f2.size, row.line2Muted ? '500' : '700');
         ctx.fillStyle = row.line2Muted ? '#94A3B8' : '#E2E8F0';
-        ctx.fillText(f2.text, PAD_X + 16, y + (row.line2Muted ? 68 : 68));
+        ctx.fillText(f2.text, gx0 + 16, y + 66);
       } else {
-        const f1 = fitFontText(ctx, row.line1, labelW - 28, 20, 14, '700');
+        const f1 = fitFontText(ctx, row.line1, lblW - 28, 19, 14, '700');
         setFont(ctx, f1.size, '700');
         ctx.fillStyle = '#F1F5F9';
-        ctx.fillText(f1.text, PAD_X + 16, y + cellH / 2 + 7);
+        ctx.fillText(f1.text, gx0 + 16, y + cellH / 2 + 7);
       }
 
-      // Data cells
       for (let j = 0; j < colCount; j++) {
         const cell = normCells[i]?.[j];
         const x = gridX + j * (colW + colGap);
@@ -1304,13 +1311,13 @@ export async function downloadMatchBookMapCard(
 
           if (isDream || isNightmare) {
             ctx.strokeStyle = '#FACC15';
-            ctx.lineWidth = 3.5;
+            ctx.lineWidth = 3.25;
             ctx.stroke();
 
             const tag = isDream ? ec.badgeDream : ec.badgeNightmare;
-            const fittedTag = fitFontText(ctx, tag, colW - 20, 13, 10, '700');
+            const fittedTag = fitFontText(ctx, tag, colW - 16, 12, 9, '700');
             setFont(ctx, fittedTag.size, '700');
-            const tagW = Math.min(colW - 8, ctx.measureText(fittedTag.text).width + 18);
+            const tagW = Math.min(colW - 6, ctx.measureText(fittedTag.text).width + 16);
             const tagH = 22;
             const tagX = x + (colW - tagW) / 2;
             const tagY = y - 11;
@@ -1325,196 +1332,162 @@ export async function downloadMatchBookMapCard(
             );
           }
 
-          const fittedNum = fitFontText(ctx, cell.dispText, colW - 16, 27, 20, '700');
+          const fittedNum = fitFontText(ctx, cell.dispText, colW - 14, 26, 19, '700');
           setFont(ctx, fittedNum.size, '700');
           ctx.fillStyle = '#FFFFFF';
           ctx.fillText(
             fittedNum.text,
             x + (colW - ctx.measureText(fittedNum.text).width) / 2,
-            y + cellH / 2 + (isDream || isNightmare ? 12 : 9)
+            y + cellH / 2 + (isDream || isNightmare ? 11 : 9)
           );
         }
       }
     });
+
+    // 6D. Bottom Margin Summary Bars with EXPLICIT House Profit / Loss label
+    if (hasBottomBars) {
+      const mbY = tableBoxY + botBarOffset;
+      const mbGap = 14;
+      const barCount = bottomBars.length;
+      const mbW = (iw - mbGap * (barCount - 1)) / barCount;
+
+      bottomBars.forEach((bar, idx) => {
+        const px = gx0 + idx * (mbW + mbGap);
+        const pal = boxPaletteBySign(bar.val);
+        drawRoundedRect(ctx, px, mbY, mbW, botBarH, 12);
+        ctx.fillStyle = pal.bg;
+        ctx.fill();
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1.75;
+        ctx.stroke();
+
+        const colon = lang === 'zh' ? '：' : ':';
+        const line1 = `${bar.cond}${colon}`;
+        const f1 = fitFontText(ctx, line1, mbW - 24, 15, 12, '500');
+        setFont(ctx, f1.size, '500');
+        ctx.fillStyle = pal.textColor;
+        ctx.fillText(f1.text, px + (mbW - ctx.measureText(f1.text).width) / 2, mbY + 24);
+
+        const line2 = formatHousePlPhrase(bar.val, lang);
+        const f2 = fitFontText(ctx, line2, mbW - 24, 20, 15, '700');
+        setFont(ctx, f2.size, '700');
+        ctx.fillStyle = pal.numColor;
+        ctx.fillText(f2.text, px + (mbW - ctx.measureText(f2.text).width) / 2, mbY + 50);
+      });
+    }
   }
 
-  // ==================== 8. BOTTOM MARGIN RESULT BARS (2 LINES EACH) ====================
-  if (hasBottomBars) {
-    const barGap = 14;
-    const barCount = bottomBars.length;
-    const barW = (CONTENT_W - barGap * (barCount - 1)) / barCount;
+  // ==================== 7. SECTION 2: BETTORS SIDE (CROWD vs MONEY) ====================
+  if (hasSplitsSec) {
+    const fSec2 = fitFontText(ctx, ec.sec2Title, CW, 16, 13, '700');
+    setFont(ctx, fSec2.size, '700');
+    ctx.fillStyle = '#7DD3FC';
+    ctx.fillText(fSec2.text, PAD + 2, sec2HeaderY + 16);
 
-    bottomBars.forEach((bar, idx) => {
-      const bx3 = PAD_X + idx * (barW + barGap);
-      const pal = boxPaletteBySign(bar.val);
-      drawRoundedRect(ctx, bx3, botBarY, barW, botBarH, 12);
-      ctx.fillStyle = pal.bg;
-      ctx.fill();
-      ctx.strokeStyle = pal.border;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      const colon = lang === 'zh' ? '：' : ':';
-      const line1 = `${bar.cond}${colon}`;
-      const f1 = fitFontText(ctx, line1, barW - 24, 17, 13, '500');
-      setFont(ctx, f1.size, '500');
-      ctx.fillStyle = '#CBD5E1';
-      ctx.fillText(f1.text, bx3 + (barW - ctx.measureText(f1.text).width) / 2, botBarY + 28);
-
-      const line2 = `${ec.houseLabel} ${formatExportMoneySigned(bar.val)}`;
-      const f2 = fitFontText(ctx, line2, barW - 24, 22, 16, '700');
-      setFont(ctx, f2.size, '700');
-      ctx.fillStyle = pal.numColor;
-      ctx.fillText(f2.text, bx3 + (barW - ctx.measureText(f2.text).width) / 2, botBarY + 57);
-    });
-  }
-
-  // ==================== 8B. BETTING SPLITS & FLOW DIRECTION ====================
-  if (hasSplitsCard) {
-    drawRoundedRect(ctx, PAD_X, splitsCardY, CONTENT_W, splitsCardH, 16);
-    ctx.fillStyle = '#111B2E';
+    drawRoundedRect(ctx, PAD, splitsBoxY, CW, splitsBoxH, 16);
+    ctx.fillStyle = '#0E1626';
     ctx.fill();
-    ctx.strokeStyle = '#26344E';
+    ctx.strokeStyle = '#243652';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    const innerPad = 20;
-    const innerX = PAD_X + innerPad;
-    const innerW = CONTENT_W - innerPad * 2;
-    let sy = splitsCardY + 28;
+    const spPad = 20;
+    const spX = PAD + spPad;
+    const spInnerW = CW - spPad * 2;
+    const spGap = 30;
+    const bothSplits = hasSpdSplit && hasTotSplit;
+    const colW = bothSplits ? (spInnerW - spGap) / 2 : spInnerW;
 
-    if (hasSpdSplit || hasTotSplit) {
-      ctx.fillStyle = '#94A3B8';
-      setFont(ctx, 15, '600');
-      ctx.fillText(ec.splitsTitle, innerX, sy);
-      sy += 16;
+    const drawSplitCol = (
+      cx: number,
+      cw: number,
+      colTitle: string,
+      leftLbl: string,
+      rightLbl: string,
+      betsPct: number | null,
+      moneyPct: number | null
+    ) => {
+      let cy = splitsBoxY + 32;
+      const ft = fitFontText(ctx, colTitle, cw, 18, 14, '700');
+      setFont(ctx, ft.size, '700');
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fillText(ft.text, cx, cy);
+      cy += 28;
 
-      const splitGap = 24;
-      const bothSplits = hasSpdSplit && hasTotSplit;
-      const colW = bothSplits ? (innerW - splitGap) / 2 : innerW;
+      const drawBarRow = (rowLabel: string, pct: number | null, fillHex: string) => {
+        const lp = pct !== null ? Math.round(pct) : null;
+        const rp = lp !== null ? 100 - lp : null;
+        const leftText = `${rowLabel}: ${leftLbl} ${lp !== null ? `(${lp}%)` : '—'}`;
+        const rightText = `${rightLbl} ${rp !== null ? `(${rp}%)` : '—'}`;
 
-      const drawSplitCol = (
-        cx: number,
-        cw: number,
-        colTitle: string,
-        leftLbl: string,
-        rightLbl: string,
-        betsPct: number | null,
-        moneyPct: number | null
-      ) => {
-        let cy = sy + 12;
-        const ft = fitFontText(ctx, colTitle, cw, 16, 13, '700');
-        setFont(ctx, ft.size, '700');
-        ctx.fillStyle = '#F1F5F9';
-        ctx.fillText(ft.text, cx, cy);
-        cy += 20;
+        setFont(ctx, 15, '500');
+        ctx.fillStyle = '#CBD5E1';
+        ctx.fillText(leftText, cx, cy);
+        const rw = ctx.measureText(rightText).width;
+        ctx.fillText(rightText, cx + cw - rw, cy);
 
-        const drawBarRow = (rowLabel: string, pct: number | null, fillHex: string) => {
-          const leftPct = pct !== null ? Math.round(pct) : null;
-          const rightPct = leftPct !== null ? 100 - leftPct : null;
-          const leftText = `${rowLabel}: ${leftLbl} ${leftPct !== null ? `${leftPct}%` : '—'}`;
-          const rightText = `${rightLbl} ${rightPct !== null ? `${rightPct}%` : '—'}`;
+        cy += 10;
+        const barH = 10;
+        drawRoundedRect(ctx, cx, cy, cw, barH, 5);
+        ctx.fillStyle = '#1E293B';
+        ctx.fill();
 
-          setFont(ctx, 14, '500');
-          ctx.fillStyle = '#CBD5E1';
-          ctx.fillText(leftText, cx, cy);
-          const rw = ctx.measureText(rightText).width;
-          ctx.fillText(rightText, cx + cw - rw, cy);
+        const ratio = lp !== null ? Math.max(0.02, Math.min(1, lp / 100)) : 0.5;
+        drawRoundedRect(ctx, cx, cy, Math.max(10, cw * ratio), barH, 5);
+        ctx.fillStyle = fillHex;
+        ctx.fill();
 
-          cy += 8;
-          const barH = 10;
-          drawRoundedRect(ctx, cx, cy, cw, barH, 5);
-          ctx.fillStyle = '#1E293B';
-          ctx.fill();
-
-          const ratio = leftPct !== null ? Math.max(0.02, Math.min(1, leftPct / 100)) : 0.5;
-          drawRoundedRect(ctx, cx, cy, Math.max(8, cw * ratio), barH, 5);
-          ctx.fillStyle = fillHex;
-          ctx.fill();
-
-          cy += barH + 18;
-        };
-
-        drawBarRow(ec.splitsTickets, betsPct, '#38BDF8');
-        drawBarRow(ec.splitsMoney, moneyPct, '#EAB308');
+        cy += barH + 22;
       };
 
-      let nextX = innerX;
-      if (hasSpdSplit) {
-        const spdColTitle = !Number.isNaN(spdNowNum)
-          ? formatPlainMarginCondition(lang, homeShort, spdNowNum)
-          : `${homeShort} vs ${awayShort}`;
-        drawSplitCol(nextX, colW, spdColTitle, homeShort, awayShort, spdBetsPct, spdMoneyPct);
-        nextX += colW + splitGap;
-      }
+      drawBarRow(ec.splitsPeople, betsPct, '#38BDF8');
+      drawBarRow(ec.splitsMoney, moneyPct, '#EAB308');
+    };
 
-      if (hasTotSplit) {
-        const totColTitle = !Number.isNaN(totNowNum)
-          ? lang === 'zh'
-            ? `${ec.totalPrefix} ${totNowNum}`
-            : `${ec.totalPrefix} ${totNowNum}`
-          : ec.chipTotal;
-        const leftTotLbl = !Number.isNaN(totNowNum)
-          ? isHalfLine(totNowNum)
-            ? formatPlainTotalBound('HIGH', totNowNum)
-            : `${ec.splitsHighWord} ${totNowNum}`
-          : ec.splitsHighWord;
-        const rightTotLbl = !Number.isNaN(totNowNum)
-          ? isHalfLine(totNowNum)
-            ? formatPlainTotalBound('LOW', totNowNum)
-            : `${ec.splitsLowWord} ${totNowNum}`
-          : ec.splitsLowWord;
-        drawSplitCol(nextX, colW, totColTitle, leftTotLbl, rightTotLbl, totBetsPct, totMoneyPct);
-      }
-
-      sy = splitsCardY + splitsCardH - 58;
-    } else {
-      sy = splitsCardY + 15;
+    let nextX = spX;
+    if (hasSpdSplit) {
+      const spdCond = !Number.isNaN(spdNowNum)
+        ? formatPlainMarginCondition(lang, homeShort, spdNowNum, true)
+        : `${homeShort} vs ${awayShort}`;
+      const spdColTitle = `${ec.splitsSpreadTitle} (${spdCond})`;
+      drawSplitCol(nextX, colW, spdColTitle, homeShort, awayShort, spdBetsPct, spdMoneyPct);
+      nextX += colW + spGap;
     }
 
-    if (flowDir) {
-      const stripH = 44;
-      drawRoundedRect(ctx, innerX, sy, innerW, stripH, 10);
-      ctx.fillStyle = hasActiveFlowDir ? 'rgba(212, 175, 55, 0.10)' : 'rgba(30, 41, 59, 0.7)';
-      ctx.fill();
-      ctx.strokeStyle = hasActiveFlowDir ? 'rgba(212, 175, 55, 0.45)' : '#334155';
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-
-      const sep = lang === 'zh' ? '：' : ': ';
-      const prefix = `${ec.flowDirLabel}${sep}`;
-      setFont(ctx, 16, '600');
-      const pw = ctx.measureText(prefix).width;
-      ctx.fillStyle = '#CBD5E1';
-      ctx.fillText(prefix, innerX + 16, sy + 28);
-
-      const fittedDir = fitFontText(
-        ctx,
-        flowDirDisplayText,
-        Math.max(120, innerW - 32 - pw),
-        18,
-        13,
-        '700'
-      );
-      setFont(ctx, fittedDir.size, '700');
-      ctx.fillStyle = hasActiveFlowDir ? '#EED278' : '#94A3B8';
-      ctx.fillText(fittedDir.text, innerX + 16 + pw, sy + 28);
+    if (hasTotSplit) {
+      const hasTotLine = !Number.isNaN(totNowNum);
+      const totColTitle = hasTotLine
+        ? lang === 'zh'
+          ? `${ec.splitsTotalTitle} (${ec.splitsLineWord} ${totNowNum}${ec.pointsWord})`
+          : `${ec.splitsTotalTitle} (${ec.splitsLineWord} ${totNowNum} ${ec.pointsWord})`
+        : ec.splitsTotalTitle;
+      const leftTotLbl = hasTotLine
+        ? lang === 'zh'
+          ? `${ec.splitsHighWord}${totNowNum}`
+          : `${ec.splitsHighWord} ${totNowNum}`
+        : ec.splitsHighWord;
+      const rightTotLbl = hasTotLine
+        ? lang === 'zh'
+          ? `${ec.splitsLowWord}${totNowNum}`
+          : `${ec.splitsLowWord} ${totNowNum}`
+        : ec.splitsLowWord;
+      drawSplitCol(nextX, colW, totColTitle, leftTotLbl, rightTotLbl, totBetsPct, totMoneyPct);
     }
   }
 
-  // ==================== 9. FOOTER ====================
-  const fDisc = fitFontText(ctx, ec.disclaimer, CONTENT_W, 14, 12, '500');
+  // ==================== 8. FOOTER ====================
+  const fDisc = fitFontText(ctx, ec.disclaimer, CW, 14, 12, '500');
   setFont(ctx, fDisc.size, '500');
   ctx.fillStyle = '#94A3B8';
-  ctx.fillText(fDisc.text, PAD_X + 2, footerY + 14);
+  ctx.fillText(fDisc.text, PAD + 2, footerY + 14);
 
   const brandFooter = `${DOMAIN_TEXT} · ${ec.brandLine}`;
-  const fBrand = fitFontText(ctx, brandFooter, CONTENT_W, 15, 12, '600');
+  const fBrand = fitFontText(ctx, brandFooter, CW, 15, 12, '600');
   setFont(ctx, fBrand.size, '600');
   ctx.fillStyle = '#64748B';
-  ctx.fillText(fBrand.text, PAD_X + 2, footerY + 40);
+  ctx.fillText(fBrand.text, PAD + 2, footerY + 38);
 
-  // Unique timestamped filename so mobile NEVER prompts to overwrite!
+  // Unique timestamped filename so mobile never prompts to overwrite
   const now = new Date();
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(

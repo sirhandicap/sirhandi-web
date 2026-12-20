@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
+  Check,
   ChevronUp,
+  Copy,
   Clock,
   Crown,
   Eye,
@@ -598,10 +600,32 @@ function MatchCard({
   const r = match.result_data || {};
   const isLocked = Boolean(match.is_locked) || !v;
 
+  const [copied, setCopied] = useState(false);
+
   const isSoccer = match.sport === 'SOCCER';
   const homeFull = formatTeamFull(match.sport, match.home_team);
   const awayFull = formatTeamFull(match.sport, match.away_team);
   const matchupTitle = isSoccer ? `${homeFull} vs ${awayFull}` : `${awayFull} @ ${homeFull}`;
+
+  const handleCardHeaderClick = () => {
+    // Nếu người dùng vừa kéo/nhấn giữ bôi đen để copy tên đội thì không đóng/mở thẻ
+    if (typeof window !== 'undefined') {
+      const sel = window.getSelection()?.toString() || '';
+      if (sel.trim().length > 0) return;
+    }
+    onToggle();
+  };
+
+  const handleCopyMatchup = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(matchupTitle);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore clipboard permission errors
+    }
+  };
 
   const refOdds = t.odds_1x || t.odds_pin || null;
   const refO25 = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
@@ -614,10 +638,17 @@ function MatchCard({
 
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-800/90 bg-panel/95 transition hover:border-slate-700">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="w-full px-4 py-4 text-left sm:px-5"
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleCardHeaderClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="w-full cursor-pointer px-4 py-4 text-left sm:px-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 sm:text-sm">
@@ -654,10 +685,33 @@ function MatchCard({
         </div>
 
         <div className="mt-2.5 flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-white sm:text-xl">
-              {matchupTitle}
-            </h2>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2
+                className="select-text cursor-text text-base font-bold text-white sm:text-xl"
+                onClick={(e) => {
+                  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+                  if (sel && sel.trim().length > 0) e.stopPropagation();
+                }}
+              >
+                {matchupTitle}
+              </h2>
+              <button
+                type="button"
+                onClick={(e) => void handleCopyMatchup(e)}
+                title={tr(lang, 'copyMatchTitle')}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700/80 bg-obsidian/80 px-1.5 py-1 text-[11px] font-medium text-slate-400 transition hover:border-gold/50 hover:text-goldSoft"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span className="text-emerald-300">{tr(lang, 'copiedLabel')}</span>
+                  </>
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+            </div>
             {r.score_ft && (
               <p className="mt-1 text-sm font-semibold text-goldSoft">
                 FT: {r.score_ft}
@@ -735,7 +789,7 @@ function MatchCard({
             </span>
           ) : null}
         </div>
-      </button>
+      </div>
 
       {/* VIP / DATA LAYER */}
       {isOpen && (
