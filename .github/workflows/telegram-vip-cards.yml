@@ -67,9 +67,13 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Kho lưu trữ riêng (nhận song song bản KHÔNG khóa lưu/chuyển tiếp; để trống nếu không dùng)
+          TELEGRAM_ARCHIVE_CHAT_ID: ${{ secrets.TELEGRAM_ARCHIVE_CHAT_ID }}
           # Tùy chọn: nếu dùng Supergroup chia Topic theo môn thì thêm các Secret bên dưới
           TELEGRAM_THREAD_NBA: ${{ secrets.TELEGRAM_THREAD_NBA }}
           TELEGRAM_THREAD_NFL: ${{ secrets.TELEGRAM_THREAD_NFL }}
+          TELEGRAM_ARCHIVE_THREAD_NBA: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_NBA }}
+          TELEGRAM_ARCHIVE_THREAD_NFL: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_NFL }}
           # Chỉ chạy NBA & NFL (đã bỏ SOCCER)
           ALLOWED_SPORTS: 'NBA,NFL'
           # Bật chống forward & lưu ảnh trên Telegram VIP Channel
