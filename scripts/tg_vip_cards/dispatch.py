@@ -1,9 +1,8 @@
 """
 Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese).
-Optimized for NBA & NFL only (SOCCER excluded):
-- Runs every 15 minutes during NBA/NFL active hours (16:00-03:59 UTC = 23:10-10:55 VN)
-- Captures the tightest pre-game snapshot right at T-30 to T-15 minutes before kickoff
-- Handles multi-game slates (e.g. 8 NFL games at 01:00 VN) with Telegram 429 retry protection
+Optimized for NBA & NFL only (SOCCER excluded) with 2 report checkpoints per game:
+  - Stage T60 (Báo cáo sớm ~60 phút trước trận): window T-68..T-46m -> saved in tg_dispatches as lang='vi_t60'
+  - Stage T5  (Chốt cuối sát giờ bóng lăn):      window T-15..T+3m  -> saved in tg_dispatches as lang='vi_t5'
 """
 from __future__ import annotations
 
@@ -19,9 +18,26 @@ import requests
 from render_card import render_vip_card_vi
 from rules import evaluate_money_flow_rules, parse_line_num
 
-LANG = "vi"
+LANG_BASE = "vi"
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_LOGO = os.path.join(REPO_ROOT, "public", "logo.png")
+
+STAGE_META: Dict[str, Dict[str, str]] = {
+    "T60": {
+        "db_lang": f"{LANG_BASE}_t60",
+        "card_badge": "Báo cáo T-60",
+        "caption_tag": "📊 <b>[T-60]</b>",
+        "caption_footer": "⏱ Báo cáo sớm trước trận (~60p) · Sir Handicap VIP",
+        "file_tag": "T60",
+    },
+    "T5": {
+        "db_lang": f"{LANG_BASE}_t5",
+        "card_badge": "Chốt T-5",
+        "caption_tag": "🔒 <b>[CHỐT T-5]</b>",
+        "caption_footer": "🔒 Snapshot chốt sát giờ bóng lăn · Sir Handicap VIP",
+        "file_tag": "T5",
+    },
+}
 
 
 def env_str(name: str, default: str = "") -> str:
@@ -65,11 +81,10 @@ def supabase_headers(secret_key: str) -> Dict[str, str]:
 
 def fetch_supabase_data(
     supa_url: str, secret_key: str, now_utc: datetime
-) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Set[str]]:
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Set[str]]]:
     base = supa_url.rstrip("/") + "/rest/v1"
     headers = supabase_headers(secret_key)
 
-    # Fetch upcoming & recent NBA/NFL matches (from 6h ago up to 48h ahead)
     since_iso = (now_utc - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
     r_m = requests.get(
         f"{base}/matches",
@@ -100,35 +115,43 @@ def fetch_supabase_data(
     r_bm.raise_for_status()
     bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
 
-    # Fetch already-dispatched match keys for lang='vi'
-    sent_keys: Set[str] = set()
+    # Fetch already-dispatched match keys per stage (vi_t60 & vi_t5)
+    sent_by_stage: Dict[str, Set[str]] = {"T60": set(), "T5": set()}
     r_sent = requests.get(
         f"{base}/tg_dispatches",
         headers=headers,
         params={
-            "select": "match_key",
-            "lang": f"eq.{LANG}",
-            "limit": "1000",
+            "select": "match_key,lang",
+            "lang": f"in.({STAGE_META['T60']['db_lang']},{STAGE_META['T5']['db_lang']})",
+            "limit": "2000",
             "order": "sent_at.desc",
         },
         timeout=20,
     )
     if r_sent.status_code == 200:
-        sent_keys = {row["match_key"] for row in (r_sent.json() or []) if row.get("match_key")}
+        for row in r_sent.json() or []:
+            mk = row.get("match_key")
+            lg = row.get("lang")
+            if not mk:
+                continue
+            if lg == STAGE_META["T60"]["db_lang"]:
+                sent_by_stage["T60"].add(mk)
+            elif lg == STAGE_META["T5"]["db_lang"]:
+                sent_by_stage["T5"].add(mk)
     else:
         print(
-            f"[WARN] Could not read tg_dispatches (HTTP {r_sent.status_code}): {r_sent.text[:200]}. "
-            "Have you executed supabase/tg_dispatches.sql?",
+            f"[WARN] Could not read tg_dispatches (HTTP {r_sent.status_code}): {r_sent.text[:200]}.",
             file=sys.stderr,
         )
 
-    return matches, bm_by_key, sent_keys
+    return matches, bm_by_key, sent_by_stage
 
 
 def record_dispatch(
     supa_url: str,
     secret_key: str,
     match_key: str,
+    stage: str,
     sport: str,
     channel_id: str,
     message_id: Optional[int],
@@ -142,7 +165,7 @@ def record_dispatch(
     }
     payload = {
         "match_key": match_key,
-        "lang": LANG,
+        "lang": STAGE_META[stage]["db_lang"],
         "sport": sport,
         "channel_id": str(channel_id),
         "message_id": message_id,
@@ -152,20 +175,21 @@ def record_dispatch(
     }
     r = requests.post(f"{base}/tg_dispatches", headers=headers, json=payload, timeout=15)
     if r.status_code not in (200, 201, 204):
-        print(f"[WARN] Failed recording dispatch for {match_key}: {r.status_code} {r.text[:200]}", file=sys.stderr)
+        print(f"[WARN] Failed recording {stage} dispatch for {match_key}: {r.status_code} {r.text[:200]}", file=sys.stderr)
 
 
-def build_caption_vi(meta: Dict[str, Any]) -> str:
+def build_caption_vi(meta: Dict[str, Any], stage: str) -> str:
+    st = STAGE_META[stage]
     icon = "🏀" if meta["sport"] == "NBA" else "🏈"
     lines = [
-        f"{icon} <b>{meta['match_title']}</b>",
+        f"{st['caption_tag']} {icon} <b>{meta['match_title']}</b>",
         f"⏰ {meta['kickoff_vn']}",
     ]
     if meta.get("house_needs"):
         lines.append(f"🏦 Phe Chị cái muốn: <b>{meta['house_needs']}</b>")
     if meta.get("shark_pick"):
         lines.append(f"🦈 Dòng tiền cá mập chọn: <b>{meta['shark_pick']}</b>")
-    lines.append("🔒 Snapshot chốt trước trận · Sir Handicap VIP")
+    lines.append(st["caption_footer"])
     return "\n".join(lines)
 
 
@@ -234,7 +258,6 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
     pre_g4 = (pre_snap.get("grid_4x4") or {}) if isinstance(pre_snap, dict) else None
     home_up = str(match.get("home_team") or "").strip().upper()
 
-    # Only flag as live-contaminated if game has started, no pregame_snapshot exists, AND book_map was overwritten after kickoff
     data_overwritten_live = bool(
         has_started
         and not isinstance(pre_snap, dict)
@@ -276,13 +299,16 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards to Telegram (VI).")
+    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-60 & T-5) to Telegram (VI).")
     parser.add_argument("--dry-run", action="store_true", help="Render cards to out_cards/ without sending to Telegram.")
+    parser.add_argument("--stage", choices=["T60", "T5"], default=None, help="Force a specific stage (T60 or T5) when testing.")
     parser.add_argument("--force-match-key", default="", help="Render/send a specific match_key immediately.")
     parser.add_argument("--test-latest-n", type=int, default=0, help="Send/render next N upcoming matches ignoring time window.")
     parser.add_argument("--sports", default="", help="Comma-separated sports filter (default: NBA,NFL).")
-    parser.add_argument("--window-min", type=int, default=env_int("WINDOW_MIN_MINUTES", -5))
-    parser.add_argument("--window-max", type=int, default=env_int("WINDOW_MAX_MINUTES", 30))
+    parser.add_argument("--t60-min", type=int, default=env_int("T60_WINDOW_MIN", 46))
+    parser.add_argument("--t60-max", type=int, default=env_int("T60_WINDOW_MAX", 68))
+    parser.add_argument("--t5-min", type=int, default=env_int("T5_WINDOW_MIN", -3))
+    parser.add_argument("--t5-max", type=int, default=env_int("T5_WINDOW_MAX", 15))
     parser.add_argument("--min-stake", type=float, default=float(env_str("MIN_STAKE_USD", "0") or 0))
     args = parser.parse_args()
 
@@ -296,7 +322,6 @@ def main() -> int:
     force_key = args.force_match_key.strip() or env_str("FORCE_MATCH_KEY", "")
     test_n = args.test_latest_n or env_int("TEST_LATEST_N", 0)
     sports_raw = args.sports.strip() or env_str("ALLOWED_SPORTS", "NBA,NFL")
-    # Enforce NBA/NFL only (SOCCER disabled)
     allowed_sports = {s.strip().upper() for s in sports_raw.split(",") if s.strip().upper() in ("NBA", "NFL")}
     if not allowed_sports:
         allowed_sports = {"NBA", "NFL"}
@@ -310,19 +335,28 @@ def main() -> int:
 
     now_utc = datetime.now(timezone.utc)
     print(
-        f"[INFO] Starting VIP Card Dispatch (VI) at {now_utc.isoformat()} | "
-        f"dry_run={dry_run} | sports={sorted(allowed_sports)} | window=T-{args.window_max}..T{-args.window_min:+d}m"
+        f"[INFO] Starting VIP Card Dispatch (VI) at {now_utc.isoformat()} | dry_run={dry_run} | "
+        f"sports={sorted(allowed_sports)} | T60=T-{args.t60_max}..T-{args.t60_min}m | "
+        f"T5=T-{args.t5_max}..T{-args.t5_min:+d}m"
     )
 
-    matches, bm_by_key, sent_keys = fetch_supabase_data(supa_url, supa_secret, now_utc)
+    matches, bm_by_key, sent_by_stage = fetch_supabase_data(supa_url, supa_secret, now_utc)
     candidates = [m for m in matches if m.get("match_key") in bm_by_key]
-    print(f"[INFO] Loaded {len(matches)} NBA/NFL matches, {len(bm_by_key)} book_maps, {len(sent_keys)} already sent.")
+    print(
+        f"[INFO] Loaded {len(matches)} NBA/NFL matches, {len(bm_by_key)} book_maps, "
+        f"sent(T60={len(sent_by_stage['T60'])}, T5={len(sent_by_stage['T5'])})."
+    )
 
-    selected: List[Dict[str, Any]] = []
+    # Queue of (stage, match_dict)
+    jobs: List[Tuple[str, Dict[str, Any]]] = []
+    manual_stage = args.stage or "T60"
+
     if force_key:
-        selected = [m for m in candidates if m["match_key"] == force_key]
-        if not selected:
+        matched = [m for m in candidates if m["match_key"] == force_key]
+        if not matched:
             print(f"[WARN] force_match_key={force_key} not found with NBA/NFL Book Map data.")
+        else:
+            jobs = [(manual_stage, m) for m in matched]
     elif test_n > 0:
         upcoming = []
         for m in candidates:
@@ -332,14 +366,13 @@ def main() -> int:
             ko_dt = parse_iso_utc(m.get("kickoff_at"))
             if ko_dt and ko_dt >= now_utc:
                 upcoming.append(m)
-        selected = upcoming[:test_n]
+        jobs = [(manual_stage, m) for m in upcoming[:test_n]]
     else:
+        stages_to_check = [args.stage] if args.stage else ["T5", "T60"]
         for m in candidates:
             key = m["match_key"]
             sp = str(m.get("sport") or "").upper()
             if sp not in allowed_sports:
-                continue
-            if key in sent_keys:
                 continue
             stake = float(bm_by_key[key].get("total_stake_usd") or 0)
             if stake < args.min_stake:
@@ -348,30 +381,50 @@ def main() -> int:
             if not ko_dt:
                 continue
             mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
-            if args.window_min <= mins_to_ko <= args.window_max:
-                selected.append(m)
 
-    if not selected:
-        print("[INFO] No eligible NBA/NFL matches to dispatch in this run.")
+            if "T5" in stages_to_check and key not in sent_by_stage["T5"]:
+                if args.t5_min <= mins_to_ko <= args.t5_max:
+                    jobs.append(("T5", m))
+                    continue
+
+            if "T60" in stages_to_check and key not in sent_by_stage["T60"]:
+                if args.t60_min <= mins_to_ko <= args.t60_max:
+                    jobs.append(("T60", m))
+
+    if not jobs:
+        print("[INFO] No eligible NBA/NFL matches for T-60 or T-5 in this run.")
         return 0
 
-    # Sort multi-game slates by kickoff time, then highest market volume first
-    selected.sort(key=lambda m: (m.get("kickoff_at") or "", -float(bm_by_key[m["match_key"]].get("total_stake_usd") or 0)))
+    # Priority: T5 (imminent kickoff) first, then kickoff time, then highest market volume
+    jobs.sort(
+        key=lambda item: (
+            0 if item[0] == "T5" else 1,
+            item[1].get("kickoff_at") or "",
+            -float(bm_by_key[item[1]["match_key"]].get("total_stake_usd") or 0),
+        )
+    )
 
     out_dir = os.path.join(REPO_ROOT, "out_cards")
     if dry_run:
         os.makedirs(out_dir, exist_ok=True)
 
-    pause_sec = 2.0 if len(selected) >= 5 else 1.2
+    pause_sec = 2.0 if len(jobs) >= 5 else 1.2
     sent_count = 0
 
-    for idx, m in enumerate(selected):
+    for idx, (stage, m) in enumerate(jobs):
         key = m["match_key"]
         bm = bm_by_key[key]
+        st = STAGE_META[stage]
         flow_dir = compute_flow_direction(m, bm, now_utc)
-        png_bytes, meta = render_vip_card_vi(m, bm, flow_direction=flow_dir, logo_path=DEFAULT_LOGO)
+        png_bytes, meta = render_vip_card_vi(
+            m,
+            bm,
+            flow_direction=flow_dir,
+            logo_path=DEFAULT_LOGO,
+            stage_badge=st["card_badge"],
+        )
         stamp = now_utc.strftime("%Y%m%d-%H%M")
-        fname = f"SirHandicap_{key}_{LANG}_{stamp}.png"
+        fname = f"SirHandicap_{key}_{LANG_BASE}_{st['file_tag']}_{stamp}.png"
 
         upd_dt = parse_iso_utc(bm.get("updated_at"))
         age_min = int((now_utc - upd_dt).total_seconds() // 60) if upd_dt else -1
@@ -381,11 +434,11 @@ def main() -> int:
             out_path = os.path.join(out_dir, fname)
             with open(out_path, "wb") as f:
                 f.write(png_bytes)
-            print(f"[DRY-RUN] Rendered {fname} ({len(png_bytes)} B, {age_note}) -> {meta['match_title']}")
+            print(f"[DRY-RUN][{stage}] Rendered {fname} ({len(png_bytes)} B, {age_note}) -> {meta['match_title']}")
             sent_count += 1
             continue
 
-        caption = build_caption_vi(meta)
+        caption = build_caption_vi(meta, stage)
         thread_id = resolve_thread_id(meta["sport"])
         msg_id = send_telegram_photo(
             bot_token=tg_token,
@@ -401,18 +454,19 @@ def main() -> int:
                 supa_url=supa_url,
                 secret_key=supa_secret,
                 match_key=key,
+                stage=stage,
                 sport=meta["sport"],
                 channel_id=tg_chat_id,
                 message_id=msg_id,
                 stake_usd=meta["total_stake_usd"],
                 kickoff_at=m.get("kickoff_at"),
             )
-        print(f"[SENT] {key} -> chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
+        print(f"[SENT][{stage}] {key} -> chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
         sent_count += 1
-        if idx < len(selected) - 1:
+        if idx < len(jobs) - 1:
             time.sleep(pause_sec)
 
-    print(f"[DONE] Processed {sent_count}/{len(selected)} NBA/NFL cards successfully.")
+    print(f"[DONE] Processed {sent_count}/{len(jobs)} NBA/NFL cards successfully.")
     return 0
 
 

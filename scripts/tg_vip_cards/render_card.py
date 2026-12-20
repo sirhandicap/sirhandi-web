@@ -475,6 +475,7 @@ def render_vip_card_vi(
     book_map: Dict[str, Any],
     flow_direction: Optional[Dict[str, Any]] = None,
     logo_path: Optional[str] = None,
+    stage_badge: str = "Trước trận",
 ) -> Tuple[bytes, Dict[str, Any]]:
     """
     Renders a Vietnamese VIP Snapshot PNG card.
@@ -797,7 +798,7 @@ def render_vip_card_vi(
     sub_right = brand_x + text_width(draw, sub_str, 17, False)
 
     sport_lbl = "Bóng đá" if is_soccer else sport
-    badge_parts = [sport_lbl, "Trước trận"]
+    badge_parts = [sport_lbl, stage_badge or "Trước trận"]
     if total_stake > 0:
         badge_parts.append(fmt_money_unsigned(total_stake))
     badge_raw = " · ".join(badge_parts)
