@@ -2,10 +2,11 @@ name: Telegram VIP Snapshot Cards (VI)
 
 on:
   schedule:
-    # Chạy 30 phút/lần vào phút :05 và :35 (48 lượt/ngày = ~1,440 phút/tháng,
-    # nằm gọn trong hạn mức 2,000 phút miễn phí/tháng của GitHub Private Repo
-    # và bắt đúng mốc T-25 đến T-35 trước các trận mở lúc :00 / :10 / :30 / :40)
-    - cron: '5,35 * * * *'
+    # Chỉ chạy trong khung giờ có NBA & NFL: 16:00–23:59 và 00:00–03:59 UTC
+    # (= 23:10 đêm đến 10:55 sáng giờ VN), tần suất 15 phút/lần vào phút :10, :25, :40, :55
+    # -> 12 giờ/ngày × 4 lượt = 48 lượt/ngày (~1,440 phút/tháng, nằm gọn trong 2,000 phút miễn phí)
+    # -> Chốt ảnh sát giờ bóng lăn (T-30 đến T-15 phút) và tránh nghẽn hàng đợi GitHub ở mốc :00/:30
+    - cron: '10,25,40,55 16-23,0-3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -13,7 +14,7 @@ on:
         type: boolean
         default: true
       test_latest_n:
-        description: 'Lấy thử N trận sắp đá gần nhất (bỏ qua cửa sổ giờ đá, 0 = dùng cửa sổ chuẩn)'
+        description: 'Lấy thử N trận NBA/NFL sắp đá gần nhất (0 = dùng cửa sổ chuẩn T-30..T-0)'
         type: string
         default: '2'
       force_match_key:
@@ -21,9 +22,9 @@ on:
         type: string
         default: ''
       sports:
-        description: 'Môn áp dụng (VD: NBA,NFL,SOCCER hoặc NBA,NFL)'
+        description: 'Môn áp dụng (mặc định chỉ NBA,NFL)'
         type: string
-        default: 'NBA,NFL,SOCCER'
+        default: 'NBA,NFL'
 
 concurrency:
   group: telegram-vip-cards-vi
@@ -60,12 +61,13 @@ jobs:
           # Tùy chọn: nếu dùng Supergroup chia Topic theo môn thì thêm các Secret bên dưới
           TELEGRAM_THREAD_NBA: ${{ secrets.TELEGRAM_THREAD_NBA }}
           TELEGRAM_THREAD_NFL: ${{ secrets.TELEGRAM_THREAD_NFL }}
-          TELEGRAM_THREAD_SOCCER: ${{ secrets.TELEGRAM_THREAD_SOCCER }}
-          # Mặc định bật chống forward & lưu ảnh trên Telegram VIP Channel
+          # Mặc định CHỈ chạy NBA & NFL (đã bỏ SOCCER)
+          ALLOWED_SPORTS: 'NBA,NFL'
+          # Bật chống forward & lưu ảnh trên Telegram VIP Channel
           TG_PROTECT_CONTENT: 'true'
-          # Cửa sổ chốt cuối trước giờ bóng lăn (phút): T-45 đến T-0
-          WINDOW_MIN_MINUTES: '0'
-          WINDOW_MAX_MINUTES: '45'
+          # Cửa sổ chốt cuối sát giờ bóng lăn: T-30 phút đến T+5 phút (đệm chống trễ cron GitHub)
+          WINDOW_MIN_MINUTES: '-5'
+          WINDOW_MAX_MINUTES: '30'
           MIN_STAKE_USD: '0'
         run: |
           ARGS=""
