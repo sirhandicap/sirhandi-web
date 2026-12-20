@@ -2,21 +2,31 @@ name: Telegram VIP Snapshot Cards (VI)
 
 on:
   schedule:
-    # Chỉ chạy trong khung giờ có NBA & NFL: 16:00–23:59 và 00:00–03:59 UTC
-    # (= 23:10 đêm đến 10:55 sáng giờ VN), tần suất 15 phút/lần vào phút :10, :25, :40, :55
-    # -> 12 giờ/ngày × 4 lượt = 48 lượt/ngày (~1,440 phút/tháng, nằm gọn trong 2,000 phút miễn phí)
-    # -> Chốt ảnh sát giờ bóng lăn (T-30 đến T-15 phút) và tránh nghẽn hàng đợi GitHub ở mốc :00/:30
-    - cron: '10,25,40,55 16-23,0-3 * * *'
+    # Chỉ chạy trong khung giờ có NBA & NFL: 15:00–23:59 và 00:00–03:59 UTC
+    # (= 22:10 tối đến 10:55 sáng giờ VN), tần suất 15 phút/lần vào phút :10, :25, :40, :55
+    # -> 13 giờ/ngày × 4 lượt = 52 lượt/ngày (~1,560 phút/tháng, nằm gọn trong 2,000 phút miễn phí)
+    # -> Đảm bảo gửi đủ 2 đợt báo cáo cho mọi trận NBA/NFL:
+    #    • Đợt 1 (T-60): báo cáo sớm trước trận ~1 giờ (cửa sổ T-68 đến T-46 phút)
+    #    • Đợt 2 (T-5):  chốt cuối sát giờ bóng lăn (cửa sổ T-15 đến T+3 phút)
+    - cron: '10,25,40,55 15-23,0-3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
         description: 'Chạy thử (tạo ảnh lưu Artifact, KHÔNG gửi lên Telegram)'
         type: boolean
         default: true
+      stage:
+        description: 'Mốc báo cáo test (auto = chạy cả T-60 & T-5 theo giờ, hoặc chọn T60 / T5)'
+        type: choice
+        default: 'auto'
+        options:
+          - auto
+          - T60
+          - T5
       test_latest_n:
-        description: 'Lấy thử N trận NBA/NFL sắp đá gần nhất (0 = dùng cửa sổ chuẩn T-30..T-0)'
+        description: 'Lấy thử N trận NBA/NFL sắp đá gần nhất (0 = dùng cửa sổ chuẩn T-60 & T-5)'
         type: string
-        default: '2'
+        default: '1'
       force_match_key:
         description: 'Hoặc nhập đúng 1 match_key cụ thể để xuất/gửi ngay (để trống nếu không dùng)'
         type: string
@@ -61,19 +71,26 @@ jobs:
           # Tùy chọn: nếu dùng Supergroup chia Topic theo môn thì thêm các Secret bên dưới
           TELEGRAM_THREAD_NBA: ${{ secrets.TELEGRAM_THREAD_NBA }}
           TELEGRAM_THREAD_NFL: ${{ secrets.TELEGRAM_THREAD_NFL }}
-          # Mặc định CHỈ chạy NBA & NFL (đã bỏ SOCCER)
+          # Chỉ chạy NBA & NFL (đã bỏ SOCCER)
           ALLOWED_SPORTS: 'NBA,NFL'
           # Bật chống forward & lưu ảnh trên Telegram VIP Channel
           TG_PROTECT_CONTENT: 'true'
-          # Cửa sổ chốt cuối sát giờ bóng lăn: T-30 phút đến T+5 phút (đệm chống trễ cron GitHub)
-          WINDOW_MIN_MINUTES: '-5'
-          WINDOW_MAX_MINUTES: '30'
+          # 2 cửa sổ báo cáo tự động:
+          # Đợt 1 (T-60): 46–68 phút trước giờ bóng lăn
+          T60_WINDOW_MIN: '46'
+          T60_WINDOW_MAX: '68'
+          # Đợt 2 (T-5): 15 phút trước đến 3 phút sau mốc giờ đá (đệm chống trễ cron GitHub)
+          T5_WINDOW_MIN: '-3'
+          T5_WINDOW_MAX: '15'
           MIN_STAKE_USD: '0'
         run: |
           ARGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
               ARGS="$ARGS --dry-run"
+            fi
+            if [ -n "${{ github.event.inputs.stage }}" ] && [ "${{ github.event.inputs.stage }}" != "auto" ]; then
+              ARGS="$ARGS --stage ${{ github.event.inputs.stage }}"
             fi
             if [ -n "${{ github.event.inputs.test_latest_n }}" ] && [ "${{ github.event.inputs.test_latest_n }}" != "0" ]; then
               ARGS="$ARGS --test-latest-n ${{ github.event.inputs.test_latest_n }}"
