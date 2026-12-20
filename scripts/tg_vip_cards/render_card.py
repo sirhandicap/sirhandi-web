@@ -499,6 +499,7 @@ def render_vip_card_vi(
     )
     updated_iso = (
         (pre_snap.get("captured_at") if isinstance(pre_snap, dict) else None)
+        or summary.get("synced_at")
         or book_map.get("updated_at")
     )
 

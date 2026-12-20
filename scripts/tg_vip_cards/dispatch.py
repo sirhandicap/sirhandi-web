@@ -250,20 +250,24 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
     raw_m2d = bm.get("matrix_2d") or {}
 
     ko_dt = parse_iso_utc(match.get("kickoff_at"))
-    bm_upd_dt = parse_iso_utc(bm.get("updated_at"))
-    has_started = bool(ko_dt and now_utc >= ko_dt)
+    bm_upd_dt = parse_iso_utc(raw_sum.get("synced_at") or bm.get("updated_at"))
+    match_status = str(match.get("status") or "").strip().upper()
+    summary_is_live = bool(raw_sum.get("is_live") is True)
+    has_started = bool((ko_dt and now_utc >= ko_dt) or summary_is_live or match_status == "LIVE_OR_DONE")
 
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
     pre_sum = (pre_snap.get("summary") or {}) if isinstance(pre_snap, dict) else {}
     pre_g4 = (pre_snap.get("grid_4x4") or {}) if isinstance(pre_snap, dict) else None
     home_up = str(match.get("home_team") or "").strip().upper()
 
+    # Guardrail #1: nếu trận đã bắt đầu mà không có pregame_snapshot và dữ liệu đã bị ghi đè live
     data_overwritten_live = bool(
         has_started
         and not isinstance(pre_snap, dict)
-        and ko_dt is not None
-        and bm_upd_dt is not None
-        and bm_upd_dt > ko_dt
+        and (
+            summary_is_live
+            or (ko_dt is not None and bm_upd_dt is not None and bm_upd_dt > ko_dt)
+        )
     )
 
     frozen_spd_now = teaser.get("spd_now")
@@ -426,9 +430,11 @@ def main() -> int:
         stamp = now_utc.strftime("%Y%m%d-%H%M")
         fname = f"SirHandicap_{key}_{LANG_BASE}_{st['file_tag']}_{stamp}.png"
 
-        upd_dt = parse_iso_utc(bm.get("updated_at"))
+        bm_sum = bm.get("summary") or {}
+        upd_dt = parse_iso_utc(bm_sum.get("synced_at") or bm.get("updated_at"))
         age_min = int((now_utc - upd_dt).total_seconds() // 60) if upd_dt else -1
-        age_note = f"data_age={age_min}m" if age_min >= 0 else "data_age=unknown"
+        live_flag = "live" if bm_sum.get("is_live") is True else "pre"
+        age_note = f"data_age={age_min}m,{live_flag}" if age_min >= 0 else f"data_age=unknown,{live_flag}"
 
         if dry_run:
             out_path = os.path.join(out_dir, fname)
