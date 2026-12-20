@@ -1,0 +1,95 @@
+name: Telegram VIP Snapshot Cards (VI)
+
+on:
+  schedule:
+    # Chạy 30 phút/lần vào phút :05 và :35 (48 lượt/ngày = ~1,440 phút/tháng,
+    # nằm gọn trong hạn mức 2,000 phút miễn phí/tháng của GitHub Private Repo
+    # và bắt đúng mốc T-25 đến T-35 trước các trận mở lúc :00 / :10 / :30 / :40)
+    - cron: '5,35 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chạy thử (tạo ảnh lưu Artifact, KHÔNG gửi lên Telegram)'
+        type: boolean
+        default: true
+      test_latest_n:
+        description: 'Lấy thử N trận sắp đá gần nhất (bỏ qua cửa sổ giờ đá, 0 = dùng cửa sổ chuẩn)'
+        type: string
+        default: '2'
+      force_match_key:
+        description: 'Hoặc nhập đúng 1 match_key cụ thể để xuất/gửi ngay (để trống nếu không dùng)'
+        type: string
+        default: ''
+      sports:
+        description: 'Môn áp dụng (VD: NBA,NFL,SOCCER hoặc NBA,NFL)'
+        type: string
+        default: 'NBA,NFL,SOCCER'
+
+concurrency:
+  group: telegram-vip-cards-vi
+  cancel-in-progress: false
+
+jobs:
+  dispatch-vip-cards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'scripts/tg_vip_cards/requirements.txt'
+
+      - name: Install Vietnamese + Math fonts (Lato & DejaVu) & Python packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-lato fonts-dejavu-core
+          pip install -q -r scripts/tg_vip_cards/requirements.txt
+
+      - name: Run VIP Card Renderer & Telegram Dispatcher
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Tùy chọn: nếu dùng Supergroup chia Topic theo môn thì thêm các Secret bên dưới
+          TELEGRAM_THREAD_NBA: ${{ secrets.TELEGRAM_THREAD_NBA }}
+          TELEGRAM_THREAD_NFL: ${{ secrets.TELEGRAM_THREAD_NFL }}
+          TELEGRAM_THREAD_SOCCER: ${{ secrets.TELEGRAM_THREAD_SOCCER }}
+          # Mặc định bật chống forward & lưu ảnh trên Telegram VIP Channel
+          TG_PROTECT_CONTENT: 'true'
+          # Cửa sổ chốt cuối trước giờ bóng lăn (phút): T-45 đến T-0
+          WINDOW_MIN_MINUTES: '0'
+          WINDOW_MAX_MINUTES: '45'
+          MIN_STAKE_USD: '0'
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+              ARGS="$ARGS --dry-run"
+            fi
+            if [ -n "${{ github.event.inputs.test_latest_n }}" ] && [ "${{ github.event.inputs.test_latest_n }}" != "0" ]; then
+              ARGS="$ARGS --test-latest-n ${{ github.event.inputs.test_latest_n }}"
+            fi
+            if [ -n "${{ github.event.inputs.force_match_key }}" ]; then
+              ARGS="$ARGS --force-match-key ${{ github.event.inputs.force_match_key }}"
+            fi
+            if [ -n "${{ github.event.inputs.sports }}" ]; then
+              ARGS="$ARGS --sports ${{ github.event.inputs.sports }}"
+            fi
+          fi
+          python3 scripts/tg_vip_cards/dispatch.py $ARGS
+
+      - name: Upload preview PNGs (Dry Run only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vip-cards-preview-vi
+          path: out_cards/*.png
+          if-no-files-found: ignore
+          retention-days: 3
