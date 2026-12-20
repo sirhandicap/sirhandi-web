@@ -2,13 +2,12 @@ name: Telegram VIP Snapshot Cards (VI)
 
 on:
   schedule:
-    # Chỉ chạy trong khung giờ có NBA & NFL: 15:00–23:59 và 00:00–03:59 UTC
-    # (= 22:10 tối đến 10:55 sáng giờ VN), tần suất 15 phút/lần vào phút :10, :25, :40, :55
-    # -> 13 giờ/ngày × 4 lượt = 52 lượt/ngày (~1,560 phút/tháng, nằm gọn trong 2,000 phút miễn phí)
-    # -> Đảm bảo gửi đủ 2 đợt báo cáo cho mọi trận NBA/NFL:
-    #    • Đợt 1 (T-60): báo cáo sớm trước trận ~1 giờ (cửa sổ T-68 đến T-46 phút)
-    #    • Đợt 2 (T-5):  chốt cuối sát giờ bóng lăn (cửa sổ T-15 đến T+3 phút)
-    - cron: '10,25,40,55 15-23,0-3 * * *'
+    # Cron dự phòng 30 phút/lần trong khung giờ NBA & NFL (15:00–03:59 UTC = 22:25–10:55 giờ VN)
+    # Luồng chính đã do Quant_Master_Hub (Vip_Scheduler.gs) kích hoạt trực tiếp qua workflow_dispatch
+    # ngay sau khi đẩy Supabase ở T-63 & T-8 (~300–480p/tháng).
+    # Cron dự phòng 30p = 26 lượt/ngày (~780p/tháng) -> Tổng ~1,080–1,260p/tháng (dư rộng dưới trần 2,000p)
+    # Mốc :25 và :55 vẫn bắt dự phòng được 6/7 khung giờ bóng lăn chính nếu Apps Script gặp sự cố mạng.
+    - cron: '25,55 15-23,0-3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
