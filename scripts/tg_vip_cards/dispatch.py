@@ -234,8 +234,8 @@ def send_telegram_photo(
     return None
 
 
-def resolve_thread_id(sport: str) -> Optional[int]:
-    key = f"TELEGRAM_THREAD_{sport.upper()}"
+def resolve_thread_id(sport: str, prefix: str = "TELEGRAM_THREAD") -> Optional[int]:
+    key = f"{prefix}_{sport.upper()}"
     val = env_int(key, 0)
     return val if val > 0 else None
 
@@ -320,6 +320,7 @@ def main() -> int:
     supa_secret = env_str("SUPABASE_SECRET_KEY") or env_str("SUPABASE_SERVICE_ROLE_KEY")
     tg_token = env_str("TELEGRAM_BOT_TOKEN")
     tg_chat_id = env_str("TELEGRAM_CHAT_ID")
+    tg_archive_chat_id = env_str("TELEGRAM_ARCHIVE_CHAT_ID")
     protect_content = env_bool("TG_PROTECT_CONTENT", True)
 
     dry_run = args.dry_run or env_bool("DRY_RUN", False)
@@ -338,10 +339,11 @@ def main() -> int:
         return 1
 
     now_utc = datetime.now(timezone.utc)
+    archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
     print(
         f"[INFO] Starting VIP Card Dispatch (VI) at {now_utc.isoformat()} | dry_run={dry_run} | "
-        f"sports={sorted(allowed_sports)} | T60=T-{args.t60_max}..T-{args.t60_min}m | "
-        f"T5=T-{args.t5_max}..T{-args.t5_min:+d}m"
+        f"archive={archive_enabled} | sports={sorted(allowed_sports)} | "
+        f"T60=T-{args.t60_max}..T-{args.t60_min}m | T5=T-{args.t5_max}..T{-args.t5_min:+d}m"
     )
 
     matches, bm_by_key, sent_by_stage = fetch_supabase_data(supa_url, supa_secret, now_utc)
@@ -467,7 +469,29 @@ def main() -> int:
                 stake_usd=meta["total_stake_usd"],
                 kickoff_at=m.get("kickoff_at"),
             )
-        print(f"[SENT][{stage}] {key} -> chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
+        print(f"[SENT][{stage}] {key} -> vip_chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
+
+        # Gửi song song 1 bản KHÔNG khóa lưu/chuyển tiếp sang Kho lưu trữ riêng (không làm lỗi luồng VIP nếu kho lỗi)
+        if archive_enabled:
+            time.sleep(0.5)
+            try:
+                archive_thread_id = resolve_thread_id(meta["sport"], prefix="TELEGRAM_ARCHIVE_THREAD")
+                arch_msg_id = send_telegram_photo(
+                    bot_token=tg_token,
+                    chat_id=tg_archive_chat_id,
+                    png_bytes=png_bytes,
+                    filename=fname,
+                    caption_html=caption,
+                    protect_content=False,
+                    thread_id=archive_thread_id,
+                )
+                print(f"[ARCHIVE][{stage}] {key} -> archive_chat={tg_archive_chat_id} msg_id={arch_msg_id} (unlocked)")
+            except Exception as arch_err:
+                print(
+                    f"[WARN][ARCHIVE][{stage}] Failed mirroring {key} to {tg_archive_chat_id}: {arch_err}",
+                    file=sys.stderr,
+                )
+
         sent_count += 1
         if idx < len(jobs) - 1:
             time.sleep(pause_sec)
