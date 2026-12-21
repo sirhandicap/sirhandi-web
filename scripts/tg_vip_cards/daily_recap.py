@@ -1,6 +1,6 @@
 """
-Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels.
-Supports 2 calculation modes (or both side-by-side):
+Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels (v1.2).
+Supports 2 calculation modes (or both side-by-side) with full per-game & daily Pre-game vs In-game volume tracking:
   - pregame : Realized House P/L against frozen pre-game snapshot (matrix_2d.pregame_snapshot)
   - full    : Realized House P/L against full-game cumulative book (matrix_2d.ingame_current, incl. in-game money)
   - both    : Generates & compares both modes in a single run
@@ -222,7 +222,44 @@ def resolve_final_score(
     return None
 
 
-# ==================== REALIZED HOUSE P/L EVALUATION ====================
+# ==================== STAKE BREAKDOWN & REALIZED HOUSE P/L ====================
+def extract_stake_breakdown(book_map: Dict[str, Any]) -> Tuple[float, float, float]:
+    """
+    Extracts (pregame_stake_usd, ingame_delta_usd, full_stake_usd) for a single match.
+    Guarantees non-negative ingame_delta_usd and full_stake_usd >= pregame_stake_usd.
+    """
+    raw_m2d = book_map.get("matrix_2d") or {}
+    raw_sum = book_map.get("summary") or {}
+    pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
+    ingame_snap = raw_m2d.get("ingame_current") if isinstance(raw_m2d, dict) else None
+
+    top_stake = float(book_map.get("total_stake_usd") or 0)
+    pre_stake = float(
+        (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
+        or top_stake
+        or 0
+    )
+
+    if isinstance(ingame_snap, dict) and ingame_snap.get("total_stake_usd") is not None:
+        full_stake = float(ingame_snap.get("total_stake_usd") or 0)
+    else:
+        full_stake = max(top_stake, pre_stake)
+
+    delta = full_stake - pre_stake
+    if delta <= 0 and isinstance(raw_sum, dict) and raw_sum.get("ingame_stake_delta") is not None:
+        try:
+            sum_delta = float(raw_sum.get("ingame_stake_delta") or 0)
+            if sum_delta > 0:
+                delta = sum_delta
+                full_stake = pre_stake + sum_delta
+        except (TypeError, ValueError):
+            pass
+
+    ingame_stake = max(0.0, delta)
+    full_stake = max(full_stake, pre_stake)
+    return pre_stake, ingame_stake, full_stake
+
+
 def _extract_grid(container: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(container, dict):
         return None
@@ -341,12 +378,13 @@ def evaluate_realized_house_pl(
     Maps final score (home_score, away_score) into Book Map matrix.
     - mode='pregame': uses matrix_2d.pregame_snapshot (fallback: top-level matrix_2d)
     - mode='full'   : uses matrix_2d.ingame_current (fallback: top-level matrix_2d -> pregame_snapshot)
-    Returns (realized_pl_usd, stake_usd, source_tag) or None if matrix unavailable.
+    Returns (realized_pl_usd, active_stake_usd, source_tag) or None if matrix unavailable.
     """
     sport = str(book_map.get("sport") or match.get("sport") or "").upper()
     raw_m2d = book_map.get("matrix_2d") or {}
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
     ingame_snap = raw_m2d.get("ingame_current") if isinstance(raw_m2d, dict) else None
+    pre_stake, _, full_stake = extract_stake_breakdown(book_map)
 
     grid: Optional[Dict[str, Any]] = None
     stake: float = 0.0
@@ -356,43 +394,31 @@ def evaluate_realized_house_pl(
         ig_grid = _extract_grid(ingame_snap)
         if ig_grid is not None:
             grid = ig_grid
-            stake = float(
-                (ingame_snap.get("total_stake_usd") if isinstance(ingame_snap, dict) else None)
-                or book_map.get("total_stake_usd")
-                or 0
-            )
+            stake = full_stake
             source_tag = "ingame"
         else:
             raw_grid = _extract_grid(raw_m2d)
             if raw_grid is not None:
                 grid = raw_grid
-                stake = float(book_map.get("total_stake_usd") or 0)
+                stake = full_stake
                 source_tag = "raw_latest"
             else:
                 pre_grid = _extract_grid(pre_snap)
                 if pre_grid is not None:
                     grid = pre_grid
-                    stake = float(
-                        (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
-                        or book_map.get("total_stake_usd")
-                        or 0
-                    )
+                    stake = pre_stake
                     source_tag = "pregame_fallback"
     else:
         pre_grid = _extract_grid(pre_snap)
         if pre_grid is not None:
             grid = pre_grid
-            stake = float(
-                (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
-                or book_map.get("total_stake_usd")
-                or 0
-            )
+            stake = pre_stake
             source_tag = "pregame"
         else:
             raw_grid = _extract_grid(raw_m2d)
             if raw_grid is not None:
                 grid = raw_grid
-                stake = float(book_map.get("total_stake_usd") or 0)
+                stake = pre_stake
                 source_tag = "raw_fallback"
 
     if grid is None:
@@ -524,10 +550,26 @@ def record_recap_dispatch(
 
 
 # ==================== TELEGRAM CAPTION ====================
+def _fmt_game_vol_note(g: Dict[str, Any]) -> str:
+    pre = float(g.get("pregame_stake_usd") or g.get("total_stake_usd") or 0)
+    ig = float(g.get("ingame_stake_usd") or 0)
+    full = float(g.get("full_stake_usd") or max(pre, pre + ig))
+    if full <= 0:
+        return ""
+    if ig >= 1000:
+        return f" (Pre {fmt_money_unsigned(pre)} · In-game +{fmt_money_unsigned(ig)} · Tổng {fmt_money_unsigned(full)})"
+    return f" (Tổng {fmt_money_unsigned(full)})"
+
+
 def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 0) -> str:
     mm = MODE_META[mode]
     tot_pl = float(meta["total_pl"])
     tot_r = round_display_money(tot_pl)
+    tot_pre = float(meta.get("total_pregame_stake") or meta.get("total_stake") or 0)
+    tot_ig = float(meta.get("total_ingame_stake") or 0)
+    tot_full = float(meta.get("total_full_stake") or max(tot_pre, tot_pre + tot_ig))
+    ig_txt = f"+{fmt_money_unsigned(tot_ig)}" if tot_ig >= 1000 else "$0"
+
     headline = (
         f"Chị cái lời ước tính <b>{fmt_money_signed(tot_r)}</b>"
         if tot_r > 0
@@ -536,10 +578,11 @@ def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 
 
     lines = [
         f"📊 <b>TỔNG KẾT THỊ TRƯỜNG ({mm['caption_tag']}) · {meta['weekday_str']} {meta['date_str']}</b>",
-        f"🏦 {headline} ({meta['house_wins']}/{meta['total_games']} trận Chị cái lời · Thanh khoản {fmt_money_unsigned(meta['total_stake'])}).",
+        f"🏦 {headline} ({meta['house_wins']}/{meta['total_games']} trận Chị cái lời).",
+        f"💰 Khối lượng giao dịch: <b>Tổng {fmt_money_unsigned(tot_full)}</b> (Pre-game <b>{fmt_money_unsigned(tot_pre)}</b> · In-game <b>{ig_txt}</b>)",
     ]
     if mode == "full" and ingame_count > 0:
-        lines.append(f"⚡ Đã bao gồm tiền in-game ({ingame_count}/{meta['total_games']} trận có cập nhật in-game).")
+        lines.append(f"⚡ Đã cập nhật dữ liệu in-game cho {ingame_count}/{meta['total_games']} trận.")
     lines.append("")
 
     for sp in ("NFL", "NBA"):
@@ -547,7 +590,14 @@ def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 
         if not st:
             continue
         icon = "🏈" if sp == "NFL" else "🏀"
-        lines.append(f"{icon} <b>{sp}:</b> {fmt_money_signed(st['pl'])} ({st['wins']}/{st['count']} trận lời)")
+        sp_pre = float(st.get("pregame_stake") or st.get("stake") or 0)
+        sp_ig = float(st.get("ingame_stake") or 0)
+        sp_full = float(st.get("full_stake") or max(sp_pre, sp_pre + sp_ig))
+        sp_ig_txt = f"+{fmt_money_unsigned(sp_ig)}" if sp_ig >= 1000 else "$0"
+        lines.append(
+            f"{icon} <b>{sp}:</b> {fmt_money_signed(st['pl'])} ({st['wins']}/{st['count']} lời · "
+            f"Pre {fmt_money_unsigned(sp_pre)} · In-game {sp_ig_txt} · Tổng {fmt_money_unsigned(sp_full)})"
+        )
 
     bw = meta.get("biggest_win")
     bl = meta.get("biggest_loss")
@@ -555,19 +605,26 @@ def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 
         a_sh = format_team_short(bw["sport"], bw["away_team"])
         h_sh = format_team_short(bw["sport"], bw["home_team"])
         lines.append(
-            f"🟢 Lời đậm nhất: <b>{a_sh}–{h_sh}</b> ({bw['away_score']}–{bw['home_score']}) · <b>{fmt_money_signed(bw['realized_pl'])}</b>"
+            f"🟢 Lời đậm nhất: <b>{a_sh}–{h_sh}</b> ({bw['away_score']}–{bw['home_score']}) · "
+            f"<b>{fmt_money_signed(bw['realized_pl'])}</b>{_fmt_game_vol_note(bw)}"
         )
     if bl and round_display_money(float(bl["realized_pl"])) < 0:
         a_sh = format_team_short(bl["sport"], bl["away_team"])
         h_sh = format_team_short(bl["sport"], bl["home_team"])
         lines.append(
-            f"🔴 Lỗ đậm nhất: <b>{a_sh}–{h_sh}</b> ({bl['away_score']}–{bl['home_score']}) · <b>{fmt_money_signed(bl['realized_pl'])}</b>"
+            f"🔴 Lỗ đậm nhất: <b>{a_sh}–{h_sh}</b> ({bl['away_score']}–{bl['home_score']}) · "
+            f"<b>{fmt_money_signed(bl['realized_pl'])}</b>{_fmt_game_vol_note(bl)}"
         )
 
     lines.append("")
     lines.append(f"💡 {mm['summary_note']} Không phải trận nào nhà cái cũng thắng, nhưng nhìn tổng thể cả ngày sẽ thấy bức tranh dòng tiền rõ nhất.")
     lines.append("🔒 Sir Handicap · sirhandi-web.vercel.app")
-    return "\n".join(lines)
+
+    caption = "\n".join(lines)
+    # Telegram sendPhoto caption hard limit is 1024 characters
+    if len(caption) > 1010:
+        caption = caption[:1005].rstrip() + "…"
+    return caption
 
 
 def main() -> int:
@@ -625,7 +682,7 @@ def main() -> int:
     archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
 
     print(
-        f"[INFO] Daily Recap (VI) for {target_vn.strftime('%Y-%m-%d')} | modes={modes_to_run} | "
+        f"[INFO] Daily Recap (VI v1.2) for {target_vn.strftime('%Y-%m-%d')} | modes={modes_to_run} | "
         f"slate={slate_start_vn.strftime('%d/%m %H:%M')}..{slate_end_vn.strftime('%d/%m %H:%M')} VN | "
         f"dry_run={dry_run} | force={force} | archive={archive_enabled}"
     )
@@ -658,7 +715,6 @@ def main() -> int:
         print(f"[INFO] ESPN completed scores fetched for {sp}: {len(fetched)}")
         espn_scores.extend(fetched)
 
-    # Resolve scores once across all candidates
     scored_candidates: List[Tuple[Dict[str, Any], int, int]] = []
     skipped_no_score = 0
     for m in candidates:
@@ -685,14 +741,15 @@ def main() -> int:
             key = m["match_key"]
             sp = str(m.get("sport") or "").upper()
             bm = bm_by_key[key]
+            pre_stk, ig_stk, full_stk = extract_stake_breakdown(bm)
             eval_res = evaluate_realized_house_pl(m, bm, h_score, a_score, mode=mode)
             if eval_res is None:
                 skipped_no_matrix += 1
                 print(f"[SKIP][{mode}][NO_MATRIX] {key}")
                 continue
 
-            realized_pl, stake_usd, src_tag = eval_res
-            if src_tag == "ingame":
+            realized_pl, active_stake, src_tag = eval_res
+            if src_tag == "ingame" or ig_stk >= 1000:
                 ingame_count += 1
             graded_games.append(
                 {
@@ -704,14 +761,19 @@ def main() -> int:
                     "away_code": canonical_code(sp, m.get("away_team")),
                     "home_score": h_score,
                     "away_score": a_score,
-                    "total_stake_usd": stake_usd,
+                    "total_stake_usd": active_stake,
+                    "pregame_stake_usd": pre_stk,
+                    "ingame_stake_usd": ig_stk,
+                    "full_stake_usd": full_stk,
                     "realized_pl": realized_pl,
                     "source_tag": src_tag,
                 }
             )
+            ig_log = f"+{fmt_money_unsigned(ig_stk)}" if ig_stk >= 1000 else "$0"
             print(
                 f"[GRADED][{mode}:{src_tag}] {sp} {m.get('away_team')} {a_score}-{h_score} {m.get('home_team')} -> "
-                f"House {fmt_money_signed(realized_pl)} (stake {fmt_money_unsigned(stake_usd)})"
+                f"House {fmt_money_signed(realized_pl)} | "
+                f"Vol: Pre {fmt_money_unsigned(pre_stk)}, In-game {ig_log}, Tổng {fmt_money_unsigned(full_stk)}"
             )
 
         print(
@@ -738,9 +800,11 @@ def main() -> int:
             print(
                 f"[DRY-RUN][{mode}] Rendered {fname} ({len(png_bytes)} B) | "
                 f"Net House P/L: {fmt_money_signed(meta['total_pl'])} | "
-                f"Stake: {fmt_money_unsigned(meta['total_stake'])}"
+                f"Pre: {fmt_money_unsigned(meta['total_pregame_stake'])} | "
+                f"In-game: +{fmt_money_unsigned(meta['total_ingame_stake'])} | "
+                f"Tổng: {fmt_money_unsigned(meta['total_full_stake'])}"
             )
-            print(f"\n--- Preview Caption ({mode}) ---\n{caption}\n")
+            print(f"\n--- Preview Caption ({mode}, {len(caption)} chars) ---\n{caption}\n")
             continue
 
         recap_thread = env_int("TELEGRAM_THREAD_RECAP", 0) or None
@@ -760,12 +824,13 @@ def main() -> int:
             mode=mode,
             channel_id=tg_chat_id,
             message_id=msg_id,
-            total_stake=meta["total_stake"],
+            total_stake=meta["total_full_stake"] if mode == "full" else meta["total_pregame_stake"],
             target_date_utc=slate_end_utc,
         )
         print(
             f"[SENT][{mode}] {recap_key} -> vip_chat={tg_chat_id} msg_id={msg_id} "
-            f"(net={fmt_money_signed(meta['total_pl'])}, stake={fmt_money_unsigned(meta['total_stake'])})"
+            f"(net={fmt_money_signed(meta['total_pl'])}, pre={fmt_money_unsigned(meta['total_pregame_stake'])}, "
+            f"ingame=+{fmt_money_unsigned(meta['total_ingame_stake'])}, total={fmt_money_unsigned(meta['total_full_stake'])})"
         )
 
         if archive_enabled:
@@ -795,15 +860,16 @@ def main() -> int:
         print("================ SO SÁNH TRƯỚC TRẬN vs CẢ TRẬN (IN-GAME) ================")
         print(
             f"  TRƯỚC TRẬN : {fmt_money_signed(mp['total_pl'])} "
-            f"({mp['house_wins']}/{mp['total_games']} lời) | Thanh khoản {fmt_money_unsigned(mp['total_stake'])}"
+            f"({mp['house_wins']}/{mp['total_games']} lời) | Pre-game {fmt_money_unsigned(mp['total_pregame_stake'])}"
         )
         print(
             f"  CẢ TRẬN    : {fmt_money_signed(mf['total_pl'])} "
-            f"({mf['house_wins']}/{mf['total_games']} lời) | Thanh khoản {fmt_money_unsigned(mf['total_stake'])}"
+            f"({mf['house_wins']}/{mf['total_games']} lời) | Tổng {fmt_money_unsigned(mf['total_full_stake'])} "
+            f"(In-game +{fmt_money_unsigned(mf['total_ingame_stake'])})"
         )
         print(
-            f"  CHÊNH LỆCH : {fmt_money_signed(mf['total_pl'] - mp['total_pl'])} "
-            f"| Tiền in-game cộng thêm: {fmt_money_signed(mf['total_stake'] - mp['total_stake'])}"
+            f"  CHÊNH LỆCH : ΔP/L {fmt_money_signed(mf['total_pl'] - mp['total_pl'])} "
+            f"| Tiền in-game thêm vào: +{fmt_money_unsigned(mf['total_ingame_stake'])}"
         )
         pre_map = {g["match_key"]: g for g in graded_by_mode["pregame"]}
         deltas = []
@@ -811,13 +877,22 @@ def main() -> int:
             gp = pre_map.get(gf["match_key"])
             if gp:
                 d_pl = gf["realized_pl"] - gp["realized_pl"]
-                d_stk = gf["total_stake_usd"] - gp["total_stake_usd"]
-                deltas.append((abs(d_pl), gf["away_code"], gf["home_code"], gp["realized_pl"], gf["realized_pl"], d_pl, d_stk))
+                deltas.append((
+                    abs(d_pl),
+                    gf["away_code"],
+                    gf["home_code"],
+                    gp["realized_pl"],
+                    gf["realized_pl"],
+                    d_pl,
+                    gf["pregame_stake_usd"],
+                    gf["ingame_stake_usd"],
+                    gf["full_stake_usd"],
+                ))
         deltas.sort(reverse=True)
-        for _, aw, hm, pl_p, pl_f, d_pl, d_stk in deltas[:6]:
+        for _, aw, hm, pl_p, pl_f, d_pl, s_pre, s_ig, s_full in deltas[:8]:
             print(
-                f"    • {aw}-{hm}: Trước trận {fmt_money_signed(pl_p)} -> Cả trận {fmt_money_signed(pl_f)} "
-                f"(ΔP/L {fmt_money_signed(d_pl)}, ΔStake {fmt_money_signed(d_stk)})"
+                f"    • {aw}-{hm}: P/L {fmt_money_signed(pl_p)} -> {fmt_money_signed(pl_f)} "
+                f"(Δ {fmt_money_signed(d_pl)}) | Vol: Pre {fmt_money_unsigned(s_pre)} + Live {fmt_money_unsigned(s_ig)} = {fmt_money_unsigned(s_full)}"
             )
 
     return 0
