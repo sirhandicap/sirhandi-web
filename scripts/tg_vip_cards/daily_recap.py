@@ -1,10 +1,11 @@
 """
-Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels (v1.3).
+Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels (v1.4).
 Supports:
   - scope: us (NBA,NFL) | soccer (SOCCER only, separate card) | all (both cards separately)
-  - mode : pregame | full | both
-  - Smart Soccer deduplication (diacritics, German/Polish/Turkish aliases, club prefixes/years, kickoff <= 2h)
-  - ESPN Public API for NBA, NFL, and Soccer (soccer/all/scoreboard + major league fallback)
+  - mode : pregame | full | both (with side-by-side log comparison)
+  - Soccer exact 1X2 + O/U House P/L evaluation (matrix_2d.pl / ou / line from Vegas_SoccerMulti, plus dc_grid fallback)
+  - Smart Soccer deduplication (diacritics, German/Polish/Turkish/English aliases, club prefixes/years, kickoff <= 2h)
+  - Chunked match_key book_maps lookup (no 500-row cap blind spot)
   - Optional --archive-only mode to test safely inside Archive Channel without touching VIP
 """
 from __future__ import annotations
@@ -63,7 +64,7 @@ ESPN_SOCCER_FALLBACK_LEAGUES = [
     "eng.1", "eng.2", "eng.3", "eng.4",
     "ger.1", "ger.2", "ita.1", "ita.2",
     "esp.1", "esp.2", "fra.1", "fra.2",
-    "ned.1", "ned.2", "bel.1", "tur.1",
+    "ned.1", "ned.2", "bel.1", "tur.1", "tur.2",
     "sco.1", "pol.1", "ksa.1", "aus.1", "jpn.1",
     "uefa.champions", "uefa.europa", "uefa.europa.conf",
 ]
@@ -116,29 +117,46 @@ SOCCER_CITY_ALIAS: Dict[str, str] = {
     "hsv": "hamburger",
     "bvb": "borussia dortmund",
     "psg": "paris saint germain",
+    "qpr": "queens park rangers",
 }
 
 SOCCER_NOISE_TOKENS: Set[str] = {
     "fc", "cf", "sc", "ac", "afc", "sv", "sk", "fk", "nk", "vfl", "vfb", "fsv",
     "ss", "ssc", "us", "ud", "sd", "ad", "cd", "ce", "rcd", "rc", "cfr", "pfc",
-    "kks", "sbv", "mvv", "kv", "krc", "kvc", "tsg", "bsc", "rb", "as",
+    "kks", "sbv", "mvv", "kv", "krc", "kvc", "tsg", "bsc", "rb", "as", "dsc",
     "calcio", "sporting", "sportif", "saudi", "club", "clube", "de", "la", "el",
     "al", "bc", "bk", "if", "ik", "ff", "ec", "ca", "cs", "uc", "spvgg", "sg",
     "bv", "fcs", "sfc", "asc", "hsc", "ssv", "tsv", "wsg", "lask", "pfk", "ks",
     "mks", "rks", "gks", "wks", "zks", "fcv", "vvv", "pec", "nac", "ado", "rkc",
-    "nec", "team",
-}
-
-# Tokens that distinguish separate clubs in the same city / org
-SOCCER_CONFLICT_QUALIFIERS: Set[str] = {
-    "united", "city", "victory", "inter", "wednesday", "rovers", "county",
-    "hotspur", "rangers", "celtic", "jong", "u19", "u20", "u21", "u23",
-    "women", "ladies", "reserves", "ii",
+    "nec", "bb", "team",
 }
 
 SOCCER_YOUTH_MARKERS: Set[str] = {
     "jong", "u19", "u20", "u21", "u23", "women", "ladies", "reserves", "ii",
 }
+
+# Opposing club qualifiers: ONLY block when BOTH names carry a qualifier and they DIFFER
+# (so "Newcastle" == "Newcastle United", while "Manchester City" != "Manchester United").
+SOCCER_OPPOSING_QUALIFIERS: Set[str] = {
+    "united", "city", "victory", "wednesday", "rovers", "wanderers", "albion",
+    "athletic", "atletico", "hotspur", "rangers", "celtic", "county", "forest",
+    "palace", "villa", "inter",
+}
+
+SOCCER_EXACT_CONFLICT_PAIRS: List[Tuple[Set[str], Set[str]]] = [
+    ({"manchester", "city"}, {"manchester", "united"}),
+    ({"melbourne", "city"}, {"melbourne", "victory"}),
+    ({"sheffield", "united"}, {"sheffield", "wednesday"}),
+    ({"bristol", "city"}, {"bristol", "rovers"}),
+    ({"notts", "county"}, {"nottingham", "forest"}),
+    ({"inter", "milano"}, {"milano"}),
+    ({"dundee", "united"}, {"dundee"}),
+    ({"real", "madrid"}, {"atletico", "madrid"}),
+    ({"real", "betis"}, {"sevilla"}),
+    ({"real", "sociedad"}, {"real", "madrid"}),
+    ({"union", "berlin"}, {"hertha", "berlin"}),
+    ({"espanyol"}, {"barcelona"}),
+]
 
 
 def strip_diacritics(s: str) -> str:
@@ -160,7 +178,6 @@ def strip_diacritics(s: str) -> str:
 
 def normalize_soccer_team(raw: Any) -> Tuple[str, Set[str]]:
     s = strip_diacritics(str(raw or "")).lower()
-    # Strip non-youth tags such as (SDN), (N), (BRA); keep (U23)/(W)/(Women)
     s = re.sub(r"\((?!u\d+\)|w\)|women\))[^)]*\)", " ", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)
     raw_toks = [t for t in s.split() if t]
@@ -192,11 +209,15 @@ def soccer_team_sim(a: Any, b: Any) -> float:
     sb, tb = normalize_soccer_team(b)
     if not sa or not sb:
         return 0.0
-    # Strict block on youth/reserve/women vs senior squad
     if (ta & SOCCER_YOUTH_MARKERS) != (tb & SOCCER_YOUTH_MARKERS):
         return 0.0
-    # Strict block when club-distinguishing token differs (City vs United, Dundee vs Dundee United, Inter vs Milan)
-    if (ta & SOCCER_CONFLICT_QUALIFIERS) != (tb & SOCCER_CONFLICT_QUALIFIERS):
+    for p1, p2 in SOCCER_EXACT_CONFLICT_PAIRS:
+        if (ta == p1 and tb == p2) or (ta == p2 and tb == p1):
+            return 0.0
+    qa, qb = ta & SOCCER_OPPOSING_QUALIFIERS, tb & SOCCER_OPPOSING_QUALIFIERS
+    if qa and qb and qa != qb:
+        return 0.0
+    if ("inter" in ta) != ("inter" in tb) and ("milano" in ta and "milano" in tb):
         return 0.0
     if sa == sb:
         return 1.0
@@ -261,7 +282,6 @@ def team_matches(sport: str, a: Any, b: Any) -> bool:
 
 
 def _match_rank_for_dedup(m: Dict[str, Any], bm_by_key: Dict[str, Dict[str, Any]]) -> Tuple[int, float, int, str]:
-    """Ranks duplicate soccer rows so the richest/newest record with Book Map always wins."""
     key = m.get("match_key") or ""
     bm = bm_by_key.get(key)
     has_bm = 1 if bm is not None else 0
@@ -333,7 +353,7 @@ def _safe_team_short_label(sport: str, raw: Any) -> str:
     sp = str(sport or "").upper()
     if sp == "SOCCER":
         s = str(raw or "").strip()
-        s = re.sub(r"\b(FC|CF|SC|AC|AFC|SV|SK|FK|NK|VfL|VfB|FSV|SS|SSC|US|UD|SD|AD|CD|CE|RCD|KKS|SBV|MVV|KV|CFR|PFC|Calcio|Saudi Club|Club)\b", "", s, flags=re.I)
+        s = re.sub(r"\b(FC|CF|SC|AC|AFC|SV|SK|FK|NK|VfL|VfB|FSV|SS|SSC|US|UD|SD|AD|CD|CE|RCD|KKS|SBV|MVV|KV|CFR|PFC|DSC|Calcio|Saudi Club|Club)\b", "", s, flags=re.I)
         s = re.sub(r"\b(1\.|04|05|07|1899|1907|1913|1921|1961|1969)\b", "", s)
         s = re.sub(r"\s+", " ", s).strip(" .,-")
         return s or str(raw or "")
@@ -426,7 +446,6 @@ def fetch_espn_final_scores(sport: str, yyyymmdd_dates: List[str], soccer_fallba
 def resolve_final_score(
     match: Dict[str, Any], espn_games: List[Dict[str, Any]]
 ) -> Optional[Tuple[int, int]]:
-    """Returns (home_score, away_score) from ESPN first, then Supabase result_data fallback."""
     sport = str(match.get("sport") or "").upper()
     m_home = str(match.get("home_team") or "")
     m_away = str(match.get("away_team") or "")
@@ -437,12 +456,8 @@ def resolve_final_score(
         if eg["sport"] != sport:
             continue
         if sport == "SOCCER":
-            same_home = any(
-                soccer_team_sim(m_home, eg.get(k)) >= 0.80 for k in ("home_name", "home_short")
-            )
-            same_away = any(
-                soccer_team_sim(m_away, eg.get(k)) >= 0.80 for k in ("away_name", "away_short")
-            )
+            same_home = any(soccer_team_sim(m_home, eg.get(k)) >= 0.80 for k in ("home_name", "home_short"))
+            same_away = any(soccer_team_sim(m_away, eg.get(k)) >= 0.80 for k in ("away_name", "away_short"))
         else:
             same_home = team_matches(sport, m_home, eg["home_abbr"]) or team_matches(sport, m_home, eg["home_name"])
             same_away = team_matches(sport, m_away, eg["away_abbr"]) or team_matches(sport, m_away, eg["away_name"])
@@ -453,12 +468,8 @@ def resolve_final_score(
             return eg["home_score"], eg["away_score"]
 
         if sport == "SOCCER":
-            swap_home = any(
-                soccer_team_sim(m_home, eg.get(k)) >= 0.88 for k in ("away_name", "away_short")
-            )
-            swap_away = any(
-                soccer_team_sim(m_away, eg.get(k)) >= 0.88 for k in ("home_name", "home_short")
-            )
+            swap_home = any(soccer_team_sim(m_home, eg.get(k)) >= 0.88 for k in ("away_name", "away_short"))
+            swap_away = any(soccer_team_sim(m_away, eg.get(k)) >= 0.88 for k in ("home_name", "home_short"))
         else:
             swap_home = team_matches(sport, m_home, eg["away_abbr"]) or team_matches(sport, m_home, eg["away_name"])
             swap_away = team_matches(sport, m_away, eg["home_abbr"]) or team_matches(sport, m_away, eg["home_name"])
@@ -487,6 +498,15 @@ def resolve_final_score(
 
 
 # ==================== STAKE BREAKDOWN & REALIZED HOUSE P/L ====================
+def _to_float_opt(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_stake_breakdown(book_map: Dict[str, Any]) -> Tuple[float, float, float]:
     raw_m2d = book_map.get("matrix_2d") or {}
     raw_sum = book_map.get("summary") or {}
@@ -496,24 +516,27 @@ def extract_stake_breakdown(book_map: Dict[str, Any]) -> Tuple[float, float, flo
     top_stake = float(book_map.get("total_stake_usd") or 0)
     pre_stake = float(
         (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
+        or (pre_snap.get("stake") if isinstance(pre_snap, dict) else None)
         or top_stake
         or 0
     )
 
-    if isinstance(ingame_snap, dict) and ingame_snap.get("total_stake_usd") is not None:
-        full_stake = float(ingame_snap.get("total_stake_usd") or 0)
+    ig_cand = None
+    if isinstance(ingame_snap, dict):
+        ig_cand = ingame_snap.get("total_stake_usd")
+        if ig_cand is None:
+            ig_cand = ingame_snap.get("stake")
+    if ig_cand is not None:
+        full_stake = float(ig_cand or 0)
     else:
         full_stake = max(top_stake, pre_stake)
 
     delta = full_stake - pre_stake
     if delta <= 0 and isinstance(raw_sum, dict) and raw_sum.get("ingame_stake_delta") is not None:
-        try:
-            sum_delta = float(raw_sum.get("ingame_stake_delta") or 0)
-            if sum_delta > 0:
-                delta = sum_delta
-                full_stake = pre_stake + sum_delta
-        except (TypeError, ValueError):
-            pass
+        sum_delta = _to_float_opt(raw_sum.get("ingame_stake_delta"))
+        if sum_delta and sum_delta > 0:
+            delta = sum_delta
+            full_stake = pre_stake + sum_delta
 
     ingame_stake = max(0.0, delta)
     full_stake = max(full_stake, pre_stake)
@@ -527,38 +550,119 @@ def _extract_grid(container: Any) -> Optional[Dict[str, Any]]:
         g = container.get(key)
         if isinstance(g, dict) and g.get("rows") and g.get("cols") and g.get("cells"):
             return g
+    if container.get("rows") and container.get("cols") and container.get("cells"):
+        return container
     return None
 
 
-def _match_margin_row(
-    rows: List[Dict[str, Any]],
-    fav_margin: int,
-    fav_spread: Optional[float],
-    home_score: int = 0,
-    away_score: int = 0,
-    sport: str = "",
-) -> int:
-    home_diff = home_score - away_score
+def _pick_case_insensitive(d: Dict[str, Any], aliases: Tuple[str, ...]) -> Optional[float]:
+    if not isinstance(d, dict):
+        return None
+    lower_map = {str(k).strip().lower(): v for k, v in d.items()}
+    for a in aliases:
+        if a in lower_map:
+            v = _to_float_opt(lower_map[a])
+            if v is not None:
+                return v
+    return None
 
-    # Soccer-specific 1X2 / Draw / Home / Away rows
-    if sport == "SOCCER":
-        for idx, r in enumerate(rows):
-            rk = str(r.get("key") or "").upper()
-            rl = str(r.get("label") or "").upper()
-            rng = norm_margin_range(r.get("range")).upper()
-            if rk in ("DRAW", "TIE", "X", "D") or "DRAW" in rl or "HÒA" in rl or rng in ("0", "DRAW", "D"):
-                if home_diff == 0:
-                    return idx
-                continue
-            if rk in ("HOME_WIN", "HOME", "H", "1") and home_diff > 0:
-                return idx
-            if rk in ("AWAY_WIN", "AWAY", "A", "2") and home_diff < 0:
-                return idx
-            if rk in ("FAV_WIN", "FAV") and fav_margin > 0:
-                return idx
-            if rk in ("DOG_WIN", "DOG") and fav_margin < 0:
-                return idx
 
+def _eval_soccer_container(
+    container: Any, home_score: int, away_score: int
+) -> Optional[float]:
+    """
+    Evaluates realized Soccer House P/L from Vegas_SoccerMulti matrix_2d schema:
+      { pl: { H, X, A }, ou: { O, U } | null, line: 2.5, type: ..., dc_grid: ... }
+    Formula (1:1 with Vegas_SoccerMulti.gs):
+      Realized P/L = pl[1X2_outcome] + ou[OU_outcome] (0 on whole-number O/U push or when ou is absent).
+    """
+    if not isinstance(container, dict):
+        return None
+
+    # 1) Primary exact 1X2 + O/U additive matrix (Vegas_SoccerMulti)
+    pl_obj = container.get("pl")
+    if isinstance(pl_obj, dict):
+        pl_h = _pick_case_insensitive(pl_obj, ("h", "home", "1", "home_win"))
+        pl_x = _pick_case_insensitive(pl_obj, ("x", "d", "draw", "tie"))
+        pl_a = _pick_case_insensitive(pl_obj, ("a", "away", "2", "away_win"))
+        if pl_h is not None and pl_x is not None and pl_a is not None:
+            if home_score > away_score:
+                base_pl = pl_h
+            elif home_score == away_score:
+                base_pl = pl_x
+            else:
+                base_pl = pl_a
+
+            ou_pl = 0.0
+            ou_obj = container.get("ou")
+            if isinstance(ou_obj, dict):
+                ou_o = _pick_case_insensitive(ou_obj, ("o", "over", "over_pl"))
+                ou_u = _pick_case_insensitive(ou_obj, ("u", "under", "under_pl"))
+                line_val = (
+                    _to_float_opt(ou_obj.get("line"))
+                    or _to_float_opt(container.get("line"))
+                    or 2.5
+                )
+                total_goals = home_score + away_score
+                if ou_o is not None and ou_u is not None:
+                    if total_goals > line_val:
+                        ou_pl = ou_o
+                    elif total_goals < line_val:
+                        ou_pl = ou_u
+                    else:
+                        ou_pl = 0.0  # whole-number push (e.g. 2.0 / 3.0)
+            return base_pl + ou_pl
+
+    # 2) Fallback: dc_grid scoreline matrix (e.g. 4x4 home_goals x away_goals or rows/cols/cells)
+    dc = container.get("dc_grid")
+    if isinstance(dc, dict):
+        # Case 2a: direct score key like "2-1" or "2:1"
+        for sk in (f"{home_score}-{away_score}", f"{home_score}:{away_score}"):
+            if sk in dc:
+                v = dc[sk]
+                if isinstance(v, dict):
+                    num = _pick_case_insensitive(v, ("ev_pl", "pl", "house_pl", "net_pl", "val"))
+                    if num is not None:
+                        return num
+                else:
+                    num = _to_float_opt(v)
+                    if num is not None:
+                        return num
+        # Case 2b: rows/cols/cells inside dc_grid
+        cells = dc.get("cells")
+        if isinstance(cells, list) and cells:
+            r_idx = min(home_score, len(cells) - 1)
+            row = cells[r_idx]
+            if isinstance(row, list) and row:
+                c_idx = min(away_score, len(row) - 1)
+                cell = row[c_idx]
+                if isinstance(cell, dict):
+                    num = _pick_case_insensitive(cell, ("ev_pl", "pl", "house_pl", "net_pl", "val"))
+                    if num is not None:
+                        return num
+                else:
+                    num = _to_float_opt(cell)
+                    if num is not None:
+                        return num
+    elif isinstance(dc, list) and dc and isinstance(dc[0], list):
+        r_idx = min(home_score, len(dc) - 1)
+        row = dc[r_idx]
+        if row:
+            c_idx = min(away_score, len(row) - 1)
+            cell = row[c_idx]
+            if isinstance(cell, dict):
+                num = _pick_case_insensitive(cell, ("ev_pl", "pl", "house_pl", "net_pl", "val"))
+                if num is not None:
+                    return num
+            else:
+                num = _to_float_opt(cell)
+                if num is not None:
+                    return num
+
+    return None
+
+
+def _match_margin_row(rows: List[Dict[str, Any]], fav_margin: int, fav_spread: Optional[float]) -> int:
     for idx, r in enumerate(rows):
         rk = str(r.get("key") or "")
         rng = norm_margin_range(r.get("range"))
@@ -599,7 +703,7 @@ def _match_margin_row(
 
     if fav_margin <= 0:
         for idx, r in enumerate(rows):
-            if str(r.get("key") or "") in ("DOG_WIN", "DOG_COV", "DRAW"):
+            if str(r.get("key") or "") in ("DOG_WIN", "DOG_COV"):
                 return idx
         return len(rows) - 1
     best_idx = 0
@@ -629,19 +733,9 @@ def _match_total_col(cols: List[Dict[str, Any]], total_pts: int, total_line: Opt
             if total_pts >= float(m_ge.group(1)):
                 return idx
             continue
-        m_plus = re.match(r"^(\d+)\+$", rng)
-        if m_plus:
-            if total_pts >= int(m_plus.group(1)):
-                return idx
-            continue
         m_band = re.match(r"^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$", rng)
         if m_band:
             if float(m_band.group(1)) <= total_pts <= float(m_band.group(2)):
-                return idx
-            continue
-        m_eq = re.match(r"^(\d+)$", rng)
-        if m_eq:
-            if total_pts == int(m_eq.group(1)):
                 return idx
             continue
 
@@ -677,12 +771,36 @@ def evaluate_realized_house_pl(
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
     ingame_snap = raw_m2d.get("ingame_current") if isinstance(raw_m2d, dict) else None
     pre_stake, _, full_stake = extract_stake_breakdown(book_map)
+    is_full = str(mode).lower() == "full"
 
+    # ---- SOCCER path (1X2 + O/U additive pl/ou/line, plus dc_grid fallback) ----
+    if sport == "SOCCER":
+        candidates_order = (
+            [(ingame_snap, full_stake, "ingame"), (raw_m2d, full_stake, "raw_latest"), (pre_snap, pre_stake, "pregame_fallback")]
+            if is_full
+            else [(pre_snap, pre_stake, "pregame"), (raw_m2d, pre_stake, "raw_fallback")]
+        )
+        for container, stk, tag in candidates_order:
+            pl_val = _eval_soccer_container(container, home_score, away_score)
+            if pl_val is not None:
+                return float(pl_val), stk, tag
+
+        # Print rich one-line diagnostic if Soccer schema still couldn't be evaluated
+        pre_k = list(pre_snap.keys()) if isinstance(pre_snap, dict) else None
+        ig_k = list(ingame_snap.keys()) if isinstance(ingame_snap, dict) else None
+        print(
+            f"[DEBUG][SOCCER_MATRIX] {match.get('match_key')} unable to eval | "
+            f"top_keys={list(raw_m2d.keys()) if isinstance(raw_m2d, dict) else None} | "
+            f"pre_keys={pre_k} | ig_keys={ig_k} | pl_sample={str(raw_m2d.get('pl'))[:120] if isinstance(raw_m2d, dict) else ''}"
+        )
+        return None
+
+    # ---- NBA / NFL path (4x4 / dynamic margin x total grid) ----
     grid: Optional[Dict[str, Any]] = None
     stake: float = 0.0
     source_tag: str = "pregame"
 
-    if str(mode).lower() == "full":
+    if is_full:
         ig_grid = _extract_grid(ingame_snap)
         if ig_grid is not None:
             grid, stake, source_tag = ig_grid, full_stake, "ingame"
@@ -704,9 +822,6 @@ def evaluate_realized_house_pl(
                 grid, stake, source_tag = raw_grid, pre_stake, "raw_fallback"
 
     if grid is None:
-        if sport == "SOCCER":
-            keys_top = list(raw_m2d.keys()) if isinstance(raw_m2d, dict) else []
-            print(f"[DEBUG][SOCCER_MATRIX] {match.get('match_key')} no grid found | matrix_2d keys={keys_top}")
         return None
 
     home_raw = str(match.get("home_team") or "")
@@ -726,7 +841,7 @@ def evaluate_realized_house_pl(
     cols = grid["cols"]
     cells = grid["cells"]
 
-    r_idx = _match_margin_row(rows, fav_margin, fav_spread, home_score=home_score, away_score=away_score, sport=sport)
+    r_idx = _match_margin_row(rows, fav_margin, fav_spread)
     c_idx = _match_total_col(cols, total_pts, total_line)
 
     if r_idx < len(cells) and c_idx < len(cells[r_idx]):
@@ -741,14 +856,6 @@ def evaluate_realized_house_pl(
                 cell = cells[r_idx][nc]
                 if isinstance(cell, dict) and cell.get("valid") and cell.get("ev_pl") is not None:
                     return float(cell["ev_pl"]), stake, source_tag
-
-    if sport == "SOCCER":
-        r_keys = [(r.get("key"), r.get("range"), r.get("label")) for r in rows]
-        c_keys = [(c.get("key"), c.get("range"), c.get("side")) for c in cols]
-        print(
-            f"[DEBUG][SOCCER_MATRIX] {match.get('match_key')} cell invalid at r={r_idx}, c={c_idx} "
-            f"| score={home_score}-{away_score} fav={fav_team} | rows={r_keys} | cols={c_keys}"
-        )
     return None
 
 
@@ -781,19 +888,27 @@ def fetch_slate_data(
     r_m.raise_for_status()
     matches = r_m.json() or []
 
-    r_bm = requests.get(
-        f"{base}/book_maps",
-        headers=headers,
-        params={
-            "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
-            "sport": sp_filter,
-            "order": "total_stake_usd.desc",
-            "limit": "500",
-        },
-        timeout=25,
-    )
-    r_bm.raise_for_status()
-    bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
+    # Fetch book_maps directly for the slate's match_keys (chunked to avoid URL length & 500-row cap)
+    bm_by_key: Dict[str, Dict[str, Any]] = {}
+    all_keys = [m["match_key"] for m in matches if m.get("match_key")]
+    chunk_size = 75
+    for i in range(0, len(all_keys), chunk_size):
+        chunk = all_keys[i : i + chunk_size]
+        in_expr = "in.(" + ",".join(chunk) + ")"
+        r_bm = requests.get(
+            f"{base}/book_maps",
+            headers=headers,
+            params={
+                "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
+                "match_key": in_expr,
+                "limit": str(len(chunk) + 10),
+            },
+            timeout=25,
+        )
+        r_bm.raise_for_status()
+        for row in r_bm.json() or []:
+            if row.get("match_key"):
+                bm_by_key[row["match_key"]] = row
 
     sent_by_mode = {"pregame": False, "full": False}
     r_chk = requests.get(
@@ -1012,7 +1127,6 @@ def run_scope_group(
             continue
         scored_candidates.append((m, score[0], score[1]))
 
-    # Retry Soccer unmatched fixtures against specific major ESPN league scoreboards
     if is_soccer and unmatched_soccer:
         print(f"[INFO] Retrying {len(unmatched_soccer)} unmatched soccer fixtures via per-league ESPN endpoints...")
         fallback_scores = fetch_espn_final_scores("SOCCER", espn_dates, soccer_fallback=True)
@@ -1028,6 +1142,9 @@ def run_scope_group(
     if not scored_candidates:
         print(f"[INFO] Scope={scope_name}: no completed games matched yet.")
         return 0
+
+    graded_by_mode: Dict[str, List[Dict[str, Any]]] = {}
+    meta_by_mode: Dict[str, Dict[str, Any]] = {}
 
     for idx_m, mode in enumerate(active_modes):
         graded_games: List[Dict[str, Any]] = []
@@ -1068,8 +1185,12 @@ def run_scope_group(
                 }
             )
             ig_log = f"+{fmt_money_unsigned(ig_stk)}" if ig_stk >= 1000 else "$0"
+            if sp == "SOCCER":
+                pair_log = f"{m.get('home_team')} {h_score}-{a_score} {m.get('away_team')}"
+            else:
+                pair_log = f"{m.get('away_team')} {a_score}-{h_score} {m.get('home_team')}"
             print(
-                f"[GRADED][{mode}:{src_tag}] {sp} {m.get('home_team')} {h_score}-{a_score} {m.get('away_team')} -> "
+                f"[GRADED][{mode}:{src_tag}] {sp} {pair_log} -> "
                 f"House {fmt_money_signed(realized_pl)} | "
                 f"Vol: Pre {fmt_money_unsigned(pre_stk)}, In-game {ig_log}, Tổng {fmt_money_unsigned(full_stk)}"
             )
@@ -1081,9 +1202,11 @@ def run_scope_group(
         if not graded_games:
             continue
 
+        graded_by_mode[mode] = graded_games
         png_bytes, meta = render_daily_recap_card_vi(
             graded_games, target_vn, logo_path=DEFAULT_LOGO, mode=mode
         )
+        meta_by_mode[mode] = meta
         fname = f"{file_prefix}_{target_vn.strftime('%Y%m%d')}_{MODE_META[mode]['file_tag']}_vi.png"
         caption = build_recap_caption_vi(meta, mode=mode, ingame_count=ingame_count, is_soccer=is_soccer)
 
@@ -1167,11 +1290,48 @@ def run_scope_group(
 
         if idx_m < len(active_modes) - 1:
             time.sleep(1.2)
+
+    if "pregame" in meta_by_mode and "full" in meta_by_mode:
+        mp = meta_by_mode["pregame"]
+        mf = meta_by_mode["full"]
+        print(f"================ SO SÁNH ({scope_name.upper()}) TRƯỚC TRẬN vs CẢ TRẬN ================")
+        print(
+            f"  TRƯỚC TRẬN : {fmt_money_signed(mp['total_pl'])} "
+            f"({mp['house_wins']}/{mp['total_games']} lời) | Pre-game {fmt_money_unsigned(mp['total_pregame_stake'])}"
+        )
+        print(
+            f"  CẢ TRẬN    : {fmt_money_signed(mf['total_pl'])} "
+            f"({mf['house_wins']}/{mf['total_games']} lời) | Tổng {fmt_money_unsigned(mf['total_full_stake'])} "
+            f"(In-game +{fmt_money_unsigned(mf['total_ingame_stake'])})"
+        )
+        print(
+            f"  CHÊNH LỆCH : ΔP/L {fmt_money_signed(mf['total_pl'] - mp['total_pl'])} "
+            f"| Tiền in-game thêm vào: +{fmt_money_unsigned(mf['total_ingame_stake'])}"
+        )
+        pre_map = {g["match_key"]: g for g in graded_by_mode["pregame"]}
+        deltas = []
+        for gf in graded_by_mode["full"]:
+            gp = pre_map.get(gf["match_key"])
+            if gp:
+                d_pl = gf["realized_pl"] - gp["realized_pl"]
+                lbl = (
+                    f"{gf['home_team']} vs {gf['away_team']}"
+                    if is_soccer
+                    else f"{gf['away_code']}-{gf['home_code']}"
+                )
+                deltas.append((abs(d_pl), lbl, gp["realized_pl"], gf["realized_pl"], d_pl, gf["pregame_stake_usd"], gf["ingame_stake_usd"], gf["full_stake_usd"]))
+        deltas.sort(reverse=True)
+        for _, lbl, pl_p, pl_f, d_pl, s_pre, s_ig, s_full in deltas[:8]:
+            print(
+                f"    • {lbl}: P/L {fmt_money_signed(pl_p)} -> {fmt_money_signed(pl_f)} "
+                f"(Δ {fmt_money_signed(d_pl)}) | Vol: Pre {fmt_money_unsigned(s_pre)} + Live {fmt_money_unsigned(s_ig)} = {fmt_money_unsigned(s_full)}"
+            )
+
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sir Handicap Daily House P/L Treemap Recap (VI v1.3).")
+    parser = argparse.ArgumentParser(description="Sir Handicap Daily House P/L Treemap Recap (VI v1.4).")
     parser.add_argument("--dry-run", action="store_true", help="Render PNG(s) to out_cards/ without sending.")
     parser.add_argument("--archive-only", action="store_true", help="Send test card ONLY to Archive Channel.")
     parser.add_argument("--scope", choices=["us", "soccer", "all"], default="", help="us (NBA+NFL) | soccer | all")

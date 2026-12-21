@@ -37,7 +37,7 @@ SPORT_LABELS = {
 }
 
 SOCCER_SHORT_STRIP = re.compile(
-    r"\b(FC|CF|SC|AC|AFC|SV|SK|FK|NK|VfL|VfB|FSV|SS|SSC|US|UD|SD|AD|CD|CE|RCD|KKS|SBV|MVV|KV|CFR|PFC|Calcio|Saudi Club|Club)\b",
+    r"\b(FC|CF|SC|AC|AFC|SV|SK|FK|NK|VfL|VfB|FSV|SS|SSC|US|UD|SD|AD|CD|CE|RCD|KKS|SBV|MVV|KV|CFR|PFC|DSC|Calcio|Saudi Club|Club)\b",
     re.I,
 )
 
@@ -380,7 +380,6 @@ def render_daily_recap_card_vi(
             "total_weight": sum(x["weight"] for x in weighted),
         }
 
-    # ==================== CANVAS (1080 x 1350) ====================
     W, H = 1080, 1350
     PAD = 42
     CW = W - PAD * 2
@@ -396,7 +395,6 @@ def render_daily_recap_card_vi(
 
     draw.rounded_rectangle([14, 14, W - 14, H - 14], radius=28, outline=(36, 44, 60, 255), width=2)
 
-    # ==================== 1. HEADER & HERO ====================
     wd_str = VN_WEEKDAYS.get(recap_date_vn.weekday(), "")
     date_str = recap_date_vn.strftime("%d/%m")
     mode_tag_upper = "CẢ TRẬN · GỒM IN-GAME" if is_full_mode else "TRƯỚC TRẬN"
@@ -419,7 +417,6 @@ def render_daily_recap_card_vi(
     hr_t, hr_sz = fit_text(draw, hero_txt, CW, 72, 46, bold=True)
     draw_text(draw, (W / 2.0, 112), hr_t, hr_sz, (248, 250, 252), bold=True, anchor="mm")
 
-    # FIX v1.3: show Pre-game volume in pregame mode, Full volume in full mode
     win_pct = int(round((house_wins / total_games) * 100)) if total_games > 0 else 0
     pill_vol_val = total_full_stake if is_full_mode else total_pregame_stake
     pill_vol_lbl = f"Tổng tiền {fmt_money_unsigned(pill_vol_val)}" if is_full_mode else f"Tiền trước trận {fmt_money_unsigned(pill_vol_val)}"
@@ -445,7 +442,6 @@ def render_daily_recap_card_vi(
     vn_t, vn_sz = fit_text(draw, vol_note, CW, 15, 12, bold=True)
     draw_text(draw, (W / 2.0, 212), vn_t, vn_sz, (238, 210, 120), bold=True, anchor="mm")
 
-    # ==================== 2. MAIN TREEMAP PANEL ====================
     panel_y = 236
     panel_h = 824
     draw.rounded_rectangle(
@@ -501,7 +497,6 @@ def render_daily_recap_card_vi(
         for it, rx, ry, rw, rh in rects:
             _draw_tile(draw, it, rx, ry, rw, rh, scale_max, is_full_mode=is_full_mode)
 
-    # ==================== 3. GRADIENT COLOR SCALE BAR ====================
     leg_y = map_y + map_h + 14
     bar_x0, bar_x1 = tx0 + 130, tx0 + tw_all - 130
     bar_w = max(160, int(bar_x1 - bar_x0))
@@ -531,7 +526,6 @@ def render_daily_recap_card_vi(
     draw_text(draw, (bar_x0 + bar_w * 0.75, tick_y), f"+{tick_mid}", 11, (148, 163, 184), bold=False, anchor="mm")
     draw_text(draw, (bar_x1, tick_y), f"+{tick_hi}", 11, (148, 163, 184), bold=False, anchor="rm")
 
-    # ==================== 4. BOTTOM SUMMARY STRIP ====================
     sum_y = panel_y + panel_h + 20
     sum_h = 118
     draw.rounded_rectangle(
@@ -591,7 +585,6 @@ def render_daily_recap_card_vi(
         s2_t, s2_sz = fit_text(draw, sub2, cell_w - 20, 12, 10, bold=False)
         draw_text(draw, (cx, sum_y + 101), s2_t, s2_sz, (226, 194, 108), bold=False, anchor="mm")
 
-    # ==================== 5. FOOTER ====================
     fy = sum_y + sum_h + 24
     logo_sz = 44
     brand_txt = f"SIR HANDICAP  ·  {DOMAIN_TEXT}"
