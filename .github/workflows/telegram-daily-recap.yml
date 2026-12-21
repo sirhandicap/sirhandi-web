@@ -1,0 +1,90 @@
+name: Telegram Daily Market Recap (VI)
+
+on:
+  schedule:
+    # Chạy 1 lần/ngày lúc 06:30 UTC = 13:30 giờ VN
+    # (đảm bảo mọi trận NBA muộn 10:30 VN kể cả hiệp phụ & NFL SNF 08:20 VN đều đã kết thúc)
+    # Tổng chi phí: ~30 phút/tháng
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chạy thử (tạo ảnh lưu Artifact, KHÔNG gửi lên Telegram)'
+        type: boolean
+        default: true
+      target_date:
+        description: 'Ngày tổng kết theo giờ VN (YYYY-MM-DD, để trống = hôm nay)'
+        type: string
+        default: ''
+      force_resend:
+        description: 'Gửi lại ngay cả khi ngày này đã gửi tổng kết trước đó'
+        type: boolean
+        default: false
+      sports:
+        description: 'Môn tổng kết (mặc định NBA,NFL)'
+        type: string
+        default: 'NBA,NFL'
+
+concurrency:
+  group: telegram-daily-recap-vi
+  cancel-in-progress: false
+
+jobs:
+  daily-recap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'scripts/tg_vip_cards/requirements.txt'
+
+      - name: Install Vietnamese + Math fonts (Lato & DejaVu) & Python packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-lato fonts-dejavu-core
+          pip install -q -r scripts/tg_vip_cards/requirements.txt
+
+      - name: Run Daily Market Recap Renderer & Telegram Dispatcher
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ARCHIVE_CHAT_ID: ${{ secrets.TELEGRAM_ARCHIVE_CHAT_ID }}
+          TELEGRAM_THREAD_RECAP: ${{ secrets.TELEGRAM_THREAD_RECAP }}
+          TELEGRAM_ARCHIVE_THREAD_RECAP: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_RECAP }}
+          ALLOWED_SPORTS: 'NBA,NFL'
+          TG_PROTECT_CONTENT: 'true'
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+              ARGS="$ARGS --dry-run"
+            fi
+            if [ -n "${{ github.event.inputs.target_date }}" ]; then
+              ARGS="$ARGS --date ${{ github.event.inputs.target_date }}"
+            fi
+            if [ "${{ github.event.inputs.force_resend }}" = "true" ]; then
+              ARGS="$ARGS --force"
+            fi
+            if [ -n "${{ github.event.inputs.sports }}" ]; then
+              ARGS="$ARGS --sports ${{ github.event.inputs.sports }}"
+            fi
+          fi
+          python3 scripts/tg_vip_cards/daily_recap.py $ARGS
+
+      - name: Upload preview PNG (Dry Run only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-recap-preview-vi
+          path: out_cards/*.png
+          if-no-files-found: ignore
+          retention-days: 3
