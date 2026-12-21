@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
+import { downloadNbaModelCard } from '@/lib/exportModelCard';
 
 export interface PublicModelCardData {
   sport: string;
@@ -76,6 +78,7 @@ function formatMarketSpread(home: string, away: string, spd?: number | null): st
 
 export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam }: NbaModelCardProps) {
   const [data, setData] = useState<PublicModelCardData | null>(propData || null);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (propData) {
@@ -115,12 +118,30 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
       {/* Header */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-            Mô hình dự báo định lượng
-          </span>
-          <span className="text-xs text-slate-400">
-            {formatVnKickoff(data.kickoff_at, data.slate_date)}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Mô hình dự báo
+            </span>
+            <span className="text-xs text-slate-400">
+              · {formatVnKickoff(data.kickoff_at, data.slate_date)}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={async () => {
+              setDownloading(true);
+              try {
+                await downloadNbaModelCard(data);
+              } finally {
+                setDownloading(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {downloading ? 'Đang tạo ảnh...' : 'Tải ảnh Mô hình (PNG)'}
+          </button>
         </div>
         <h3 className="text-lg sm:text-xl font-bold text-white">
           {data.home_full} vs {data.away_full}

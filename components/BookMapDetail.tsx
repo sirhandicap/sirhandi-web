@@ -27,6 +27,7 @@ import {
 import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
 import {
   formatKickoffLabel,
+  formatMoneyFlowPace,
   formatRelativeAge,
   tr,
   translateDynamicText,
@@ -151,7 +152,7 @@ export function BookMapDetail({
   const expectedPl =
     sum.expected_pl !== undefined && sum.expected_pl !== null ? Number(sum.expected_pl) : null;
 
-  const vegasNeedsDisplay = translateDynamicText(
+  const vegasNeedsRaw = translateDynamicText(
     lang,
     expandBettingText(
       sum.vegas_needs || sum.diag_note || '—',
@@ -160,6 +161,12 @@ export function BookMapDetail({
       match.away_team
     )
   );
+  const vegasNeedsDisplay =
+    lang === 'vi'
+      ? vegasNeedsRaw
+          .replace(/\bSpread\s*:/gi, 'Kèo chấp:')
+          .replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+      : vegasNeedsRaw;
 
   const spdBets = parsePctNumber(sum.spd_bets_home_pct ?? v?.spd_bets_home);
   const spdMoney = parsePctNumber(sum.spd_money_home_pct ?? v?.spd_money_home);
@@ -182,6 +189,10 @@ export function BookMapDetail({
       ? preSnap.captured_at
       : bookMap.updated_at;
   const recordedAge = formatRelativeAge(recordedIso, nowMs, lang);
+  const flowPaceText =
+    snapMode === 'PREGAME'
+      ? formatMoneyFlowPace(match.kickoff_at, recordedIso, bookMap.sport, lang)
+      : null;
 
   const moneyChangedIso = bookMap.summary?.money_changed_at || null;
   const moneyChangedAge = formatRelativeAge(moneyChangedIso, nowMs, lang);
@@ -295,6 +306,12 @@ export function BookMapDetail({
                 )}
               </span>
 
+              {flowPaceText && (
+                <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+                  {flowPaceText}
+                </span>
+              )}
+
               {showChangedSeparately && moneyChangedIso && (
                 <span className="text-slate-400">
                   · {tr(lang, 'moneyChangedAt')}:{' '}
@@ -383,18 +400,25 @@ export function BookMapDetail({
               ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
               : '—'
             : t.spd_now != null
-            ? `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
+            ? lang === 'vi'
+              ? `Kèo chấp ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Tài / Xỉu ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
+              : `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
             : '—'
         }
-        sub={translateDynamicText(
-          lang,
-          expandBettingText(
-            t.splits_flag || t.agreement || '—',
-            bookMap.sport,
-            match.home_team,
-            match.away_team
-          )
-        )}
+        sub={(() => {
+          const s = translateDynamicText(
+            lang,
+            expandBettingText(
+              t.splits_flag || t.agreement || '—',
+              bookMap.sport,
+              match.home_team,
+              match.away_team
+            )
+          );
+          return lang === 'vi'
+            ? s.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+            : s;
+        })()}
       />
 
       {/* Row 2: Nhà cái muốn + Expected P/L nằm sát cụm Best/Worst & Heatmap */}

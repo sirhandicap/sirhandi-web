@@ -386,7 +386,7 @@ export function AdminSimConsole() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <p className="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">
-              Sir Handicap · Admin NBA Sim Console (v1.2)
+              Sir Handicap · Admin NBA Sim Console (v1.3)
             </p>
             <h1 className="text-xl font-bold text-white">Chạy Sim Song Song & Xuất Thẻ 2/2</h1>
           </div>
@@ -759,13 +759,18 @@ export function AdminSimConsole() {
                           {r.model_card_saved ? 'Thẻ 2/2: Đã lưu' : 'Thẻ 2/2: Nháp'}
                         </span>
                         <span
+                          title={r.hub_msg || ''}
                           className={`px-2 py-0.5 rounded ${
                             r.hub_pushed
                               ? 'bg-emerald-500/15 text-emerald-300'
                               : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          {r.hub_pushed ? 'Đã đẩy Hub' : 'Chưa đẩy Hub'}
+                          {r.hub_pushed
+                            ? 'Đã đẩy Hub'
+                            : r.hub_msg && r.push_branch !== 'none'
+                            ? `Chưa đẩy Hub (${r.hub_msg.slice(0, 42)})`
+                            : 'Chưa đẩy Hub'}
                         </span>
                       </div>
                     </div>

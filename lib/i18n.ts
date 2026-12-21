@@ -15,13 +15,13 @@ const DICT = {
     liveSync: 'Live Sync',
     dbError: 'Lỗi DB',
     tabTips: 'Tín hiệu (Tips)',
-    tabBookMap: 'Book Map',
+    tabBookMap: 'Kịch bản nhà cái',
     kpiTotalMatches: 'Tổng trận (24h+)',
     kpiUpdated: 'Cập nhật',
     kpiSoccer: 'Bóng đá',
     kpiSoccerSub: '1X2 · Over 2.5 · Handicap',
     kpiUsSub: 'Mô phỏng · Splits · Dòng tiền',
-    kpiBookMap: 'Book Map sẵn sàng',
+    kpiBookMap: 'Kịch bản nhà cái',
     kpiSharpCount: 'Tín hiệu Sharp',
     filterAll: 'Tất cả',
     filterSoccer: 'Bóng đá',
@@ -48,7 +48,7 @@ const DICT = {
     vipLockedTitle: 'Nội dung VIP đã được khóa trên máy chủ',
     vipLockedDesc: 'Kèo chốt, tỉ lệ Over 2.5, thông số Tài/Xỉu & Asian Handicap và mô phỏng NBA chỉ mở cho thành viên VIP.',
     vipSectionTitle: 'Chi tiết dữ liệu phân tích',
-    openBookMapBtn: 'Mở Book Map trận này',
+    openBookMapBtn: 'Mở Kịch bản nhà cái',
     soccerBox1: 'Thông số 1X2 & Over 2.5',
     soccerBox2: 'Phân tích Over 2.5 & Asian Handicap',
     soccerO25Prob: 'Tỉ lệ Over 2.5',
@@ -59,8 +59,8 @@ const DICT = {
     soccerFairAh: 'Kèo hợp lý',
     soccerMarketLine: 'Thị trường',
     soccerDeepTrap: 'Cảnh báo kèo chấp sâu (Deep Trap) — cần thận trọng khi chọn cửa dưới.',
-    usBox1: 'Mô phỏng / Fair Line & Edge',
-    usBox2: 'Betting Splits & Định hướng nhà cái',
+    usBox1: 'Dự báo mô hình (10.000 kịch bản)',
+    usBox2: 'Tỷ lệ vé / tiền & Định hướng nhà cái',
     homeWinProb: 'Xác suất thắng của',
     projScore: 'Dự kiến',
     simId: 'Mã mô phỏng',
@@ -70,20 +70,20 @@ const DICT = {
     note: 'Ghi chú',
     deltaNote: 'Ghi chú chênh lệch',
     wallets: 'ví',
-    footerText: 'Sir Handicap — Dữ liệu thể thao & Market Book Map',
+    footerText: 'Sir Handicap — Dữ liệu thể thao & Kịch bản nhà cái',
     // Book Map & Treemap
-    bmTitle: 'Market Book Map',
+    bmTitle: 'Kịch bản nhà cái',
     bmSubtitle: 'Diện tích ô = thanh khoản ($) · Xanh = nhà cái lời · Đỏ = rủi ro · Chạm ô để soi ma trận 2D',
     bmModeEv: 'Rủi ro (EV)',
     bmModeStake: 'Thanh khoản $',
     bmScopeLive: 'Sắp đá / Đang đá',
     bmScope24h: '24h gần nhất',
-    bmEmpty: 'Chưa có trận nào trong nhóm này có dữ liệu Book Map.',
+    bmEmpty: 'Chưa có trận nào trong nhóm này có dữ liệu Kịch bản nhà cái.',
     bmLiquidity: 'Thanh khoản',
-    downloadCard: 'Tải ảnh Card (PNG)',
+    downloadCard: 'Tải ảnh Kịch bản nhà cái (PNG)',
     exportingCard: 'Đang tạo ảnh...',
     vegasNeeds: 'Phe Chị cái muốn (để nhà cái có lời)',
-    totalCounted: 'Tổng tiền đếm',
+    totalCounted: 'Tiền vào trận',
     lineMovement: 'Biến động kèo',
     bestCase: 'Chị cái thích nhất (Lời nhiều nhất)',
     worstCase: 'Chị cái sợ nhất (Lỗ nhiều nhất)',
@@ -172,7 +172,7 @@ const DICT = {
     lockedTipsTitle: 'Kèo phân tích dành riêng cho thành viên VIP',
     lockedTipsGuestDesc: 'Đăng nhập tài khoản VIP để xem toàn bộ thông số kèo chốt, mô phỏng và xác suất. Các trận gắn nhãn "Miễn phí" luôn mở công khai.',
     lockedTipsFreeDesc: 'Tài khoản của bạn đang ở gói Free. Hãy liên hệ quản trị viên để kích hoạt quyền VIP, hoặc xem các trận gắn nhãn "Miễn phí".',
-    lockedBmTitle: 'Book Map chi tiết dành riêng cho VIP',
+    lockedBmTitle: 'Kịch bản nhà cái chi tiết dành riêng cho VIP',
     lockedBmDesc: 'Ma trận nhiệt 2D và phân tích định hướng nhà cái của trận này đang được khóa ở máy chủ. Hãy đăng nhập tài khoản VIP hoặc chọn trận gắn nhãn "Miễn phí".',
     statusVipUnlocked: 'Tài khoản VIP · Mở khóa toàn bộ',
     statusAdminUnlocked: 'Quyền Admin · Mở khóa toàn bộ',
@@ -255,7 +255,7 @@ const DICT = {
     soccerFairAh: 'Fair Line',
     soccerMarketLine: 'Market',
     soccerDeepTrap: 'Deep Trap Warning — use caution backing the underdog on deep lines.',
-    usBox1: 'Model / Fair Line & Edge',
+    usBox1: 'Model Projection (10,000 Sims)',
     usBox2: 'Betting Splits & Market Exposure',
     homeWinProb: 'Win Prob:',
     projScore: 'Projected',
@@ -448,7 +448,7 @@ const DICT = {
     soccerFairAh: '公平亚盘',
     soccerMarketLine: '市场盘口',
     soccerDeepTrap: '深盘陷阱警告 (Deep Trap) — 深盘下盘需谨慎。',
-    usBox1: '模型公平盘口 & 优势 (Edge)',
+    usBox1: '模型预测 (10,000次模拟)',
     usBox2: '投注分布、巨鲸流 & 庄家需求',
     homeWinProb: '胜率:',
     projScore: '预测比分',
@@ -972,7 +972,7 @@ export const EXPORT_CARD_DICT = {
     chipMargin: 'Cách biệt',
     chipTotal: 'Tổng điểm',
     disclaimer: 'Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.',
-    brandLine: 'Sir Handicap · Bản đồ dòng tiền',
+    brandLine: 'Sir Handicap · Kịch bản nhà cái',
   },
   zh: {
     subtitle: '庄家盈亏剧本与资金流向',
@@ -1030,4 +1030,49 @@ export type ExportCardDict = (typeof EXPORT_CARD_DICT)[Lang];
 
 export function ecDict(lang: Lang): ExportCardDict {
   return EXPORT_CARD_DICT[lang] || EXPORT_CARD_DICT.vi;
+}
+
+/**
+ * Ước lượng lượng tiền vào trận cộng dồn theo mốc T-x trước giờ bóng lăn.
+ * Chỉ áp dụng cho NBA & NFL trước giờ đấu (tự ẩn khi đã bóng lăn hoặc Bóng đá).
+ */
+export function formatMoneyFlowPace(
+  kickoffIso: string | null | undefined,
+  recordedIso: string | null | undefined,
+  sport: Sport | string,
+  lang: Lang
+): string | null {
+  const sp = String(sport || '').toUpperCase();
+  if (sp !== 'NBA' && sp !== 'NFL') return null;
+  if (!kickoffIso) return null;
+  const koMs = Date.parse(kickoffIso);
+  if (Number.isNaN(koMs)) return null;
+  const refMs = recordedIso ? Date.parse(recordedIso) : Date.now();
+  const baseMs = Number.isNaN(refMs) ? Date.now() : refMs;
+  const minsToKo = (koMs - baseMs) / 60000;
+  if (minsToKo <= 0) return null;
+
+  if (minsToKo > 180) {
+    if (lang === 'en') return '~5–20% pre-game money in (early)';
+    if (lang === 'zh') return '已入场资金约5–20%（早期）';
+    return 'Tiền vào ~5–20% (giai đoạn sớm)';
+  }
+  if (minsToKo > 60) {
+    if (lang === 'en') return '~20–30% money in (direction open)';
+    if (lang === 'zh') return '已入场资金约20–30%（方向未定）';
+    return 'Tiền vào ~20–30% (chưa khóa hướng)';
+  }
+  if (minsToKo > 30) {
+    if (lang === 'en') return '~30–60% money in (peak inflow)';
+    if (lang === 'zh') return '已入场资金约30–60%（主力入场）';
+    return 'Tiền vào ~30–60% (nhịp đổ tiền mạnh)';
+  }
+  if (minsToKo > 15) {
+    if (lang === 'en') return '~60–75% money in (near lock)';
+    if (lang === 'zh') return '已入场资金约60–75%（接近锁定）';
+    return 'Tiền vào ~60–75% (gần chốt)';
+  }
+  if (lang === 'en') return '~75–100% money in (final minutes)';
+  if (lang === 'zh') return '已入场资金约75–100%（临近开赛）';
+  return 'Tiền vào ~75–100% (sát giờ đá)';
 }

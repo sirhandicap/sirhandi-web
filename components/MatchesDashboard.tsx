@@ -49,10 +49,12 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { BookMapView } from './BookMapView';
 import { AuthModal } from './AuthModal';
+import type { PublicModelCardData } from './NbaModelCard';
 
 interface Props {
   matches: MatchRow[];
   bookMaps: BookMapRow[];
+  modelCards?: Record<string, PublicModelCardData>;
   lastUpdatedIso: string | null;
   serverNowIso: string;
   paywallEnabled: boolean;
@@ -72,9 +74,20 @@ function pillarDot(status: PillarStatus): string {
   return 'bg-rose-400';
 }
 
+const CANON_NBA_DASH: Record<string, string> = {
+  BRO: 'BKN', BRK: 'BKN', CHO: 'CHA', GS: 'GSW', GOL: 'GSW',
+  NO: 'NOP', NOR: 'NOP', NY: 'NYK', PHO: 'PHX', SA: 'SAS',
+  SAN: 'SAS', UTAH: 'UTA', WSH: 'WAS',
+};
+function normNbaCode(code: string): string {
+  const u = String(code || '').trim().toUpperCase();
+  return CANON_NBA_DASH[u] || u;
+}
+
 export function MatchesDashboard({
   matches,
   bookMaps,
+  modelCards,
   lastUpdatedIso,
   serverNowIso,
   paywallEnabled,
@@ -516,6 +529,13 @@ export function MatchesDashboard({
                 <MatchCard
                   key={m.match_key}
                   match={m}
+                  modelCard={
+                    m.sport === 'NBA'
+                      ? modelCards?.[m.match_key] ||
+                        modelCards?.[`NBA_${normNbaCode(m.home_team)}_${normNbaCode(m.away_team)}`] ||
+                        null
+                      : null
+                  }
                   isOpen={Boolean(expanded[m.match_key])}
                   onToggle={() => toggleCard(m.match_key)}
                   hasBookMap={bookMapKeySet.has(m.match_key)}
@@ -573,6 +593,7 @@ function KpiCard({
 
 function MatchCard({
   match,
+  modelCard,
   isOpen,
   onToggle,
   hasBookMap,
@@ -583,6 +604,7 @@ function MatchCard({
   lang,
 }: {
   match: MatchRow;
+  modelCard?: PublicModelCardData | null;
   isOpen: boolean;
   onToggle: () => void;
   hasBookMap: boolean;
@@ -742,17 +764,22 @@ function MatchCard({
           )}
           {!isSoccer && t.spd_now !== undefined && t.spd_now !== null && t.spd_now !== '' && (
             <span className="rounded-lg bg-slate-800/90 px-2.5 py-1 text-silver">
-              Spread: {t.spd_open ? `${t.spd_open}→` : ''}{t.spd_now}
+              {lang === 'vi' ? 'Kèo chấp' : 'Spread'}: {t.spd_open ? `${t.spd_open}→` : ''}{t.spd_now}
             </span>
           )}
           {!isSoccer && t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== '' && (
             <span className="rounded-lg bg-slate-800/90 px-2.5 py-1 text-silver">
-              Total: {t.tot_open ? `${t.tot_open}→` : ''}{t.tot_now}
+              {lang === 'vi' ? 'Tài / Xỉu' : 'Total'}: {t.tot_open ? `${t.tot_open}→` : ''}{t.tot_now}
             </span>
           )}
           {t.splits_flag && (
             <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-amber-200">
-              {translateDynamicText(lang, expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team))}
+              {(() => {
+                const sf = translateDynamicText(lang, expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team));
+                return lang === 'vi'
+                  ? sf.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+                  : sf;
+              })()}
             </span>
           )}
           {isSoccer && refOdds && (
@@ -785,7 +812,7 @@ function MatchCard({
           )}
           {match.book_map_stake ? (
             <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-200">
-              Book Map: {formatUsd(match.book_map_stake)}
+              {tr(lang, 'tabBookMap')}: {formatUsd(match.book_map_stake)}
             </span>
           ) : null}
         </div>
@@ -902,7 +929,7 @@ function MatchCard({
                             <>
                               {tr(lang, 'soccerFairAh')} <strong>{sEval.fair_ah}</strong>
                               {sEval.ah_line !== null && sEval.ah_edge != null
-                                ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · Edge ${formatSigned(sEval.ah_edge)} → ${translateDynamicText(lang, sEval.ah_verdict)}`
+                                ? ` · ${tr(lang, 'soccerMarketLine')} ${formatSigned(sEval.ah_line)} · ${lang === 'vi' ? 'Chênh' : 'Edge'} ${formatSigned(sEval.ah_edge)} → ${translateDynamicText(lang, sEval.ah_verdict)}`
                                 : ` → ${translateDynamicText(lang, sEval.ah_verdict)}`}
                             </>
                           ) : (
@@ -934,27 +961,90 @@ function MatchCard({
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <InfoBox title={tr(lang, 'usBox1')}>
-                    <div>
-                      • Model Spread: <strong>{formatSigned(v?.model_spread)}</strong> | Edge:{' '}
-                      <strong className="text-goldSoft">{formatSigned(v?.edge_spd)}</strong>
-                    </div>
-                    <div>
-                      • Model Total: <strong>{v?.model_total || '—'}</strong> | Edge:{' '}
-                      <strong className="text-goldSoft">{formatSigned(v?.edge_tot)}</strong>
-                    </div>
-                    <div>
-                      • {tr(lang, 'homeWinProb')} {homeFull}: <strong>{formatPct(v?.home_win_prob)}</strong>
-                      {v?.proj_away && v?.proj_home ? ` · ${tr(lang, 'projScore')}: ${v.proj_away}–${v.proj_home}` : ''}
-                    </div>
-                    {v?.sim_id && <div>• {tr(lang, 'simId')}: <span className="text-slate-300">{v.sim_id}</span></div>}
+                    {modelCard ? (
+                      <>
+                        <div>
+                          • <strong>Kèo chấp:</strong>{' '}
+                          {(() => {
+                            const m = Number(modelCard.margin_home.toFixed(1));
+                            const marginTxt =
+                              Math.abs(m) < 0.05
+                                ? 'Hai đội cân bằng điểm số'
+                                : m > 0
+                                ? `${modelCard.home_full} thắng ${m.toFixed(1)} điểm`
+                                : `${modelCard.away_full} thắng ${Math.abs(m).toFixed(1)} điểm`;
+                            return (
+                              <>
+                                <span>{marginTxt}</span>
+                                {modelCard.spread_lean_team &&
+                                  modelCard.spread_edge_pts !== null &&
+                                  modelCard.spread_edge_pts !== undefined && (
+                                    <strong className="text-emerald-300">
+                                      {' '}
+                                      · Nghiêng {modelCard.spread_lean_team} (+{modelCard.spread_edge_pts.toFixed(1)}đ)
+                                    </strong>
+                                  )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                        <div>
+                          • <strong>Tài / Xỉu:</strong>{' '}
+                          <span>{modelCard.model_total.toFixed(1)} điểm</span>
+                          {modelCard.total_lean_side &&
+                            modelCard.total_edge_pts !== null &&
+                            modelCard.total_edge_pts !== undefined && (
+                              <strong className="text-sky-300">
+                                {' '}
+                                · Nghiêng {modelCard.total_lean_side === 'OVER' ? 'Over' : 'Under'} (
+                                {modelCard.total_edge_pts.toFixed(1)}đ)
+                              </strong>
+                            )}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div>
+                          • <strong>Kèo chấp:</strong>{' '}
+                          {v?.model_spread !== null && v?.model_spread !== undefined && !Number.isNaN(Number(v.model_spread)) ? (
+                            <strong>
+                              {Number(v.model_spread) < 0
+                                ? `${homeFull} thắng ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
+                                : Number(v.model_spread) > 0
+                                ? `${awayFull} thắng ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
+                                : 'Hai đội cân bằng điểm số'}
+                            </strong>
+                          ) : (
+                            <span className="text-slate-400">Chờ cập nhật mô hình</span>
+                          )}
+                        </div>
+                        <div>
+                          • <strong>Tài / Xỉu:</strong>{' '}
+                          {v?.model_total ? (
+                            <strong>{v.model_total} điểm</strong>
+                          ) : (
+                            <span className="text-slate-400">Chờ cập nhật mô hình</span>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </InfoBox>
 
                   <InfoBox title={tr(lang, 'usBox2')}>
-                    <div>• Spread Splits ({homeFull}): {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)} {tr(lang, 'money')}</div>
-                    <div>• Total Splits (Over): {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)} {tr(lang, 'money')}</div>
+                    <div>
+                      • {lang === 'vi' ? 'Kèo chấp' : 'Spread Splits'} ({homeFull}):{' '}
+                      {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)}{' '}
+                      {tr(lang, 'money')}
+                    </div>
+                    <div>
+                      • {lang === 'vi' ? 'Tài / Xỉu' : 'Total Splits'} (Over):{' '}
+                      {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)}{' '}
+                      {tr(lang, 'money')}
+                    </div>
                     {isAdmin && (t.poly_side || t.poly_move || t.poly_odds_dec) && (
                       <div>
-                        • {tr(lang, 'soccerPolyFlow')}: {t.poly_side || '—'} {t.poly_move ? `(${t.poly_move})` : ''}{' '}
+                        • {tr(lang, 'soccerPolyFlow')}: {t.poly_side || '—'}{' '}
+                        {t.poly_move ? `(${t.poly_move})` : ''}{' '}
                         {t.poly_odds_dec ? `· Odds ${t.poly_odds_dec}` : ''}
                       </div>
                     )}
@@ -962,15 +1052,20 @@ function MatchCard({
                       <div className="text-emerald-300">
                         • {tr(lang, 'vegasNeeds')}:{' '}
                         <strong>
-                          {translateDynamicText(
-                            lang,
-                            expandBettingText(
-                              match.book_map_needs,
-                              match.sport,
-                              match.home_team,
-                              match.away_team
-                            )
-                          )}
+                          {(() => {
+                            const vn = translateDynamicText(
+                              lang,
+                              expandBettingText(
+                                match.book_map_needs,
+                                match.sport,
+                                match.home_team,
+                                match.away_team
+                              )
+                            );
+                            return lang === 'vi'
+                              ? vn.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+                              : vn;
+                          })()}
                         </strong>
                       </div>
                     )}

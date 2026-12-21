@@ -271,7 +271,37 @@ def parse_iso_dt(iso: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def fmt_time_line_vi(sport_label: str, kickoff_iso: Optional[str], updated_iso: Optional[str]) -> str:
+
+def fmt_money_flow_pace_vi(
+    sport: str, kickoff_iso: Optional[str], updated_iso: Optional[str]
+) -> str:
+    """Ước lượng lượng tiền vào trận cộng dồn theo mốc T-x (chỉ áp dụng cho NBA & NFL trước giờ bóng lăn)."""
+    if str(sport or "").upper() not in ("NBA", "NFL"):
+        return ""
+    ko = parse_iso_dt(kickoff_iso)
+    if not ko:
+        return ""
+    ref = parse_iso_dt(updated_iso) or datetime.now(VN_TZ)
+    mins_to_ko = (ko - ref).total_seconds() / 60.0
+    if mins_to_ko <= 0:
+        return ""
+    if mins_to_ko > 180:
+        return "Tiền vào ~5-20% (giai đoạn sớm)"
+    if mins_to_ko > 60:
+        return "Tiền vào ~20-30% (chưa khóa hướng)"
+    if mins_to_ko > 30:
+        return "Tiền vào ~30-60% (nhịp đổ tiền mạnh)"
+    if mins_to_ko > 15:
+        return "Tiền vào ~60-75% (gần chốt)"
+    return "Tiền vào ~75-100% (sát giờ đá)"
+
+
+def fmt_time_line_vi(
+    sport_label: str,
+    kickoff_iso: Optional[str],
+    updated_iso: Optional[str],
+    sport_code: str = "",
+) -> str:
     segs = [sport_label]
     ko = parse_iso_dt(kickoff_iso)
     upd = parse_iso_dt(updated_iso)
@@ -282,6 +312,9 @@ def fmt_time_line_vi(sport_label: str, kickoff_iso: Optional[str], updated_iso: 
     if upd:
         u_vn = upd.astimezone(VN_TZ)
         segs.append(f"Cập nhật {u_vn.strftime('%H:%M')}")
+    pace = fmt_money_flow_pace_vi(sport_code, kickoff_iso, updated_iso) if sport_code else ""
+    if pace:
+        segs.append(pace)
     return " · ".join(segs)
 
 
@@ -829,7 +862,7 @@ def render_vip_card_vi(
     t_txt, t_sz = fit_text(draw, match_title, CW, 36, 24, bold=True)
     draw_text(draw, (PAD + 2, title_y), t_txt, t_sz, (248, 250, 252), bold=True)
 
-    time_line = fmt_time_line_vi(sport_lbl, match.get("kickoff_at"), updated_iso)
+    time_line = fmt_time_line_vi(sport_lbl, match.get("kickoff_at"), updated_iso, sport_code=sport)
     tm_txt, tm_sz = fit_text(draw, time_line, CW, 18, 14, bold=False)
     draw_text(draw, (PAD + 2, title_y + 46), tm_txt, tm_sz, (148, 163, 184), bold=False)
 
@@ -1074,7 +1107,7 @@ def render_vip_card_vi(
     # ==================== 8. FOOTER ====================
     d_txt, d_sz = fit_text(draw, "Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.", CW, 14, 12, bold=False)
     draw_text(draw, (PAD + 2, footer_y), d_txt, d_sz, (148, 163, 184), bold=False)
-    b_txt, b_sz = fit_text(draw, f"{DOMAIN_TEXT} · Sir Handicap · Bản đồ dòng tiền", CW, 15, 12, bold=True)
+    b_txt, b_sz = fit_text(draw, f"{DOMAIN_TEXT} · Sir Handicap · Kịch bản nhà cái", CW, 15, 12, bold=True)
     draw_text(draw, (PAD + 2, footer_y + 24), b_txt, b_sz, (100, 116, 139), bold=True)
 
     buf = io.BytesIO()

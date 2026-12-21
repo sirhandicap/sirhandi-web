@@ -15,6 +15,7 @@ import { soccerPairSignature, tierRank } from '@/lib/format';
 import { sanitizeBookmakerNames } from '@/lib/i18n';
 import { evaluateMoneyFlowRules } from '@/lib/moneyFlowRules';
 import { MatchesDashboard } from '@/components/MatchesDashboard';
+import type { PublicModelCardData } from '@/components/NbaModelCard';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -293,6 +294,15 @@ export default async function HomePage() {
     .order('total_stake_usd', { ascending: false })
     .limit(150);
 
+  const modelCutoffIso = new Date(nowMs - 4 * 24 * 3600 * 1000).toISOString();
+  const { data: mcData } = await supabase
+    .from('model_cards')
+    .select('match_key, sport, home_team, away_team, card_data, updated_at')
+    .eq('sport', 'NBA')
+    .gte('updated_at', modelCutoffIso)
+    .order('updated_at', { ascending: false })
+    .limit(80);
+
   if (matchErr) {
     return (
       <MatchesDashboard
@@ -482,10 +492,42 @@ export default async function HomePage() {
 
   const rows = deduplicateSoccerRows(rawRows);
 
+  const CANON_NBA: Record<string, string> = {
+    BRO: 'BKN', BRK: 'BKN', CHO: 'CHA', GS: 'GSW', GOL: 'GSW',
+    NO: 'NOP', NOR: 'NOP', NY: 'NYK', PHO: 'PHX', SA: 'SAS',
+    SAN: 'SAS', UTAH: 'UTA', WSH: 'WAS',
+  };
+  const normNba = (c: unknown) => {
+    const u = String(c || '').trim().toUpperCase();
+    return CANON_NBA[u] || u;
+  };
+  const unlockedNbaPairs = new Set<string>();
+  const unlockedKeys = new Set<string>();
+  for (const r of rows) {
+    if (!r.is_locked) {
+      unlockedKeys.add(r.match_key);
+      if (r.sport === 'NBA') {
+        unlockedNbaPairs.add(`NBA_${normNba(r.home_team)}_${normNba(r.away_team)}`);
+      }
+    }
+  }
+  const modelCardsMap: Record<string, PublicModelCardData> = {};
+  for (const mc of mcData || []) {
+    const cd = mc.card_data as PublicModelCardData | null;
+    if (!cd) continue;
+    const mk = mc.match_key ? String(mc.match_key) : '';
+    const pairKey = `NBA_${normNba(mc.home_team)}_${normNba(mc.away_team)}`;
+    const allowed = hasFullAccess || (mk && unlockedKeys.has(mk)) || unlockedNbaPairs.has(pairKey);
+    if (!allowed) continue;
+    if (mk && !modelCardsMap[mk]) modelCardsMap[mk] = cd;
+    if (!modelCardsMap[pairKey]) modelCardsMap[pairKey] = cd;
+  }
+
   return (
     <MatchesDashboard
       matches={rows}
       bookMaps={bookMaps}
+      modelCards={modelCardsMap}
       lastUpdatedIso={latestUpdated}
       serverNowIso={serverNowIso}
       paywallEnabled={paywallEnabled}

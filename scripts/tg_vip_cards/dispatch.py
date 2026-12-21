@@ -1,12 +1,12 @@
 """
-Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.5).
+Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.6).
 Optimized for NBA & NFL only (SOCCER excluded) with 2 report checkpoints per game:
-  - Stage T60 (Báo cáo sớm ~60 phút trước trận): window T-68..T-46m -> saved in tg_dispatches as lang='vi_t60'
-  - Stage T5  (Chốt cuối sát giờ bóng lăn):      window T-15..T+3m  -> saved in tg_dispatches as lang='vi_t5'
+  - Stage T120 (Báo cáo sớm ~2 giờ trước trận): window T-132..T-105m -> saved in tg_dispatches as lang='vi_t120'
+  - Stage T25  (Chốt trước trận ~25p ≈ 35p trước tip-off): window T-32..T-15m -> saved in tg_dispatches as lang='vi_t25'
 Cách B (2 independent square-ish cards for NBA):
   - Thẻ 1/2 (Book Map + Splits): rings notification normally, displays lead-in banner when Thẻ 2/2 exists.
   - Thẻ 2/2 (Mô hình 10.000 kịch bản): sent 0.5s right after Thẻ 1/2 with disable_notification=True,
-    tracked independently under lang='vi_t60_mod' / 'vi_t5_mod'.
+    tracked independently under lang='vi_t120_mod' / 'vi_t25_mod'.
   - Independent catch-up pass: if Thẻ 1/2 already went out before /admin/sim finished, sends Thẻ 2/2 automatically
     on the next trigger once `public.model_cards` has the game ready.
 """
@@ -35,23 +35,25 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_LOGO = os.path.join(REPO_ROOT, "public", "logo.png")
 
 STAGE_META: Dict[str, Dict[str, str]] = {
-    "T60": {
-        "db_lang": f"{LANG_BASE}_t60",
-        "mod_db_lang": f"{LANG_BASE}_t60_mod",
-        "card_badge": "Báo cáo T-60",
-        "caption_tag": "📊 <b>[T-60]</b>",
-        "caption_footer": "⏱ Báo cáo sớm trước trận (~60p) · Sir Handicap VIP",
-        "file_tag": "T60",
+    "T120": {
+        "db_lang": f"{LANG_BASE}_t120",
+        "mod_db_lang": f"{LANG_BASE}_t120_mod",
+        "card_badge": "Báo cáo T-120",
+        "caption_tag": "📊 <b>[T-120]</b>",
+        "caption_footer": "⏱ Báo cáo sớm trước trận (~2 giờ) · Sir Handicap VIP",
+        "file_tag": "T120",
     },
-    "T5": {
-        "db_lang": f"{LANG_BASE}_t5",
-        "mod_db_lang": f"{LANG_BASE}_t5_mod",
-        "card_badge": "Chốt T-5",
-        "caption_tag": "🔒 <b>[CHỐT T-5]</b>",
-        "caption_footer": "🔒 Snapshot chốt sát giờ bóng lăn · Sir Handicap VIP",
-        "file_tag": "T5",
+    "T25": {
+        "db_lang": f"{LANG_BASE}_t25",
+        "mod_db_lang": f"{LANG_BASE}_t25_mod",
+        "card_badge": "Chốt T-25",
+        "caption_tag": "🔒 <b>[CHỐT T-25]</b>",
+        "caption_footer": "🔒 Snapshot chốt trước giờ bóng lăn (~25p) · Sir Handicap VIP",
+        "file_tag": "T25",
     },
 }
+
+STAGE_ALIAS: Dict[str, str] = {"T60": "T120", "T5": "T25", "T120": "T120", "T25": "T25"}
 
 
 def env_str(name: str, default: str = "") -> str:
@@ -130,14 +132,14 @@ def fetch_supabase_data(
     bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
 
     # Fetch already-dispatched match keys per stage (Thẻ 1/2 + Thẻ 2/2)
-    sent_by_stage: Dict[str, Set[str]] = {"T60": set(), "T5": set()}
-    sent_mod_by_stage: Dict[str, Set[str]] = {"T60": set(), "T5": set()}
+    sent_by_stage: Dict[str, Set[str]] = {"T120": set(), "T25": set()}
+    sent_mod_by_stage: Dict[str, Set[str]] = {"T120": set(), "T25": set()}
     all_langs = ",".join(
         [
-            STAGE_META["T60"]["db_lang"],
-            STAGE_META["T5"]["db_lang"],
-            STAGE_META["T60"]["mod_db_lang"],
-            STAGE_META["T5"]["mod_db_lang"],
+            STAGE_META["T120"]["db_lang"],
+            STAGE_META["T25"]["db_lang"],
+            STAGE_META["T120"]["mod_db_lang"],
+            STAGE_META["T25"]["mod_db_lang"],
         ]
     )
     r_sent = requests.get(
@@ -157,14 +159,14 @@ def fetch_supabase_data(
             lg = row.get("lang")
             if not mk:
                 continue
-            if lg == STAGE_META["T60"]["db_lang"]:
-                sent_by_stage["T60"].add(mk)
-            elif lg == STAGE_META["T5"]["db_lang"]:
-                sent_by_stage["T5"].add(mk)
-            elif lg == STAGE_META["T60"]["mod_db_lang"]:
-                sent_mod_by_stage["T60"].add(mk)
-            elif lg == STAGE_META["T5"]["mod_db_lang"]:
-                sent_mod_by_stage["T5"].add(mk)
+            if lg == STAGE_META["T120"]["db_lang"]:
+                sent_by_stage["T120"].add(mk)
+            elif lg == STAGE_META["T25"]["db_lang"]:
+                sent_by_stage["T25"].add(mk)
+            elif lg == STAGE_META["T120"]["mod_db_lang"]:
+                sent_mod_by_stage["T120"].add(mk)
+            elif lg == STAGE_META["T25"]["mod_db_lang"]:
+                sent_mod_by_stage["T25"].add(mk)
     else:
         print(
             f"[WARN] Could not read tg_dispatches (HTTP {r_sent.status_code}): {r_sent.text[:200]}.",
@@ -354,16 +356,16 @@ def _has_nba_model_card(supa_url: str, supa_secret: str, match: Dict[str, Any]) 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-60 & T-5) to Telegram (VI v1.5).")
+    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-120 & T-25) to Telegram (VI v1.6).")
     parser.add_argument("--dry-run", action="store_true", help="Render cards to out_cards/ without sending to Telegram.")
-    parser.add_argument("--stage", choices=["T60", "T5"], default=None, help="Force a specific stage (T60 or T5) when testing.")
+    parser.add_argument("--stage", choices=["T120", "T25", "T60", "T5"], default=None, help="Force a specific stage (T60 or T5) when testing.")
     parser.add_argument("--force-match-key", default="", help="Render/send a specific match_key immediately.")
     parser.add_argument("--test-latest-n", type=int, default=0, help="Send/render next N upcoming matches ignoring time window.")
     parser.add_argument("--sports", default="", help="Comma-separated sports filter (default: NBA,NFL).")
-    parser.add_argument("--t60-min", type=int, default=env_int("T60_WINDOW_MIN", 46))
-    parser.add_argument("--t60-max", type=int, default=env_int("T60_WINDOW_MAX", 68))
-    parser.add_argument("--t5-min", type=int, default=env_int("T5_WINDOW_MIN", -3))
-    parser.add_argument("--t5-max", type=int, default=env_int("T5_WINDOW_MAX", 15))
+    parser.add_argument("--t120-min", type=int, default=env_int("T120_WINDOW_MIN", 105))
+    parser.add_argument("--t120-max", type=int, default=env_int("T120_WINDOW_MAX", 132))
+    parser.add_argument("--t25-min", type=int, default=env_int("T25_WINDOW_MIN", 15))
+    parser.add_argument("--t25-max", type=int, default=env_int("T25_WINDOW_MAX", 32))
     parser.add_argument("--min-stake", type=float, default=float(env_str("MIN_STAKE_USD", "0") or 0))
     args = parser.parse_args()
 
@@ -392,21 +394,22 @@ def main() -> int:
     now_utc = datetime.now(timezone.utc)
     archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
     print(
-        f"[INFO] Starting VIP Card Dispatch (VI v1.5 · Cách B) at {now_utc.isoformat()} | dry_run={dry_run} | "
+        f"[INFO] Starting VIP Card Dispatch (VI v1.6 · Cách B) at {now_utc.isoformat()} | dry_run={dry_run} | "
         f"archive={archive_enabled} | sports={sorted(allowed_sports)} | "
-        f"T60=T-{args.t60_max}..T-{args.t60_min}m | T5=T-{args.t5_max}..T{-args.t5_min:+d}m"
+        f"T120=T-{args.t120_max}..T-{args.t120_min}m | T25=T-{args.t25_max}..T-{args.t25_min}m"
     )
 
     matches, bm_by_key, sent_by_stage, sent_mod_by_stage = fetch_supabase_data(supa_url, supa_secret, now_utc)
     candidates = [m for m in matches if m.get("match_key") in bm_by_key]
     print(
         f"[INFO] Loaded {len(matches)} NBA/NFL matches, {len(bm_by_key)} book_maps, "
-        f"sent_1/2(T60={len(sent_by_stage['T60'])}, T5={len(sent_by_stage['T5'])}), "
-        f"sent_2/2(T60={len(sent_mod_by_stage['T60'])}, T5={len(sent_mod_by_stage['T5'])})."
+        f"sent_1/2(T120={len(sent_by_stage['T120'])}, T25={len(sent_by_stage['T25'])}), "
+        f"sent_2/2(T120={len(sent_mod_by_stage['T120'])}, T25={len(sent_mod_by_stage['T25'])})."
     )
 
     jobs: List[Tuple[str, Dict[str, Any]]] = []
-    manual_stage = args.stage or "T60"
+    norm_stage = STAGE_ALIAS.get(args.stage, args.stage) if args.stage else None
+    manual_stage = norm_stage or "T120"
     is_manual_run = bool(force_key or test_n > 0)
 
     if force_key:
@@ -426,7 +429,7 @@ def main() -> int:
                 upcoming.append(m)
         jobs = [(manual_stage, m) for m in upcoming[:test_n]]
     else:
-        stages_to_check = [args.stage] if args.stage else ["T5", "T60"]
+        stages_to_check = [norm_stage] if norm_stage else ["T25", "T120"]
         for m in candidates:
             key = m["match_key"]
             sp = str(m.get("sport") or "").upper()
@@ -440,18 +443,18 @@ def main() -> int:
                 continue
             mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
 
-            if "T5" in stages_to_check and key not in sent_by_stage["T5"]:
-                if args.t5_min <= mins_to_ko <= args.t5_max:
-                    jobs.append(("T5", m))
+            if "T25" in stages_to_check and key not in sent_by_stage["T25"]:
+                if args.t25_min <= mins_to_ko <= args.t25_max:
+                    jobs.append(("T25", m))
                     continue
 
-            if "T60" in stages_to_check and key not in sent_by_stage["T60"]:
-                if args.t60_min <= mins_to_ko <= args.t60_max:
-                    jobs.append(("T60", m))
+            if "T120" in stages_to_check and key not in sent_by_stage["T120"]:
+                if args.t120_min <= mins_to_ko <= args.t120_max:
+                    jobs.append(("T120", m))
 
     jobs.sort(
         key=lambda item: (
-            0 if item[0] == "T5" else 1,
+            0 if item[0] == "T25" else 1,
             item[1].get("kickoff_at") or "",
             -float(bm_by_key[item[1]["match_key"]].get("total_stake_usd") or 0),
         )
@@ -613,14 +616,14 @@ def main() -> int:
             if not ko_dt:
                 continue
             mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
-            if mins_to_ko < args.t5_min:
+            if mins_to_ko < 0:
                 continue
 
             catchup_stage: Optional[str] = None
-            if key in sent_by_stage["T5"] and key not in sent_mod_by_stage["T5"]:
-                catchup_stage = "T5"
-            elif key in sent_by_stage["T60"] and key not in sent_mod_by_stage["T60"] and mins_to_ko > args.t5_max:
-                catchup_stage = "T60"
+            if key in sent_by_stage["T25"] and key not in sent_mod_by_stage["T25"]:
+                catchup_stage = "T25"
+            elif key in sent_by_stage["T120"] and key not in sent_mod_by_stage["T120"] and mins_to_ko > args.t25_max:
+                catchup_stage = "T120"
 
             if not catchup_stage or (catchup_stage, key) in just_processed_mod:
                 continue

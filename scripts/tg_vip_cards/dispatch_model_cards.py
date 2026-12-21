@@ -1,5 +1,5 @@
 """
-Independent Dispatcher for Thẻ 2/2 — Mô hình Dự báo Định lượng (NBA) using Cách B (sendPhoto x2, silent 2nd ping).
+Independent Dispatcher for Thẻ 2/2 — Mô hình Dự báo (NBA) using Cách B (sendPhoto x2, silent 2nd ping).
 Can be used in TWO ways:
   1) Imported by `dispatch.py` to fire Thẻ 2/2 immediately right after Thẻ 1/2 for the SAME match (0.5s delay, silent).
   2) Executed standalone (`python3 scripts/tg_vip_cards/dispatch_model_cards.py --stage t60`) to send any newly-ready
@@ -148,7 +148,7 @@ def dispatch_single_model_card(
     match_key: str,
     home_team: str,
     away_team: str,
-    stage: str = "t60",
+    stage: str = "t120",
     protect_content: bool = True,
     disable_notification: bool = True,
     dry_run: bool = False,
@@ -162,9 +162,14 @@ def dispatch_single_model_card(
     Sends Thẻ 2/2 (1080x1080) independently for a single NBA match.
     Tracks dispatch under `vi_{stage}_mod` in `tg_dispatches`.
     """
-    st_low = str(stage).lower().strip()
+    st_raw = str(stage).lower().strip()
+    if st_raw in ("t25", "25", "t5", "5"):
+        st_low = "t25"
+        stage_label = "T-25"
+    else:
+        st_low = "t120"
+        stage_label = "T-120"
     lang_tag = f"vi_{st_low}_mod"
-    stage_label = "T-5" if "5" in st_low else "T-60"
 
     if not dry_run and not force and is_model_card_sent(supa_url, supa_secret, match_key, lang_tag):
         return False, f"already_sent ({lang_tag})"
@@ -228,7 +233,7 @@ def dispatch_single_model_card(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone dispatcher for NBA Thẻ 2/2 (Model Cards).")
-    parser.add_argument("--stage", choices=["t60", "t5"], default="t60")
+    parser.add_argument("--stage", choices=["t120", "t25", "t60", "t5"], default="t120")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--slate-date", default="", help="Optional YYYY-MM-DD filter (default: last 24h updates)")

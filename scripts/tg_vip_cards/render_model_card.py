@@ -1,5 +1,5 @@
 """
-Pillow 1080x1080 Square Card Renderer for Sir Handicap — Thẻ 2/2: Mô hình Dự báo Định lượng (NBA).
+Pillow 1080x1080 Square Card Renderer for Sir Handicap — Thẻ 2/2: Mô hình Dự báo (NBA).
 Follows all Sir Handicap public-safe rules:
   - 1080x1080 square format (independent standalone card, paired with Thẻ 1/2 via Cách B: sendPhoto x2).
   - Vietnamese UI, VN timezone (Asia/Ho_Chi_Minh), Home vs Away order (Home LEFT, Away RIGHT).
@@ -186,11 +186,11 @@ def _fmt_market_spread_sentence(home_full: str, away_full: str, mkt_spd_home: Op
 
 def render_model_card_vi(
     card_data: Dict[str, Any],
-    stage_label: str = "T-60",
+    stage_label: str = "T-120",
     domain_text: str = "sirhandi-web.vercel.app",
 ) -> bytes:
     """
-    Renders a crisp 1080x1080 PNG for Thẻ 2/2 (Mô hình Dự báo Định lượng — NBA).
+    Renders a crisp 1080x1080 PNG for Thẻ 2/2 (Mô hình Dự báo — NBA).
     """
     W, H = 1080, 1080
     PAD = 38
@@ -233,7 +233,7 @@ def render_model_card_vi(
 
     # ==================== 1. HEADER ====================
     y = 36
-    tag_lbl = f"THẺ 2/2 · MÔ HÌNH DỰ BÁO ĐỊNH LƯỢNG ({stage_label})" if stage_label else "THẺ 2/2 · MÔ HÌNH DỰ BÁO ĐỊNH LƯỢNG"
+    tag_lbl = f"THẺ 2/2 · MÔ HÌNH DỰ BÁO ({stage_label})" if stage_label else "THẺ 2/2 · MÔ HÌNH DỰ BÁO"
     w_tag, _ = _pill(draw, PAD, y, tag_lbl, 14, (238, 210, 120), (34, 28, 14, 255), (212, 175, 55, 170), px=13, py=5)
     _pill(draw, PAD + w_tag + 10, y, ko_txt, 14, (203, 213, 225), (20, 28, 42, 255), (51, 65, 85, 255), weight="semi", px=13, py=5)
 
@@ -382,7 +382,7 @@ def render_model_card_vi(
     return buf.getvalue()
 
 
-def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-60") -> str:
+def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-120") -> str:
     home_full = str(card_data.get("home_full") or card_data.get("home_code") or "")
     away_full = str(card_data.get("away_full") or card_data.get("away_code") or "")
     proj_home = float(card_data.get("proj_home") or 0)
