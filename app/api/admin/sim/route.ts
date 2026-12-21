@@ -56,7 +56,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Thiếu cấu hình SUPABASE_URL hoặc SUPABASE_SECRET_KEY.' }, { status: 500 });
   }
 
-  const ghToken = process.env.GITHUB_PAT || process.env.GITHUB_TOKEN || '';
+  const ghToken =
+    process.env.GITHUB_PAT2 ||
+    process.env.GITHUB_PAT ||
+    process.env.GITHUB_TOKEN ||
+    '';
   const ghOwner = process.env.EDGE_REPO_OWNER || 'sirhandicap';
   const ghRepo = process.env.EDGE_REPO_NAME || 'edge-repo';
   const ghBranch = process.env.EDGE_REPO_BRANCH || 'main';
@@ -64,7 +68,7 @@ export async function POST(req: NextRequest) {
 
   if (!ghToken) {
     return NextResponse.json(
-      { error: 'Thiếu biến môi trường GITHUB_PAT trên Vercel (Fine-grained PAT có quyền Actions: Read and write trên sirhandicap/edge-repo).' },
+      { error: 'Thiếu biến môi trường GITHUB_PAT2 (hoặc GITHUB_PAT) trên Vercel. Hãy kiểm tra biến đã bật cho môi trường Production và đã Redeploy.' },
       { status: 500 }
     );
   }
