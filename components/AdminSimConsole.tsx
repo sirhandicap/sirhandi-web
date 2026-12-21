@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { NbaModelCard, type PublicModelCardData } from '@/components/NbaModelCard';
 
 interface QuesItem {
   player: string;
@@ -9,6 +10,14 @@ interface QuesItem {
   if_in_min?: number;
   if_out_shift?: Record<string, number>;
   status?: 'IN' | 'OUT';
+}
+
+interface TacticalAnalysisInput {
+  matchup?: string;
+  home_case?: string;
+  away_case?: string;
+  over_case?: string;
+  under_case?: string;
 }
 
 interface GameInput {
@@ -23,6 +32,7 @@ interface GameInput {
   ques?: QuesItem[];
   ques_state?: Record<string, 'IN' | 'OUT'>;
   minutes: Record<string, Record<string, number>>;
+  analysis?: TacticalAnalysisInput;
   note?: string;
   selected?: boolean;
 }
@@ -58,6 +68,9 @@ interface GameResult {
     applied_minutes?: Record<string, Record<string, number>>;
     raw_minute_sums?: Record<string, number>;
   } | null;
+  public_model_card?: PublicModelCardData | null;
+  model_card_saved?: boolean;
+  model_card_msg?: string;
   diff_margin?: number | null;
   diff_total?: number | null;
   big_diff?: boolean;
@@ -83,6 +96,7 @@ interface SimJobRow {
     error_games?: number;
     big_diff_count?: number;
     hub_pushed_count?: number;
+    model_cards_saved_count?: number;
     data_label?: string;
     engine_lock_ok?: boolean;
     duration_sec?: number;
@@ -96,41 +110,44 @@ const SAMPLE_JSON: SlatePayload = {
   slate_date: new Date().toISOString().slice(0, 10),
   games: [
     {
-      match_key: 'NBA_SAMPLE_BOS_MIA',
-      away: 'BOS',
-      home: 'MIA',
-      out: [],
-      ques: [
-        {
-          player: 'Kristaps Porzingis',
-          team: 'BOS',
-          if_in_min: 30,
-          if_out_shift: { 'Al Horford': 16, 'Luke Kornet': 14 },
-        },
-      ],
+      match_key: 'NBA_SAMPLE_CHI_DAL',
+      away: 'CHI',
+      home: 'DAL',
+      b2b: ['CHI'],
+      spread: [-5.5],
+      total: [227.5],
+      out: ['Kyrie Irving', 'P.J. Washington', 'Dereck Lively II', 'Jalen Smith'],
+      ques: [],
       minutes: {
-        BOS: {
-          'Jayson Tatum': 37,
-          'Jaylen Brown': 36,
-          'Derrick White': 35,
-          'Jrue Holiday': 33,
-          'Kristaps Porzingis': 30,
-          'Al Horford': 22,
-          'Payton Pritchard': 27,
-          'Sam Hauser': 20,
+        DAL: {
+          'Cooper Flagg': 37,
+          'Naji Marshall': 35,
+          'Zaccharie Risacher': 33,
+          'Daniel Gafford': 31,
+          'Caleb Martin': 28,
+          'Max Christie': 26,
+          'Santi Aldama': 28,
+          'Jaden Hardy': 22,
         },
-        MIA: {
-          'Bam Adebayo': 37,
-          'Tyler Herro': 36,
-          'Terry Rozier': 33,
-          'Jaime Jaquez Jr.': 30,
-          'Nikola Jovic': 26,
-          'Duncan Robinson': 26,
-          'Haywood Highsmith': 26,
-          'Kel\'el Ware': 26,
+        CHI: {
+          'Norman Powell': 37,
+          'Josh Giddey': 35,
+          'Matas Buzelis': 34,
+          'Isaac Okoro': 30,
+          'Nic Claxton': 30,
+          'Tre Jones': 26,
+          'Patrick Williams': 24,
+          'Buddy Hield': 24,
         },
       },
-      note: 'Mẫu thử nhanh: kiểm tra luồng /admin/sim -> GitHub Actions -> Supabase',
+      analysis: {
+        matchup: 'Dallas vắng Kyrie Irving và P.J. Washington nên gánh nặng cầm trịch dồn lên Cooper Flagg, còn Daniel Gafford đơn độc đấu sức với Nic Claxton dưới rổ.',
+        away_case: 'Dàn phòng ngự vòng ngoài cực rát của Isaac Okoro cùng sải tay dài từ Matas Buzelis giúp Chicago đủ sức kìm hãm thế trận và bám sát kèo chấp.',
+        home_case: 'Nếu Chicago xuống sức sớm từ hiệp 3 do thi đấu 2 ngày liên tiếp và để dàn cánh cao to của Dallas càn lướt phản công, chủ nhà đủ lực bứt xa trên sân nhà.',
+        under_case: 'Chicago thi đấu 2 ngày liên tiếp nhiều khả năng chủ động ghìm nhịp, chơi chậm chắc dựa vào nhãn quan điều phối của Josh Giddey và bản lĩnh dứt điểm của Norman Powell thay vì đôi công tốn sức.',
+        over_case: 'Nếu hai đội tăng tốc chuyển trạng thái và dàn ném xa vòng ngoài cùng vào tay từ sớm, tổng điểm có thể bị đẩy vượt mốc.',
+      },
+      note: 'Test Thẻ 2/2 CHI @ DAL',
     },
   ],
 };
@@ -183,6 +200,7 @@ export function AdminSimConsole() {
   const [jobs, setJobs] = useState<SimJobRow[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [expandedGame, setExpandedGame] = useState<string | null>(null);
+  const [previewCardKey, setPreviewCardKey] = useState<string | null>(null);
 
   const loadJobs = useCallback(async () => {
     try {
@@ -208,7 +226,6 @@ export function AdminSimConsole() {
     [jobs, activeJobId]
   );
 
-  // Auto-poll every 4s while any job is queued/running
   useEffect(() => {
     const hasPending = jobs.some((j) => j.status === 'queued' || j.status === 'running');
     if (!hasPending) return;
@@ -366,13 +383,12 @@ export function AdminSimConsole() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 px-3 py-4 sm:px-6">
       <div className="max-w-3xl mx-auto space-y-5">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <p className="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">
-              Sir Handicap · Admin NBA Sim Console
+              Sir Handicap · Admin NBA Sim Console (v1.2)
             </p>
-            <h1 className="text-xl font-bold text-white">Chạy Sim Song Song (Rank Gốc vs AI Exact)</h1>
+            <h1 className="text-xl font-bold text-white">Chạy Sim Song Song & Xuất Thẻ 2/2</h1>
           </div>
           <div className="flex items-center gap-2 text-xs">
             <Link
@@ -454,6 +470,7 @@ export function AdminSimConsole() {
                 const awayBad = Math.abs(awaySum - 240) > 10;
                 const homeBad = Math.abs(homeSum - 240) > 10;
                 const isSelected = g.selected !== false;
+                const hasAnalysis = Boolean(g.analysis && (g.analysis.matchup || g.analysis.home_case || g.analysis.away_case));
 
                 return (
                   <div
@@ -462,7 +479,7 @@ export function AdminSimConsole() {
                       isSelected ? 'bg-slate-950/90 border-slate-700' : 'bg-slate-950/40 border-slate-800 opacity-55'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
@@ -471,17 +488,11 @@ export function AdminSimConsole() {
                           className="h-4 w-4 accent-amber-400"
                         />
                         <span className="font-bold text-sm text-white">
-                          {g.away} @ {g.home}
+                          {g.home} vs {g.away}
                         </span>
+                        <span className="text-[11px] text-slate-400">(Chủ vs Khách)</span>
                       </label>
                       <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                        <span
-                          className={`px-2 py-0.5 rounded ${
-                            awayBad ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'
-                          }`}
-                        >
-                          {g.away}: {awaySum.toFixed(0)}p
-                        </span>
                         <span
                           className={`px-2 py-0.5 rounded ${
                             homeBad ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'
@@ -489,6 +500,18 @@ export function AdminSimConsole() {
                         >
                           {g.home}: {homeSum.toFixed(0)}p
                         </span>
+                        <span
+                          className={`px-2 py-0.5 rounded ${
+                            awayBad ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'
+                          }`}
+                        >
+                          {g.away}: {awaySum.toFixed(0)}p
+                        </span>
+                        {hasAnalysis && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-sans">
+                            Có phân tích
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -541,7 +564,12 @@ export function AdminSimConsole() {
                       </div>
                     )}
 
-                    {g.note && <p className="text-xs text-slate-400 italic">💡 {g.note}</p>}
+                    {g.analysis?.matchup && (
+                      <p className="text-xs text-slate-300">🎯 {g.analysis.matchup}</p>
+                    )}
+                    {!g.analysis?.matchup && g.note && (
+                      <p className="text-xs text-slate-400 italic">💡 {g.note}</p>
+                    )}
                   </div>
                 );
               })}
@@ -551,7 +579,7 @@ export function AdminSimConsole() {
             <div className="pt-2 border-t border-slate-800 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <label className="space-y-1 block">
-                  <span className="text-slate-400">Nhánh đẩy lên Quant_Master_Hub</span>
+                  <span className="text-slate-400">Nhánh xuất ra Hub & Thẻ 2/2 (Web / Telegram)</span>
                   <select
                     value={pushBranch}
                     onChange={(e) => setPushBranch(e.target.value as 'rank_base' | 'ai_exact_p4' | 'ai_exact_raw' | 'none')}
@@ -560,7 +588,7 @@ export function AdminSimConsole() {
                     <option value="rank_base">Nhánh Gốc Rank P4 (Khuyến nghị — giữ sạch log)</option>
                     <option value="ai_exact_p4">Nhánh AI Exact (P4 sạch, không trừ trùng vắng)</option>
                     <option value="ai_exact_raw">Nhánh AI Exact (Số gốc thuần Monte Carlo)</option>
-                    <option value="none">Chỉ chạy đối chiếu (KHÔNG đẩy lên Hub)</option>
+                    <option value="none">Chỉ chạy đối chiếu (KHÔNG đẩy Hub / Thẻ 2/2)</option>
                   </select>
                 </label>
 
@@ -573,7 +601,7 @@ export function AdminSimConsole() {
                   >
                     <option value={2000}>2.000 sim (Test nhanh ~15s)</option>
                     <option value={5000}>5.000 sim (Cân bằng ~25s)</option>
-                    <option value={10000}>10.000 sim (Chuẩn v4.7 ~40s)</option>
+                    <option value={10000}>10.000 sim (Chuẩn 10.000 kịch bản ~40s)</option>
                   </select>
                 </label>
               </div>
@@ -584,7 +612,7 @@ export function AdminSimConsole() {
                 onClick={handleSubmit}
                 className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-bold text-sm transition"
               >
-                {submitting ? 'Đang gửi sang GitHub Actions...' : 'Chạy Sim Song Song & Đồng Bộ Hub'}
+                {submitting ? 'Đang gửi sang GitHub Actions...' : 'Chạy Sim Song Song & Đồng Bộ'}
               </button>
             </div>
           </section>
@@ -604,7 +632,7 @@ export function AdminSimConsole() {
         {/* Section 4: Recent Jobs & Comparison Output */}
         <section className="rounded-xl bg-slate-900/90 border border-slate-800 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-amber-300">3. Kết quả đối chiếu (Rank Gốc vs AI Exact)</h2>
+            <h2 className="text-sm font-semibold text-amber-300">3. Kết quả đối chiếu & Xem trước Thẻ 2/2</h2>
             <button
               type="button"
               onClick={loadJobs}
@@ -649,7 +677,6 @@ export function AdminSimConsole() {
             <p className="text-xs text-slate-400">Chưa có lượt chạy sim nào.</p>
           ) : (
             <div className="space-y-3">
-              {/* Job Meta Strip */}
               <div className="flex flex-wrap items-center gap-2 text-xs bg-slate-950 rounded-lg px-3 py-2 border border-slate-800">
                 <span>
                   Trạng thái:{' '}
@@ -666,17 +693,17 @@ export function AdminSimConsole() {
                   </strong>
                 </span>
                 <span className="text-slate-600">·</span>
-                <span>Đẩy Hub: <strong className="text-slate-200">{activeJob.push_branch}</strong></span>
+                <span>Nhánh xuất: <strong className="text-slate-200">{activeJob.push_branch}</strong></span>
                 {activeJob.summary?.duration_sec !== undefined && (
                   <>
                     <span className="text-slate-600">·</span>
                     <span>{activeJob.summary.duration_sec}s</span>
                   </>
                 )}
-                {activeJob.summary?.big_diff_count !== undefined && (
+                {activeJob.summary?.model_cards_saved_count !== undefined && (
                   <>
                     <span className="text-slate-600">·</span>
-                    <span className="text-amber-300">Lệch mạnh (≥3đ): {activeJob.summary.big_diff_count}</span>
+                    <span className="text-emerald-300">Thẻ 2/2 đã lưu: {activeJob.summary.model_cards_saved_count}</span>
                   </>
                 )}
                 {activeJob.summary?.data_label && (
@@ -693,18 +720,18 @@ export function AdminSimConsole() {
                 </p>
               )}
 
-              {/* Per-game comparison cards (mobile-friendly, no wide tables) */}
               {(activeJob.results || []).map((r, i) => {
                 const aiP4 = r.ai_exact?.ai_p4_clean;
                 const aiRaw = r.ai_exact?.ai_raw;
                 const aiMain = aiP4 || aiRaw;
                 const cardKey = `${activeJob.id}_${r.match_key}_${i}`;
-                const isOpen = expandedGame === cardKey;
+                const isMinOpen = expandedGame === cardKey;
+                const isCardPreviewOpen = previewCardKey === cardKey;
 
                 return (
                   <div
                     key={cardKey}
-                    className={`rounded-lg border p-3 space-y-2 ${
+                    className={`rounded-lg border p-3 space-y-2.5 ${
                       r.big_diff
                         ? 'bg-amber-950/20 border-amber-500/50'
                         : 'bg-slate-950 border-slate-800'
@@ -713,7 +740,7 @@ export function AdminSimConsole() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-sm text-white">
-                          {r.away} @ {r.home}
+                          {r.home} vs {r.away}
                         </span>
                         {r.big_diff && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40">
@@ -721,15 +748,26 @@ export function AdminSimConsole() {
                           </span>
                         )}
                       </div>
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded ${
-                          r.hub_pushed
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {r.hub_pushed ? 'Đã đẩy Hub' : r.hub_msg || 'Chưa đẩy Hub'}
-                      </span>
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded ${
+                            r.model_card_saved
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {r.model_card_saved ? 'Thẻ 2/2: Đã lưu' : 'Thẻ 2/2: Nháp'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded ${
+                            r.hub_pushed
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {r.hub_pushed ? 'Đã đẩy Hub' : 'Chưa đẩy Hub'}
+                        </span>
+                      </div>
                     </div>
 
                     {r.error ? (
@@ -743,7 +781,7 @@ export function AdminSimConsole() {
                               {r.home} {fmtSigned(r.rank_base?.margin_home)} · T {r.rank_base?.total.toFixed(1)}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              {r.rank_base?.proj_away}–{r.rank_base?.proj_home} · Win {((r.rank_base?.win_prob_home || 0) * 100).toFixed(1)}%
+                              {r.rank_base?.proj_home}–{r.rank_base?.proj_away} (Chủ–Khách)
                             </div>
                           </div>
 
@@ -755,27 +793,21 @@ export function AdminSimConsole() {
                               {r.home} {fmtSigned(aiMain?.margin_home)} · T {aiMain ? aiMain.total.toFixed(1) : '—'}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              {aiMain ? `${aiMain.proj_away}–${aiMain.proj_home} · Win ${(aiMain.win_prob_home * 100).toFixed(1)}%` : 'N/A'}
+                              {aiMain ? `${aiMain.proj_home}–${aiMain.proj_away}` : 'N/A'}
                               {aiRaw && aiP4 ? ` (Raw ${fmtSigned(aiRaw.margin_home)})` : ''}
                             </div>
                           </div>
 
                           <div className="rounded-md bg-slate-900 p-2 border border-slate-800">
                             <div className="text-[11px] text-amber-300">Chênh (AI − Rank)</div>
-                            <div
-                              className={`font-mono font-bold mt-0.5 ${
-                                r.big_diff ? 'text-amber-300' : 'text-slate-200'
-                              }`}
-                            >
+                            <div className={`font-mono font-bold mt-0.5 ${r.big_diff ? 'text-amber-300' : 'text-slate-200'}`}>
                               Margin {fmtSigned(r.diff_margin)} · Tổng {fmtSigned(r.diff_total)}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              Spread chuẩn: {r.home} {fmtSigned(r.rank_base?.model_spread)} vs {fmtSigned(aiMain?.model_spread)}
+                              Kèo chấp chuẩn: {r.home} {fmtSigned(r.rank_base?.model_spread)} vs {fmtSigned(aiMain?.model_spread)}
                             </div>
                           </div>
                         </div>
-
-                        {r.ai_note && <p className="text-xs text-slate-400">💡 {r.ai_note}</p>}
 
                         {(r.warnings || []).length > 0 && (
                           <p className="text-[11px] text-amber-300/90">
@@ -783,17 +815,36 @@ export function AdminSimConsole() {
                           </p>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => setExpandedGame(isOpen ? null : cardKey)}
-                          className="text-[11px] text-sky-400 hover:underline"
-                        >
-                          {isOpen ? 'Ẩn chi tiết phút AI' : 'Xem phút AI đã áp (240p/đội)'}
-                        </button>
+                        <div className="flex flex-wrap gap-3 text-[11px] pt-0.5">
+                          {r.public_model_card && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewCardKey(isCardPreviewOpen ? null : cardKey)}
+                              className="text-amber-300 hover:underline font-semibold"
+                            >
+                              {isCardPreviewOpen ? 'Ẩn xem trước Thẻ 2/2' : 'Xem trước Thẻ 2/2 (Giao diện khách)'}
+                            </button>
+                          )}
+                          {r.ai_exact?.applied_minutes && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedGame(isMinOpen ? null : cardKey)}
+                              className="text-sky-400 hover:underline"
+                            >
+                              {isMinOpen ? 'Ẩn phút AI' : 'Xem phút AI đã áp (240p/đội)'}
+                            </button>
+                          )}
+                        </div>
 
-                        {isOpen && r.ai_exact?.applied_minutes && (
+                        {isCardPreviewOpen && r.public_model_card && (
+                          <div className="pt-2">
+                            <NbaModelCard cardData={r.public_model_card} />
+                          </div>
+                        )}
+
+                        {isMinOpen && r.ai_exact?.applied_minutes && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px] font-mono">
-                            {[r.away, r.home].map((tm) => (
+                            {[r.home, r.away].map((tm) => (
                               <div key={tm} className="bg-slate-900 rounded p-2 border border-slate-800">
                                 <div className="font-bold text-slate-200 mb-1">
                                   {tm} (gốc AI: {r.ai_exact?.raw_minute_sums?.[tm] ?? '—'}p → 240p)
