@@ -117,19 +117,25 @@ def fetch_supabase_data(
     r_m.raise_for_status()
     matches = r_m.json() or []
 
-    r_bm = requests.get(
-        f"{base}/book_maps",
-        headers=headers,
-        params={
-            "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
-            "sport": "in.(NBA,NFL)",
-            "order": "total_stake_usd.desc",
-            "limit": "200",
-        },
-        timeout=20,
-    )
-    r_bm.raise_for_status()
-    bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
+    match_keys = [str(m["match_key"]) for m in matches if m.get("match_key")]
+    bm_by_key: Dict[str, Dict[str, Any]] = {}
+    for i in range(0, len(match_keys), 80):
+        chunk = match_keys[i : i + 80]
+        in_list = ",".join(f'"{k}"' for k in chunk)
+        r_bm = requests.get(
+            f"{base}/book_maps",
+            headers=headers,
+            params={
+                "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
+                "match_key": f"in.({in_list})",
+                "limit": str(len(chunk)),
+            },
+            timeout=20,
+        )
+        r_bm.raise_for_status()
+        for row in r_bm.json() or []:
+            if row.get("match_key"):
+                bm_by_key[row["match_key"]] = row
 
     # Fetch already-dispatched match keys per stage (Thẻ 1/2 + Thẻ 2/2)
     sent_by_stage: Dict[str, Set[str]] = {"T120": set(), "T25": set()}

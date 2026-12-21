@@ -288,12 +288,6 @@ export default async function HomePage() {
     matchErr = firstQuery.error;
   }
 
-  const { data: bmData } = await supabase
-    .from('book_maps')
-    .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
-    .order('total_stake_usd', { ascending: false })
-    .limit(150);
-
   const modelCutoffIso = new Date(nowMs - 4 * 24 * 3600 * 1000).toISOString();
   const { data: mcData } = await supabase
     .from('model_cards')
@@ -346,7 +340,24 @@ export default async function HomePage() {
     if (Boolean(r.is_public)) publicKeySet.add(key);
   }
 
-  const bookMaps: BookMapRow[] = (bmData || [])
+  const activeKeys = Array.from(activeKeySet);
+  const bmChunks: string[][] = [];
+  for (let i = 0; i < activeKeys.length; i += 100) {
+    bmChunks.push(activeKeys.slice(i, i + 100));
+  }
+  const bmResponses = await Promise.all(
+    bmChunks.map((chunk) =>
+      supabase
+        .from('book_maps')
+        .select('match_key, sport, total_stake_usd, venues, matrix_2d, summary, updated_at')
+        .in('match_key', chunk)
+    )
+  );
+  const bmData = bmResponses
+    .flatMap((res) => res.data || [])
+    .sort((a, b) => (Number(b.total_stake_usd) || 0) - (Number(a.total_stake_usd) || 0));
+
+  const bookMaps: BookMapRow[] = bmData
     .filter((row) => activeKeySet.has(row.match_key))
     .map((row) => {
       const isPub = publicKeySet.has(row.match_key);
