@@ -1,8 +1,14 @@
 """
-Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese).
+Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.5).
 Optimized for NBA & NFL only (SOCCER excluded) with 2 report checkpoints per game:
   - Stage T60 (Báo cáo sớm ~60 phút trước trận): window T-68..T-46m -> saved in tg_dispatches as lang='vi_t60'
   - Stage T5  (Chốt cuối sát giờ bóng lăn):      window T-15..T+3m  -> saved in tg_dispatches as lang='vi_t5'
+Cách B (2 independent square-ish cards for NBA):
+  - Thẻ 1/2 (Book Map + Splits): rings notification normally, displays lead-in banner when Thẻ 2/2 exists.
+  - Thẻ 2/2 (Mô hình 10.000 kịch bản): sent 0.5s right after Thẻ 1/2 with disable_notification=True,
+    tracked independently under lang='vi_t60_mod' / 'vi_t5_mod'.
+  - Independent catch-up pass: if Thẻ 1/2 already went out before /admin/sim finished, sends Thẻ 2/2 automatically
+    on the next trigger once `public.model_cards` has the game ready.
 """
 from __future__ import annotations
 
@@ -18,6 +24,12 @@ import requests
 from render_card import render_vip_card_vi
 from rules import evaluate_money_flow_rules, parse_line_num
 
+try:
+    from dispatch_model_cards import dispatch_single_model_card, fetch_model_card_for_match
+except Exception:
+    dispatch_single_model_card = None  # type: ignore[assignment]
+    fetch_model_card_for_match = None  # type: ignore[assignment]
+
 LANG_BASE = "vi"
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_LOGO = os.path.join(REPO_ROOT, "public", "logo.png")
@@ -25,6 +37,7 @@ DEFAULT_LOGO = os.path.join(REPO_ROOT, "public", "logo.png")
 STAGE_META: Dict[str, Dict[str, str]] = {
     "T60": {
         "db_lang": f"{LANG_BASE}_t60",
+        "mod_db_lang": f"{LANG_BASE}_t60_mod",
         "card_badge": "Báo cáo T-60",
         "caption_tag": "📊 <b>[T-60]</b>",
         "caption_footer": "⏱ Báo cáo sớm trước trận (~60p) · Sir Handicap VIP",
@@ -32,6 +45,7 @@ STAGE_META: Dict[str, Dict[str, str]] = {
     },
     "T5": {
         "db_lang": f"{LANG_BASE}_t5",
+        "mod_db_lang": f"{LANG_BASE}_t5_mod",
         "card_badge": "Chốt T-5",
         "caption_tag": "🔒 <b>[CHỐT T-5]</b>",
         "caption_footer": "🔒 Snapshot chốt sát giờ bóng lăn · Sir Handicap VIP",
@@ -81,7 +95,7 @@ def supabase_headers(secret_key: str) -> Dict[str, str]:
 
 def fetch_supabase_data(
     supa_url: str, secret_key: str, now_utc: datetime
-) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Set[str]]]:
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Set[str]], Dict[str, Set[str]]]:
     base = supa_url.rstrip("/") + "/rest/v1"
     headers = supabase_headers(secret_key)
 
@@ -115,15 +129,24 @@ def fetch_supabase_data(
     r_bm.raise_for_status()
     bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
 
-    # Fetch already-dispatched match keys per stage (vi_t60 & vi_t5)
+    # Fetch already-dispatched match keys per stage (Thẻ 1/2 + Thẻ 2/2)
     sent_by_stage: Dict[str, Set[str]] = {"T60": set(), "T5": set()}
+    sent_mod_by_stage: Dict[str, Set[str]] = {"T60": set(), "T5": set()}
+    all_langs = ",".join(
+        [
+            STAGE_META["T60"]["db_lang"],
+            STAGE_META["T5"]["db_lang"],
+            STAGE_META["T60"]["mod_db_lang"],
+            STAGE_META["T5"]["mod_db_lang"],
+        ]
+    )
     r_sent = requests.get(
         f"{base}/tg_dispatches",
         headers=headers,
         params={
             "select": "match_key,lang",
-            "lang": f"in.({STAGE_META['T60']['db_lang']},{STAGE_META['T5']['db_lang']})",
-            "limit": "2000",
+            "lang": f"in.({all_langs})",
+            "limit": "3000",
             "order": "sent_at.desc",
         },
         timeout=20,
@@ -138,13 +161,17 @@ def fetch_supabase_data(
                 sent_by_stage["T60"].add(mk)
             elif lg == STAGE_META["T5"]["db_lang"]:
                 sent_by_stage["T5"].add(mk)
+            elif lg == STAGE_META["T60"]["mod_db_lang"]:
+                sent_mod_by_stage["T60"].add(mk)
+            elif lg == STAGE_META["T5"]["mod_db_lang"]:
+                sent_mod_by_stage["T5"].add(mk)
     else:
         print(
             f"[WARN] Could not read tg_dispatches (HTTP {r_sent.status_code}): {r_sent.text[:200]}.",
             file=sys.stderr,
         )
 
-    return matches, bm_by_key, sent_by_stage
+    return matches, bm_by_key, sent_by_stage, sent_mod_by_stage
 
 
 def record_dispatch(
@@ -178,17 +205,20 @@ def record_dispatch(
         print(f"[WARN] Failed recording {stage} dispatch for {match_key}: {r.status_code} {r.text[:200]}", file=sys.stderr)
 
 
-def build_caption_vi(meta: Dict[str, Any], stage: str) -> str:
+def build_caption_vi(meta: Dict[str, Any], stage: str, has_model_card: bool = False) -> str:
     st = STAGE_META[stage]
     icon = "🏀" if meta["sport"] == "NBA" else "🏈"
+    part_tag = " · Thẻ 1/2" if has_model_card else ""
     lines = [
-        f"{st['caption_tag']} {icon} <b>{meta['match_title']}</b>",
+        f"{st['caption_tag']} {icon} <b>{meta['match_title']}</b>{part_tag}",
         f"⏰ {meta['kickoff_vn']}",
     ]
     if meta.get("house_needs"):
         lines.append(f"🏦 Phe Chị cái muốn: <b>{meta['house_needs']}</b>")
     if meta.get("shark_pick"):
         lines.append(f"🦈 Dòng tiền cá mập chọn: <b>{meta['shark_pick']}</b>")
+    if has_model_card:
+        lines.append("👇 <b>Xem tiếp Thẻ 2/2 bên dưới:</b> Mô hình 10.000 kịch bản & Góc nhìn đối kháng")
     lines.append(st["caption_footer"])
     return "\n".join(lines)
 
@@ -202,6 +232,7 @@ def send_telegram_photo(
     protect_content: bool = True,
     thread_id: Optional[int] = None,
     max_retries: int = 3,
+    disable_notification: bool = False,
 ) -> Optional[int]:
     url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
     data: Dict[str, Any] = {
@@ -210,6 +241,8 @@ def send_telegram_photo(
         "parse_mode": "HTML",
         "protect_content": "true" if protect_content else "false",
     }
+    if disable_notification:
+        data["disable_notification"] = "true"
     if thread_id:
         data["message_thread_id"] = thread_id
 
@@ -260,7 +293,6 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
     pre_g4 = (pre_snap.get("grid_4x4") or {}) if isinstance(pre_snap, dict) else None
     home_up = str(match.get("home_team") or "").strip().upper()
 
-    # Guardrail #1: nếu trận đã bắt đầu mà không có pregame_snapshot và dữ liệu đã bị ghi đè live
     data_overwritten_live = bool(
         has_started
         and not isinstance(pre_snap, dict)
@@ -302,8 +334,27 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
     )
 
 
+def _has_nba_model_card(supa_url: str, supa_secret: str, match: Dict[str, Any]) -> bool:
+    if fetch_model_card_for_match is None:
+        return False
+    if str(match.get("sport") or "").upper() != "NBA":
+        return False
+    try:
+        row = fetch_model_card_for_match(
+            supa_url,
+            supa_secret,
+            str(match.get("home_team") or ""),
+            str(match.get("away_team") or ""),
+            match_key=str(match.get("match_key") or ""),
+        )
+        return bool(row and isinstance(row.get("card_data"), dict))
+    except Exception as err:
+        print(f"[WARN] model_cards lookup failed for {match.get('match_key')}: {err}", file=sys.stderr)
+        return False
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-60 & T-5) to Telegram (VI).")
+    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-60 & T-5) to Telegram (VI v1.5).")
     parser.add_argument("--dry-run", action="store_true", help="Render cards to out_cards/ without sending to Telegram.")
     parser.add_argument("--stage", choices=["T60", "T5"], default=None, help="Force a specific stage (T60 or T5) when testing.")
     parser.add_argument("--force-match-key", default="", help="Render/send a specific match_key immediately.")
@@ -341,21 +392,22 @@ def main() -> int:
     now_utc = datetime.now(timezone.utc)
     archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
     print(
-        f"[INFO] Starting VIP Card Dispatch (VI) at {now_utc.isoformat()} | dry_run={dry_run} | "
+        f"[INFO] Starting VIP Card Dispatch (VI v1.5 · Cách B) at {now_utc.isoformat()} | dry_run={dry_run} | "
         f"archive={archive_enabled} | sports={sorted(allowed_sports)} | "
         f"T60=T-{args.t60_max}..T-{args.t60_min}m | T5=T-{args.t5_max}..T{-args.t5_min:+d}m"
     )
 
-    matches, bm_by_key, sent_by_stage = fetch_supabase_data(supa_url, supa_secret, now_utc)
+    matches, bm_by_key, sent_by_stage, sent_mod_by_stage = fetch_supabase_data(supa_url, supa_secret, now_utc)
     candidates = [m for m in matches if m.get("match_key") in bm_by_key]
     print(
         f"[INFO] Loaded {len(matches)} NBA/NFL matches, {len(bm_by_key)} book_maps, "
-        f"sent(T60={len(sent_by_stage['T60'])}, T5={len(sent_by_stage['T5'])})."
+        f"sent_1/2(T60={len(sent_by_stage['T60'])}, T5={len(sent_by_stage['T5'])}), "
+        f"sent_2/2(T60={len(sent_mod_by_stage['T60'])}, T5={len(sent_mod_by_stage['T5'])})."
     )
 
-    # Queue of (stage, match_dict)
     jobs: List[Tuple[str, Dict[str, Any]]] = []
     manual_stage = args.stage or "T60"
+    is_manual_run = bool(force_key or test_n > 0)
 
     if force_key:
         matched = [m for m in candidates if m["match_key"] == force_key]
@@ -397,11 +449,6 @@ def main() -> int:
                 if args.t60_min <= mins_to_ko <= args.t60_max:
                     jobs.append(("T60", m))
 
-    if not jobs:
-        print("[INFO] No eligible NBA/NFL matches for T-60 or T-5 in this run.")
-        return 0
-
-    # Priority: T5 (imminent kickoff) first, then kickoff time, then highest market volume
     jobs.sort(
         key=lambda item: (
             0 if item[0] == "T5" else 1,
@@ -416,11 +463,16 @@ def main() -> int:
 
     pause_sec = 2.0 if len(jobs) >= 5 else 1.2
     sent_count = 0
+    mod_sent_count = 0
+    just_processed_mod: Set[Tuple[str, str]] = set()
 
+    # ==================== PASS 1: THẺ 1/2 (+ PAIRED THẺ 2/2 VIA CÁCH B) ====================
     for idx, (stage, m) in enumerate(jobs):
         key = m["match_key"]
         bm = bm_by_key[key]
         st = STAGE_META[stage]
+        has_mod = _has_nba_model_card(supa_url, supa_secret, m)
+
         flow_dir = compute_flow_direction(m, bm, now_utc)
         png_bytes, meta = render_vip_card_vi(
             m,
@@ -428,9 +480,10 @@ def main() -> int:
             flow_direction=flow_dir,
             logo_path=DEFAULT_LOGO,
             stage_badge=st["card_badge"],
+            has_model_card=has_mod,
         )
         stamp = now_utc.strftime("%Y%m%d-%H%M")
-        fname = f"SirHandicap_{key}_{LANG_BASE}_{st['file_tag']}_{stamp}.png"
+        fname = f"SirHandicap_{key}_{LANG_BASE}_{st['file_tag']}_market_{stamp}.png"
 
         bm_sum = bm.get("summary") or {}
         upd_dt = parse_iso_utc(bm_sum.get("synced_at") or bm.get("updated_at"))
@@ -442,12 +495,37 @@ def main() -> int:
             out_path = os.path.join(out_dir, fname)
             with open(out_path, "wb") as f:
                 f.write(png_bytes)
-            print(f"[DRY-RUN][{stage}] Rendered {fname} ({len(png_bytes)} B, {age_note}) -> {meta['match_title']}")
+            print(f"[DRY-RUN][{stage}][1/2] Rendered {fname} ({len(png_bytes)} B, {age_note}, has_mod={has_mod}) -> {meta['match_title']}")
             sent_count += 1
+            if has_mod and dispatch_single_model_card is not None:
+                ok_m, info_m = dispatch_single_model_card(
+                    supa_url=supa_url,
+                    supa_secret=supa_secret,
+                    tg_token=tg_token,
+                    tg_chat_id=tg_chat_id,
+                    tg_archive_chat_id=tg_archive_chat_id if archive_enabled else "",
+                    match_key=key,
+                    home_team=str(m.get("home_team") or ""),
+                    away_team=str(m.get("away_team") or ""),
+                    stage=stage.lower(),
+                    protect_content=protect_content,
+                    disable_notification=True,
+                    dry_run=True,
+                    force=True,
+                    record_db=False,
+                    out_dir=out_dir,
+                )
+                print(f"[DRY-RUN][{stage}][2/2] {key}: ok={ok_m} ({info_m})")
+                if ok_m:
+                    mod_sent_count += 1
+                    just_processed_mod.add((stage, key))
             continue
 
-        caption = build_caption_vi(meta, stage)
+        caption = build_caption_vi(meta, stage, has_model_card=has_mod)
         thread_id = resolve_thread_id(meta["sport"])
+        archive_thread_id = resolve_thread_id(meta["sport"], prefix="TELEGRAM_ARCHIVE_THREAD") if archive_enabled else None
+
+        # 1) Send Thẻ 1/2 to VIP
         msg_id = send_telegram_photo(
             bot_token=tg_token,
             chat_id=tg_chat_id,
@@ -457,7 +535,7 @@ def main() -> int:
             protect_content=protect_content,
             thread_id=thread_id,
         )
-        if not force_key and test_n == 0:
+        if not is_manual_run:
             record_dispatch(
                 supa_url=supa_url,
                 secret_key=supa_secret,
@@ -469,13 +547,13 @@ def main() -> int:
                 stake_usd=meta["total_stake_usd"],
                 kickoff_at=m.get("kickoff_at"),
             )
-        print(f"[SENT][{stage}] {key} -> vip_chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
+            sent_by_stage[stage].add(key)
+        print(f"[SENT][{stage}][1/2] {key} -> vip_chat={tg_chat_id} msg_id={msg_id} ({age_note}) ({meta['match_title']})")
 
-        # Gửi song song 1 bản KHÔNG khóa lưu/chuyển tiếp sang Kho lưu trữ riêng (không làm lỗi luồng VIP nếu kho lỗi)
+        # 2) Mirror Thẻ 1/2 to Archive (unlocked)
         if archive_enabled:
-            time.sleep(0.5)
+            time.sleep(0.45)
             try:
-                archive_thread_id = resolve_thread_id(meta["sport"], prefix="TELEGRAM_ARCHIVE_THREAD")
                 arch_msg_id = send_telegram_photo(
                     bot_token=tg_token,
                     chat_id=tg_archive_chat_id,
@@ -485,18 +563,104 @@ def main() -> int:
                     protect_content=False,
                     thread_id=archive_thread_id,
                 )
-                print(f"[ARCHIVE][{stage}] {key} -> archive_chat={tg_archive_chat_id} msg_id={arch_msg_id} (unlocked)")
+                print(f"[ARCHIVE][{stage}][1/2] {key} -> archive_chat={tg_archive_chat_id} msg_id={arch_msg_id} (unlocked)")
             except Exception as arch_err:
-                print(
-                    f"[WARN][ARCHIVE][{stage}] Failed mirroring {key} to {tg_archive_chat_id}: {arch_err}",
-                    file=sys.stderr,
+                print(f"[WARN][ARCHIVE][{stage}][1/2] Failed mirroring {key}: {arch_err}", file=sys.stderr)
+
+        # 3) Cách B: immediately send paired Thẻ 2/2 (silent 2nd ping) right underneath Thẻ 1/2
+        if has_mod and dispatch_single_model_card is not None:
+            time.sleep(0.5)
+            try:
+                ok_m, info_m = dispatch_single_model_card(
+                    supa_url=supa_url,
+                    supa_secret=supa_secret,
+                    tg_token=tg_token,
+                    tg_chat_id=tg_chat_id,
+                    tg_archive_chat_id=tg_archive_chat_id if archive_enabled else "",
+                    match_key=key,
+                    home_team=str(m.get("home_team") or ""),
+                    away_team=str(m.get("away_team") or ""),
+                    stage=stage.lower(),
+                    protect_content=protect_content,
+                    disable_notification=True,
+                    dry_run=False,
+                    force=is_manual_run,
+                    record_db=not is_manual_run,
+                    vip_thread_id=thread_id,
+                    archive_thread_id=archive_thread_id,
                 )
+                print(f"[SENT][{stage}][2/2] {key}: ok={ok_m} ({info_m}) (silent)")
+                if ok_m:
+                    mod_sent_count += 1
+                    just_processed_mod.add((stage, key))
+                    if not is_manual_run:
+                        sent_mod_by_stage[stage].add(key)
+            except Exception as mod_err:
+                print(f"[WARN][{stage}][2/2] Failed sending model card for {key}: {mod_err}", file=sys.stderr)
 
         sent_count += 1
         if idx < len(jobs) - 1:
             time.sleep(pause_sec)
 
-    print(f"[DONE] Processed {sent_count}/{len(jobs)} NBA/NFL cards successfully.")
+    # ==================== PASS 2: INDEPENDENT THẺ 2/2 CATCH-UP ====================
+    # If Thẻ 1/2 went out earlier before /admin/sim ran, deliver Thẻ 2/2 independently once model_cards is ready.
+    if not is_manual_run and "NBA" in allowed_sports and dispatch_single_model_card is not None:
+        for m in candidates:
+            if str(m.get("sport") or "").upper() != "NBA":
+                continue
+            key = m["match_key"]
+            ko_dt = parse_iso_utc(m.get("kickoff_at"))
+            if not ko_dt:
+                continue
+            mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
+            if mins_to_ko < args.t5_min:
+                continue
+
+            catchup_stage: Optional[str] = None
+            if key in sent_by_stage["T5"] and key not in sent_mod_by_stage["T5"]:
+                catchup_stage = "T5"
+            elif key in sent_by_stage["T60"] and key not in sent_mod_by_stage["T60"] and mins_to_ko > args.t5_max:
+                catchup_stage = "T60"
+
+            if not catchup_stage or (catchup_stage, key) in just_processed_mod:
+                continue
+            if not _has_nba_model_card(supa_url, supa_secret, m):
+                continue
+
+            thread_id = resolve_thread_id("NBA")
+            archive_thread_id = resolve_thread_id("NBA", prefix="TELEGRAM_ARCHIVE_THREAD") if archive_enabled else None
+            try:
+                ok_m, info_m = dispatch_single_model_card(
+                    supa_url=supa_url,
+                    supa_secret=supa_secret,
+                    tg_token=tg_token,
+                    tg_chat_id=tg_chat_id,
+                    tg_archive_chat_id=tg_archive_chat_id if archive_enabled else "",
+                    match_key=key,
+                    home_team=str(m.get("home_team") or ""),
+                    away_team=str(m.get("away_team") or ""),
+                    stage=catchup_stage.lower(),
+                    protect_content=protect_content,
+                    disable_notification=True,
+                    dry_run=dry_run,
+                    force=False,
+                    record_db=not dry_run,
+                    out_dir=out_dir,
+                    vip_thread_id=thread_id,
+                    archive_thread_id=archive_thread_id,
+                )
+                print(f"[CATCHUP][{catchup_stage}][2/2] {key}: ok={ok_m} ({info_m})")
+                if ok_m:
+                    mod_sent_count += 1
+                    if not dry_run:
+                        time.sleep(0.8)
+            except Exception as err:
+                print(f"[WARN][CATCHUP][{catchup_stage}][2/2] {key} failed: {err}", file=sys.stderr)
+
+    if sent_count == 0 and mod_sent_count == 0:
+        print("[INFO] No eligible NBA/NFL cards (1/2 or 2/2) to dispatch in this run.")
+    else:
+        print(f"[DONE] Processed {sent_count} Thẻ 1/2 cards and {mod_sent_count} Thẻ 2/2 model cards.")
     return 0
 
 

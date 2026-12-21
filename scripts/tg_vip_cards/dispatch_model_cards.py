@@ -153,6 +153,7 @@ def dispatch_single_model_card(
     disable_notification: bool = True,
     dry_run: bool = False,
     force: bool = False,
+    record_db: bool = True,
     out_dir: str = "out_cards",
     vip_thread_id: Optional[int] = None,
     archive_thread_id: Optional[int] = None,
@@ -195,15 +196,16 @@ def dispatch_single_model_card(
         disable_notification=disable_notification,
         thread_id=vip_thread_id,
     )
-    record_model_dispatch(
-        supa_url=supa_url,
-        secret_key=supa_secret,
-        match_key=match_key,
-        lang_tag=lang_tag,
-        channel_id=tg_chat_id,
-        message_id=msg_id,
-        kickoff_at=row.get("kickoff_at") or card_data.get("kickoff_at"),
-    )
+    if record_db:
+        record_model_dispatch(
+            supa_url=supa_url,
+            secret_key=supa_secret,
+            match_key=match_key,
+            lang_tag=lang_tag,
+            channel_id=tg_chat_id,
+            message_id=msg_id,
+            kickoff_at=row.get("kickoff_at") or card_data.get("kickoff_at"),
+        )
 
     if tg_archive_chat_id and tg_archive_chat_id != tg_chat_id:
         time.sleep(0.4)

@@ -476,6 +476,7 @@ def render_vip_card_vi(
     flow_direction: Optional[Dict[str, Any]] = None,
     logo_path: Optional[str] = None,
     stage_badge: str = "Trước trận",
+    has_model_card: bool = False,
 ) -> Tuple[bytes, Dict[str, Any]]:
     """
     Renders a Vietnamese VIP Snapshot PNG card.
@@ -769,7 +770,9 @@ def render_vip_card_vi(
     if has_splits_sec:
         cur_y = splits_y + splits_h + 24
 
-    footer_y = cur_y + 2
+    leadin_y = cur_y
+    leadin_h = 46 if has_model_card else 0
+    footer_y = (leadin_y + leadin_h + 14) if has_model_card else (cur_y + 2)
     H = footer_y + 58
 
     # Canvas & subtle gold ambient top glow
@@ -799,7 +802,11 @@ def render_vip_card_vi(
     sub_right = brand_x + text_width(draw, sub_str, 17, False)
 
     sport_lbl = "Bóng đá" if is_soccer else sport
-    badge_parts = [sport_lbl, stage_badge or "Trước trận"]
+    badge_parts = (
+        [sport_lbl, "Thẻ 1/2", stage_badge or "Trước trận"]
+        if has_model_card
+        else [sport_lbl, stage_badge or "Trước trận"]
+    )
     if total_stake > 0:
         badge_parts.append(fmt_money_unsigned(total_stake))
     badge_raw = " · ".join(badge_parts)
@@ -1050,6 +1057,19 @@ def render_vip_card_vi(
                 _draw_split_col(nx, f"Tổng điểm (mốc {ts} điểm)", f"Trên {ts}", f"Dưới {ts}", tot_bets, tot_money)
             else:
                 _draw_split_col(nx, "Tổng điểm", "Trên", "Dưới", tot_bets, tot_money)
+
+    # ==================== 7B. THẺ 2/2 LEAD-IN BAR (Cách B) ====================
+    if has_model_card:
+        draw.rounded_rectangle(
+            [PAD, leadin_y, W - PAD, leadin_y + leadin_h],
+            radius=12,
+            fill=(30, 26, 14, 255),
+            outline=(196, 160, 56, 255),
+            width=2,
+        )
+        lead_str = "Xem tiếp Thẻ 2/2 bên dưới: Mô hình 10.000 kịch bản & Góc nhìn đối kháng →"
+        l_txt, l_sz = fit_text(draw, lead_str, CW - 36, 17, 13, bold=True)
+        draw_text(draw, (W / 2, leadin_y + leadin_h / 2), l_txt, l_sz, (238, 210, 120), bold=True, anchor="mm")
 
     # ==================== 8. FOOTER ====================
     d_txt, d_sz = fit_text(draw, "Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.", CW, 14, 12, bold=False)

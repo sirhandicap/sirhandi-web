@@ -34,6 +34,7 @@ import {
   type Lang,
 } from '@/lib/i18n';
 import { MatrixHeatmap } from './MatrixHeatmap';
+import { NbaModelCard } from './NbaModelCard';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
 interface Props {
@@ -637,6 +638,14 @@ export function BookMapDetail({
           )}
         </div>
       </div>
+      {/* Mô hình dự báo 10.000 kịch bản (chỉ hiển thị cho NBA đã có dữ liệu trong model_cards) */}
+      {bookMap.sport === 'NBA' && (
+        <NbaModelCard
+          matchKey={match.match_key}
+          homeTeam={match.home_team}
+          awayTeam={match.away_team}
+        />
+      )}
     </div>
   );
 }
