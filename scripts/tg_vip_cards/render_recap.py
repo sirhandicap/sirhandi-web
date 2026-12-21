@@ -1,13 +1,14 @@
 """
-Pillow Squarified Treemap PNG renderer for Sir Handicap Daily Market Recap (Vietnamese) — v1.2.
-Shows estimated House Profit/Loss for every finished NBA & NFL game of the day,
-along with per-game total volume and daily Pre-game vs In-game transaction volume breakdown.
+Pillow Squarified Treemap PNG renderer for Sir Handicap Daily Market Recap (Vietnamese) — v1.3.
+- Fixes pregame mode header pill showing full-game stake instead of pre-game stake.
+- Adds clean dedicated full-width Soccer layout (caps visible tiles at top 20 while keeping full daily totals).
 """
 from __future__ import annotations
 
 import io
 import math
 import os
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,20 +26,36 @@ from render_card import (
 from rules import format_team_short
 
 VN_WEEKDAYS = {
-    0: "THỨ HAI",
-    1: "THỨ BA",
-    2: "THỨ TƯ",
-    3: "THỨ NĂM",
-    4: "THỨ SÁU",
-    5: "THỨ BẢY",
-    6: "CHỦ NHẬT",
+    0: "THỨ HAI", 1: "THỨ BA", 2: "THỨ TƯ", 3: "THỨ NĂM",
+    4: "THỨ SÁU", 5: "THỨ BẢY", 6: "CHỦ NHẬT",
 }
+
+SPORT_LABELS = {
+    "NFL": "NFL",
+    "NBA": "NBA",
+    "SOCCER": "BÓNG ĐÁ",
+}
+
+SOCCER_SHORT_STRIP = re.compile(
+    r"\b(FC|CF|SC|AC|AFC|SV|SK|FK|NK|VfL|VfB|FSV|SS|SSC|US|UD|SD|AD|CD|CE|RCD|KKS|SBV|MVV|KV|CFR|PFC|Calcio|Saudi Club|Club)\b",
+    re.I,
+)
+
+
+def _safe_short_name(sport: str, raw: Any) -> str:
+    sp = str(sport or "").upper()
+    if sp == "SOCCER":
+        s = str(raw or "").strip()
+        s = SOCCER_SHORT_STRIP.sub("", s)
+        s = re.sub(r"\b(1\.|04|05|07|1899|1907|1913|1921|1961|1969)\b", "", s)
+        s = re.sub(r"\s+", " ", s).strip(" .,-")
+        return s or str(raw or "")
+    return format_team_short(sp, raw)
 
 
 def _squarify_layout(
     items: List[Dict[str, Any]], x: float, y: float, w: float, h: float
 ) -> List[Tuple[Dict[str, Any], float, float, float, float]]:
-    """Bruls-Huizing-van Wijk squarified treemap layout (pure Python)."""
     if not items or w <= 0 or h <= 0:
         return []
     total_w = sum(max(1e-6, float(it["weight"])) for it in items)
@@ -53,15 +70,12 @@ def _squarify_layout(
             return float("inf")
         rmax = max(r["_area"] for r in row)
         rmin = min(r["_area"] for r in row)
-        s2 = s * s
-        side2 = side * side
+        s2, side2 = s * s, side * side
         return max((side2 * rmax) / s2, s2 / (side2 * rmin))
 
     rects: List[Tuple[Dict[str, Any], float, float, float, float]] = []
 
-    def layout_row(
-        row: List[Dict[str, Any]], rx: float, ry: float, rw: float, rh: float
-    ) -> Tuple[float, float, float, float]:
+    def layout_row(row: List[Dict[str, Any]], rx: float, ry: float, rw: float, rh: float) -> Tuple[float, float, float, float]:
         s = sum(r["_area"] for r in row)
         if rw >= rh:
             strip_w = s / rh if rh > 0 else 0.0
@@ -98,25 +112,16 @@ def _squarify_layout(
 
 
 def _tile_color(pl: float, scale_max: float) -> Tuple[int, int, int, int]:
-    """Vivid emerald-green for House profit, vivid crimson-red for House loss."""
     r = round_display_money(pl)
     if r == 0:
         return (44, 52, 66, 255)
     t = min(1.0, math.sqrt(abs(r) / max(scale_max, 1.0)))
     if r > 0:
-        red = int(24 + (16 - 24) * t)
-        grn = int(88 + (185 - 88) * t)
-        blu = int(60 + (104 - 60) * t)
-        return (red, grn, blu, 255)
-    red = int(115 + (228 - 115) * t)
-    grn = int(32 + (38 - 32) * t)
-    blu = int(45 + (66 - 45) * t)
-    return (red, grn, blu, 255)
+        return (int(24 + (16 - 24) * t), int(88 + (185 - 88) * t), int(60 + (104 - 60) * t), 255)
+    return (int(115 + (228 - 115) * t), int(32 + (38 - 32) * t), int(45 + (66 - 45) * t), 255)
 
 
-def _paste_rounded_logo(
-    canvas: Image.Image, logo_path: Optional[str], xy: Tuple[int, int], size: int, radius: int
-) -> None:
+def _paste_rounded_logo(canvas: Image.Image, logo_path: Optional[str], xy: Tuple[int, int], size: int, radius: int) -> None:
     if not logo_path or not os.path.exists(logo_path):
         return
     try:
@@ -131,15 +136,10 @@ def _paste_rounded_logo(
 
 
 def _game_stakes(item: Dict[str, Any]) -> Tuple[float, float, float]:
-    """Extracts (pregame_stake, ingame_stake, full_stake) safely."""
     base_stk = float(item.get("total_stake_usd") or 0)
     pre_stk = float(item.get("pregame_stake_usd") if item.get("pregame_stake_usd") is not None else base_stk)
     full_stk = float(item.get("full_stake_usd") if item.get("full_stake_usd") is not None else max(base_stk, pre_stk))
-    ig_stk = float(
-        item.get("ingame_stake_usd")
-        if item.get("ingame_stake_usd") is not None
-        else max(0.0, full_stk - pre_stk)
-    )
+    ig_stk = float(item.get("ingame_stake_usd") if item.get("ingame_stake_usd") is not None else max(0.0, full_stk - pre_stk))
     return pre_stk, max(0.0, ig_stk), max(full_stk, pre_stk)
 
 
@@ -154,12 +154,9 @@ def _draw_tile(
     is_full_mode: bool,
 ) -> None:
     gap = 4.0
-    x0 = x + gap / 2.0
-    y0 = y + gap / 2.0
-    x1 = x + w - gap / 2.0
-    y1 = y + h - gap / 2.0
-    tw = x1 - x0
-    th = y1 - y0
+    x0, y0 = x + gap / 2.0, y + gap / 2.0
+    x1, y1 = x + w - gap / 2.0, y + h - gap / 2.0
+    tw, th = x1 - x0, y1 - y0
     if tw < 12 or th < 12:
         return
 
@@ -169,7 +166,6 @@ def _draw_tile(
     rad = 10 if (tw >= 90 and th >= 75) else 6
     draw.rounded_rectangle([x0, y0, x1, y1], radius=rad, fill=fill, outline=(10, 14, 22, 255), width=1)
 
-    # Top-left tiny "FINAL" pill (when tile is big enough)
     show_badge = tw >= 82 and th >= 84
     badge_bottom = y0 + 6
     if show_badge:
@@ -177,13 +173,11 @@ def _draw_tile(
         b_txt = "FINAL"
         bw = int(text_width(draw, b_txt, b_sz, True)) + 12
         bh = 18 if tw >= 120 else 15
-        bx0 = x0 + 8
-        by0 = y0 + 8
+        bx0, by0 = x0 + 8, y0 + 8
         draw.rounded_rectangle([bx0, by0, bx0 + bw, by0 + bh], radius=4, fill=(241, 245, 249, 235))
         draw_text(draw, (bx0 + bw / 2.0, by0 + bh / 2.0), b_txt, b_sz, (12, 16, 26), bold=True, anchor="mm")
         badge_bottom = by0 + bh + 4
 
-        # Top-right compact total volume pill on medium/large tiles when room exists
         vol_val = full_stk if is_full_mode else pre_stk
         if vol_val > 0 and tw >= 132:
             v_lbl = f"Tổng {fmt_money_unsigned(vol_val)}" if is_full_mode else f"Pre {fmt_money_unsigned(vol_val)}"
@@ -194,7 +188,6 @@ def _draw_tile(
                 draw.rounded_rectangle([vx0, by0, vx0 + vw, by0 + bh], radius=4, fill=(8, 12, 21, 165))
                 draw_text(draw, (vx0 + vw / 2.0, by0 + bh / 2.0), v_lbl, v_sz, (238, 210, 120), bold=True, anchor="mm")
 
-    # Content area below badge
     cx = (x0 + x1) / 2.0
     cy_top = badge_bottom if show_badge else (y0 + 4)
     avail_h = max(14.0, y1 - cy_top - 6)
@@ -202,18 +195,27 @@ def _draw_tile(
     pad_x = 12.0 if tw >= 120 else 6.0
     max_w = max(16.0, tw - pad_x * 2)
 
-    sport = str(item.get("sport") or "")
+    sport = str(item.get("sport") or "").upper()
+    is_soccer = sport == "SOCCER"
     home_code = str(item.get("home_code") or item.get("home_team") or "").upper()
     away_code = str(item.get("away_code") or item.get("away_team") or "").upper()
-    home_short = format_team_short(sport, item.get("home_team"))
-    away_short = format_team_short(sport, item.get("away_team"))
+    home_short = _safe_short_name(sport, item.get("home_team"))
+    away_short = _safe_short_name(sport, item.get("away_team"))
+
+    if is_soccer:
+        left_name, right_name = home_short, away_short
+        left_code, right_code = home_code, away_code
+        score_str = f"{item['home_score']}–{item['away_score']}" if (
+            item.get("home_score") is not None and item.get("away_score") is not None
+        ) else ""
+    else:
+        left_name, right_name = away_short, home_short
+        left_code, right_code = away_code, home_code
+        score_str = f"{item['away_score']}–{item['home_score']}" if (
+            item.get("away_score") is not None and item.get("home_score") is not None
+        ) else ""
 
     pl_str = fmt_money_signed(pl)
-    score_str = f"{item['away_score']}–{item['home_score']}" if (
-        item.get("away_score") is not None and item.get("home_score") is not None
-    ) else ""
-
-    # Pre/In-game breakdown line for spacious tiles
     vol_split_str = ""
     if pre_stk > 0 and ig_stk >= 1000:
         if is_full_mode:
@@ -221,11 +223,10 @@ def _draw_tile(
         else:
             vol_split_str = f"Live +{fmt_money_unsigned(ig_stk)} · Tổng {fmt_money_unsigned(full_stk)}"
     elif full_stk > 0:
-        vol_split_str = f"Tổng tiền {fmt_money_unsigned(full_stk)}"
+        vol_split_str = f"Tổng tiền {fmt_money_unsigned(full_stk)}" if is_full_mode else f"Pre {fmt_money_unsigned(pre_stk)}"
 
-    # Tier 1: Large tile -> team names + HUGE P/L + score + pre/in-game split line
     if tw >= 185 and th >= 145:
-        use_two_line = (text_width(draw, f"{away_short}–{home_short}", 22, True) > max_w) and (th >= 175)
+        use_two_line = (text_width(draw, f"{left_name}–{right_name}", 22, True) > max_w) and (th >= 175)
         pl_sz_start = 40 if (tw >= 260 and th >= 220) else 32
         pl_t, pl_sz = fit_text(draw, pl_str, max_w, pl_sz_start, 22, bold=True)
 
@@ -237,10 +238,9 @@ def _draw_tile(
         t1_sc_t, t1_sc_sz = fit_text(draw, t1_score_line, max_w, 14, 11, bold=False) if t1_score_line else ("", 11)
 
         if use_two_line:
-            n1, n1_sz = fit_text(draw, f"{away_short}–", max_w, 21, 15, bold=True)
-            n2, n2_sz = fit_text(draw, home_short, max_w, 21, 15, bold=True)
-            name_h = n1_sz + n2_sz + 4
-            total_h = name_h + 10 + pl_sz + (22 if score_str else 0) + (18 if show_vol_split else 0)
+            n1, n1_sz = fit_text(draw, f"{left_name}–", max_w, 21, 15, bold=True)
+            n2, n2_sz = fit_text(draw, right_name, max_w, 21, 15, bold=True)
+            total_h = (n1_sz + n2_sz + 4) + 10 + pl_sz + (22 if score_str else 0) + (18 if show_vol_split else 0)
             y_cur = cy - total_h / 2.0
             draw_text(draw, (cx, y_cur + n1_sz / 2), n1, n1_sz, (248, 250, 252), bold=True, anchor="mm")
             y_cur += n1_sz + 3
@@ -254,8 +254,7 @@ def _draw_tile(
             if show_vol_split:
                 draw_text(draw, (cx, y_cur + 6), vs_t, vs_sz, (238, 226, 185), bold=False, anchor="mm")
         else:
-            name_str = f"{away_short}–{home_short}"
-            nm_t, nm_sz = fit_text(draw, name_str, max_w, 22, 15, bold=True)
+            nm_t, nm_sz = fit_text(draw, f"{left_name}–{right_name}", max_w, 22, 15, bold=True)
             total_h = nm_sz + 10 + pl_sz + (22 if score_str else 0) + (18 if show_vol_split else 0)
             y_cur = cy - total_h / 2.0
             draw_text(draw, (cx, y_cur + nm_sz / 2), nm_t, nm_sz, (248, 250, 252), bold=True, anchor="mm")
@@ -269,16 +268,17 @@ def _draw_tile(
                 draw_text(draw, (cx, y_cur + 6), vs_t, vs_sz, (238, 226, 185), bold=False, anchor="mm")
         return
 
-    # Tier 2: Medium tile -> team name/codes + bold P/L + score (and volume if not already in top-right pill)
     if tw >= 105 and th >= 82:
-        label_cand = f"{away_short}–{home_short}"
+        label_cand = f"{left_name}–{right_name}"
         if text_width(draw, label_cand, 15, True) > max_w:
-            label_cand = f"{away_code}–{home_code}"
+            label_cand = f"{left_code}–{right_code}"
         nm_t, nm_sz = fit_text(draw, label_cand, max_w, 17, 12, bold=True)
         pl_t, pl_sz = fit_text(draw, pl_str, max_w, 24 if tw >= 145 else 20, 14, bold=True)
 
         vol_val = full_stk if is_full_mode else pre_stk
-        if tw < 132 and vol_val > 0 and score_str:
+        if tw < 132 and score_str and ig_stk >= 1000 and is_full_mode:
+            sub_line = f"{score_str} · Live +{fmt_money_unsigned(ig_stk)}"
+        elif tw < 132 and vol_val > 0 and score_str:
             sub_line = f"{score_str} · {fmt_money_unsigned(vol_val)}"
         elif score_str and tw >= 132 and ig_stk >= 1000 and avail_h >= (nm_sz + pl_sz + 40):
             sub_line = f"{score_str} · Live +{fmt_money_unsigned(ig_stk)}"
@@ -297,10 +297,8 @@ def _draw_tile(
             draw_text(draw, (cx, y_cur + 5), sub_t, sub_sz, (226, 232, 240), bold=False, anchor="mm")
         return
 
-    # Tier 3: Compact tile -> 3-letter codes + P/L (+ tiny volume when tall enough)
     if tw >= 56 and th >= 44:
-        code_lbl = f"{away_code}–{home_code}"
-        nm_t, nm_sz = fit_text(draw, code_lbl, max_w, 12, 9, bold=True)
+        nm_t, nm_sz = fit_text(draw, f"{left_code}–{right_code}", max_w, 12, 9, bold=True)
         pl_t, pl_sz = fit_text(draw, pl_str, max_w, 15, 10, bold=True)
         vol_val = full_stk if is_full_mode else pre_stk
         show_v = (vol_val > 0) and (th >= 72)
@@ -315,7 +313,6 @@ def _draw_tile(
             draw_text(draw, (cx, y_cur + 4), vt, vsz, (238, 226, 185), bold=False, anchor="mm")
         return
 
-    # Tier 4: Tiny tile -> P/L only
     pl_t, pl_sz = fit_text(draw, pl_str, max_w, 11, 8, bold=True)
     draw_text(draw, (cx, cy), pl_t, pl_sz, (255, 255, 255), bold=True, anchor="mm")
 
@@ -326,19 +323,11 @@ def render_daily_recap_card_vi(
     logo_path: Optional[str] = None,
     mode: str = "pregame",
 ) -> Tuple[bytes, Dict[str, Any]]:
-    """
-    Renders a 1080x1350 dark-themed Treemap Daily Recap PNG card (Vietnamese).
-    Each element in `games` contains:
-      sport ('NBA'|'NFL'), home_team, away_team, home_code, away_code,
-      home_score, away_score, total_stake_usd, pregame_stake_usd,
-      ingame_stake_usd, full_stake_usd, realized_pl.
-    """
     if not games:
         raise ValueError("Cannot render daily recap with zero games.")
 
     is_full_mode = str(mode or "pregame").lower() == "full"
 
-    # Aggregate totals across the whole day
     total_pl = sum(float(g["realized_pl"]) for g in games)
     total_stake = sum(float(g.get("total_stake_usd") or 0) for g in games)
     total_pregame_stake = sum(_game_stakes(g)[0] for g in games)
@@ -349,8 +338,7 @@ def render_daily_recap_card_vi(
     house_losses = sum(1 for g in games if round_display_money(float(g["realized_pl"])) < 0)
     total_games = len(games)
 
-    # Group by sport (NFL first on left, then NBA on right)
-    sport_order = ["NFL", "NBA"]
+    sport_order = ["NFL", "NBA", "SOCCER"]
     by_sport: Dict[str, List[Dict[str, Any]]] = {}
     for sp in sport_order:
         grp = [g for g in games if str(g.get("sport") or "").upper() == sp]
@@ -358,9 +346,10 @@ def render_daily_recap_card_vi(
             by_sport[sp] = grp
 
     active_sports = list(by_sport.keys())
+    is_soccer_only = active_sports == ["SOCCER"]
     sport_stats: Dict[str, Dict[str, Any]] = {}
     all_abs_pl = [abs(float(g["realized_pl"])) for g in games]
-    scale_max = max([50_000.0] + all_abs_pl)
+    scale_max = max([50_000.0] + all_abs_pl) if not is_soccer_only else max([10_000.0] + all_abs_pl)
 
     for sp, grp in by_sport.items():
         sp_pl = sum(float(g["realized_pl"]) for g in grp)
@@ -370,17 +359,17 @@ def render_daily_recap_card_vi(
         sp_full = sum(_game_stakes(g)[2] for g in grp)
         sp_wins = sum(1 for g in grp if round_display_money(float(g["realized_pl"])) > 0)
 
-        raw_mags = [max(abs(float(g["realized_pl"])), float(g.get("total_stake_usd") or 0) * 0.12) for g in grp]
+        sorted_grp = sorted(grp, key=lambda x: (-abs(float(x["realized_pl"])), -float(x.get("total_stake_usd") or 0)))
+        display_grp = sorted_grp[:20] if (sp == "SOCCER" and len(sorted_grp) > 20) else sorted_grp
+
+        raw_mags = [max(abs(float(g["realized_pl"])), float(g.get("total_stake_usd") or 0) * 0.12) for g in display_grp]
         median_mag = sorted(raw_mags)[len(raw_mags) // 2] if raw_mags else 1.0
         floor_w = max(median_mag * 0.35, 1.0)
-        weighted = []
-        for g, mag in zip(grp, raw_mags):
-            w_val = math.pow(max(mag, floor_w), 0.78)
-            weighted.append({**g, "weight": w_val})
-        weighted.sort(key=lambda x: (-abs(float(x["realized_pl"])), -float(x.get("total_stake_usd") or 0)))
+        weighted = [{**g, "weight": math.pow(max(mag, floor_w), 0.78)} for g, mag in zip(display_grp, raw_mags)]
 
         sport_stats[sp] = {
             "games": weighted,
+            "shown_count": len(display_grp),
             "pl": sp_pl,
             "stake": sp_stake,
             "pregame_stake": sp_pre,
@@ -391,7 +380,7 @@ def render_daily_recap_card_vi(
             "total_weight": sum(x["weight"] for x in weighted),
         }
 
-    # ==================== CANVAS SETUP (1080 x 1350) ====================
+    # ==================== CANVAS (1080 x 1350) ====================
     W, H = 1080, 1350
     PAD = 42
     CW = W - PAD * 2
@@ -407,34 +396,34 @@ def render_daily_recap_card_vi(
 
     draw.rounded_rectangle([14, 14, W - 14, H - 14], radius=28, outline=(36, 44, 60, 255), width=2)
 
-    # ==================== 1. HEADER & HERO HEADLINE ====================
+    # ==================== 1. HEADER & HERO ====================
     wd_str = VN_WEEKDAYS.get(recap_date_vn.weekday(), "")
     date_str = recap_date_vn.strftime("%d/%m")
     mode_tag_upper = "CẢ TRẬN · GỒM IN-GAME" if is_full_mode else "TRƯỚC TRẬN"
-    eyebrow = f"KẾT QUẢ ƯỚC TÍNH NHÀ CÁI ({mode_tag_upper})  ·  {wd_str} {date_str}"
+    title_prefix = "KẾT QUẢ ƯỚC TÍNH BÓNG ĐÁ" if is_soccer_only else "KẾT QUẢ ƯỚC TÍNH NHÀ CÁI"
+    eyebrow = f"{title_prefix} ({mode_tag_upper})  ·  {wd_str} {date_str}"
     ey_t, ey_sz = fit_text(draw, eyebrow, CW, 20, 14, bold=True)
     draw_text(draw, (W / 2.0, 50), ey_t, ey_sz, (226, 194, 108), bold=True, anchor="mm")
 
     tot_r = round_display_money(total_pl)
     if tot_r > 0:
         hero_txt = f"CHỊ CÁI LỜI {fmt_money_unsigned(tot_r)}"
-        hero_color = (248, 250, 252)
         accent_color = (74, 222, 128)
     elif tot_r < 0:
         hero_txt = f"CHỊ CÁI LỖ {fmt_money_unsigned(tot_r)}"
-        hero_color = (248, 250, 252)
         accent_color = (248, 113, 113)
     else:
         hero_txt = "CHỊ CÁI HÒA $0"
-        hero_color = (248, 250, 252)
         accent_color = (203, 213, 225)
 
     hr_t, hr_sz = fit_text(draw, hero_txt, CW, 72, 46, bold=True)
-    draw_text(draw, (W / 2.0, 112), hr_t, hr_sz, hero_color, bold=True, anchor="mm")
+    draw_text(draw, (W / 2.0, 112), hr_t, hr_sz, (248, 250, 252), bold=True, anchor="mm")
 
-    # Compact stat pill: Win rate + Pre-game vs In-game vs Full volume
+    # FIX v1.3: show Pre-game volume in pregame mode, Full volume in full mode
     win_pct = int(round((house_wins / total_games) * 100)) if total_games > 0 else 0
-    sub_pill = f"{house_wins}/{total_games} trận Chị cái lời ({win_pct}%)  ·  Tổng tiền {fmt_money_unsigned(total_full_stake)}"
+    pill_vol_val = total_full_stake if is_full_mode else total_pregame_stake
+    pill_vol_lbl = f"Tổng tiền {fmt_money_unsigned(pill_vol_val)}" if is_full_mode else f"Tiền trước trận {fmt_money_unsigned(pill_vol_val)}"
+    sub_pill = f"{house_wins}/{total_games} trận Chị cái lời ({win_pct}%)  ·  {pill_vol_lbl}"
     sp_t, sp_sz = fit_text(draw, sub_pill, CW - 40, 17, 13, bold=True)
     sp_w = int(text_width(draw, sp_t, sp_sz, True)) + 32
     sp_x = (W - sp_w) / 2.0
@@ -447,7 +436,6 @@ def render_daily_recap_card_vi(
     )
     draw_text(draw, (W / 2.0, 173), sp_t, sp_sz, accent_color, bold=True, anchor="mm")
 
-    # Dedicated Pre-game vs In-game Volume Note bar right beneath the pill
     ig_lbl = f"+{fmt_money_unsigned(total_ingame_stake)}" if total_ingame_stake >= 1000 else "$0"
     vol_note = (
         f"Khối lượng tiền giao dịch:   Pre-game {fmt_money_unsigned(total_pregame_stake)}"
@@ -469,8 +457,7 @@ def render_daily_recap_card_vi(
     )
 
     inner_pad = 16
-    tx0 = PAD + inner_pad
-    ty0 = panel_y + inner_pad
+    tx0, ty0 = PAD + inner_pad, panel_y + inner_pad
     tw_all = CW - inner_pad * 2
     hdr_h = 34
     map_y = ty0 + hdr_h + 6
@@ -484,12 +471,10 @@ def render_daily_recap_card_vi(
         usable_w = tw_all - col_gap
         w0_raw = sport_stats[active_sports[0]]["total_weight"]
         w1_raw = sport_stats[active_sports[1]]["total_weight"]
-        ratio0 = w0_raw / max(w0_raw + w1_raw, 1e-6)
-        ratio0 = max(0.36, min(0.64, ratio0))
+        ratio0 = max(0.36, min(0.64, w0_raw / max(w0_raw + w1_raw, 1e-6)))
         w0 = usable_w * ratio0
-        w1 = usable_w - w0
         sport_boxes.append((active_sports[0], float(tx0), w0))
-        sport_boxes.append((active_sports[1], float(tx0) + w0 + col_gap, w1))
+        sport_boxes.append((active_sports[1], float(tx0) + w0 + col_gap, usable_w - w0))
 
     for sp, sx, sw in sport_boxes:
         st = sport_stats[sp]
@@ -497,14 +482,16 @@ def render_daily_recap_card_vi(
         pl_col = (74, 222, 128) if round_display_money(sp_pl) > 0 else (
             (248, 113, 113) if round_display_money(sp_pl) < 0 else (203, 213, 225)
         )
-        draw_text(draw, (sx + 4, ty0 + 16), sp, 19, (241, 245, 249), bold=True, anchor="lm")
-        sp_w_txt = text_width(draw, sp, 19, True)
+        sp_lbl = SPORT_LABELS.get(sp, sp)
+        draw_text(draw, (sx + 4, ty0 + 16), sp_lbl, 19, (241, 245, 249), bold=True, anchor="lm")
+        sp_w_txt = text_width(draw, sp_lbl, 19, True)
         pl_lbl = fmt_money_signed(sp_pl)
         draw_text(draw, (sx + 14 + sp_w_txt, ty0 + 16), pl_lbl, 19, pl_col, bold=True, anchor="lm")
         pl_w_txt = text_width(draw, pl_lbl, 19, True)
 
         sp_vol_disp = st["full_stake"] if is_full_mode else st["pregame_stake"]
-        cnt_lbl = f"· {st['wins']}/{st['count']} lời · {fmt_money_unsigned(sp_vol_disp)}"
+        cap_note = f" (top {st['shown_count']})" if st["shown_count"] < st["count"] else ""
+        cnt_lbl = f"· {st['wins']}/{st['count']} lời{cap_note} · {fmt_money_unsigned(sp_vol_disp)}"
         rem_hdr = sw - (24 + sp_w_txt + pl_w_txt)
         if rem_hdr >= 95:
             c_t, c_sz = fit_text(draw, cnt_lbl, rem_hdr, 14, 11, bold=False)
@@ -516,8 +503,7 @@ def render_daily_recap_card_vi(
 
     # ==================== 3. GRADIENT COLOR SCALE BAR ====================
     leg_y = map_y + map_h + 14
-    bar_x0 = tx0 + 130
-    bar_x1 = tx0 + tw_all - 130
+    bar_x0, bar_x1 = tx0 + 130, tx0 + tw_all - 130
     bar_w = max(160, int(bar_x1 - bar_x0))
     bar_h = 10
 
@@ -545,7 +531,7 @@ def render_daily_recap_card_vi(
     draw_text(draw, (bar_x0 + bar_w * 0.75, tick_y), f"+{tick_mid}", 11, (148, 163, 184), bold=False, anchor="mm")
     draw_text(draw, (bar_x1, tick_y), f"+{tick_hi}", 11, (148, 163, 184), bold=False, anchor="rm")
 
-    # ==================== 4. BOTTOM SPORT SUMMARY STRIP (WITH VOLUME BREAKDOWN) ====================
+    # ==================== 4. BOTTOM SUMMARY STRIP ====================
     sum_y = panel_y + panel_h + 20
     sum_h = 118
     draw.rounded_rectangle(
@@ -565,7 +551,7 @@ def render_daily_recap_card_vi(
         )
         sp_ig_txt = f"+{fmt_money_unsigned(st['ingame_stake'])}" if st["ingame_stake"] >= 1000 else "$0"
         vol_line = f"Pre {fmt_money_unsigned(st['pregame_stake'])} · Live {sp_ig_txt}"
-        cols_summary.append((sp, fmt_money_signed(v), col, f"{st['wins']}/{st['count']} trận lời", vol_line))
+        cols_summary.append((SPORT_LABELS.get(sp, sp), fmt_money_signed(v), col, f"{st['wins']}/{st['count']} trận lời", vol_line))
 
     if len(active_sports) == 1:
         cols_summary.append((
@@ -591,8 +577,7 @@ def render_daily_recap_card_vi(
             f"Pre {fmt_money_unsigned(total_pregame_stake)} · Live {ig_lbl}",
         ))
 
-    n_cols = len(cols_summary)
-    cell_w = CW / n_cols
+    cell_w = CW / len(cols_summary)
     for i, (lbl, val_str, col, sub1, sub2) in enumerate(cols_summary):
         cx = PAD + i * cell_w + cell_w / 2.0
         if i > 0:
@@ -606,7 +591,7 @@ def render_daily_recap_card_vi(
         s2_t, s2_sz = fit_text(draw, sub2, cell_w - 20, 12, 10, bold=False)
         draw_text(draw, (cx, sum_y + 101), s2_t, s2_sz, (226, 194, 108), bold=False, anchor="mm")
 
-    # ==================== 5. FOOTER (BRANDING + DISCLAIMER) ====================
+    # ==================== 5. FOOTER ====================
     fy = sum_y + sum_h + 24
     logo_sz = 44
     brand_txt = f"SIR HANDICAP  ·  {DOMAIN_TEXT}"
@@ -645,13 +630,9 @@ def render_daily_recap_card_vi(
         "total_games": total_games,
         "sport_stats": {
             sp: {
-                "pl": st["pl"],
-                "wins": st["wins"],
-                "count": st["count"],
-                "stake": st["stake"],
-                "pregame_stake": st["pregame_stake"],
-                "ingame_stake": st["ingame_stake"],
-                "full_stake": st["full_stake"],
+                "pl": st["pl"], "wins": st["wins"], "count": st["count"],
+                "stake": st["stake"], "pregame_stake": st["pregame_stake"],
+                "ingame_stake": st["ingame_stake"], "full_stake": st["full_stake"],
             }
             for sp, st in sport_stats.items()
         },
