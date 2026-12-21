@@ -74,6 +74,7 @@ interface GameResult {
   diff_margin?: number | null;
   diff_total?: number | null;
   big_diff?: boolean;
+  push_branch?: string;
   hub_pushed?: boolean;
   hub_msg?: string;
   warnings?: string[];
