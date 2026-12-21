@@ -2,18 +2,28 @@ name: Telegram Daily Market Recap (VI)
 
 on:
   schedule:
-    # Chạy 1 lần/ngày lúc 06:30 UTC = 13:30 giờ VN
-    # (đảm bảo mọi trận NBA muộn 10:30 VN kể cả hiệp phụ & NFL SNF 08:20 VN đều đã kết thúc)
-    # Tổng chi phí: ~30 phút/tháng
+    # Giữ nguyên lịch tự động 13:30 VN (06:30 UTC) chỉ chạy NBA + NFL
     - cron: '30 6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Chạy thử (tạo ảnh lưu Artifact, KHÔNG gửi lên Telegram)'
+        description: 'Chạy thử (lưu ảnh Artifact, KHÔNG gửi Telegram)'
         type: boolean
         default: true
+      archive_only:
+        description: 'Nếu dry_run=false: chỉ gửi vào Kho lưu trữ (Archive), KHÔNG gửi kênh VIP'
+        type: boolean
+        default: true
+      scope:
+        description: 'Phạm vi: soccer (chỉ Bóng đá) | us (NBA+NFL) | all (xuất cả 2 ảnh riêng)'
+        type: choice
+        default: 'soccer'
+        options:
+          - soccer
+          - us
+          - all
       mode:
-        description: 'Chế độ tính lời/lỗ: pregame (Trước trận) | full (Cả trận gồm in-game) | both (Xuất cả 2 ảnh so sánh)'
+        description: 'Chế độ: pregame | full | both'
         type: choice
         default: 'both'
         options:
@@ -21,17 +31,13 @@ on:
           - pregame
           - full
       target_date:
-        description: 'Ngày tổng kết theo giờ VN (YYYY-MM-DD, để trống = hôm nay)'
+        description: 'Ngày tổng kết VN (YYYY-MM-DD, ví dụ 2026-12-20; để trống = hôm nay)'
         type: string
         default: ''
       force_resend:
-        description: 'Gửi lại ngay cả khi ngày/chế độ này đã gửi tổng kết trước đó'
+        description: 'Gửi lại dù ngày/chế độ này đã ghi nhận'
         type: boolean
         default: false
-      sports:
-        description: 'Môn tổng kết (mặc định NBA,NFL)'
-        type: string
-        default: 'NBA,NFL'
 
 concurrency:
   group: telegram-daily-recap-vi
@@ -40,7 +46,7 @@ concurrency:
 jobs:
   daily-recap:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
 
     steps:
       - name: Checkout repository
@@ -68,30 +74,31 @@ jobs:
           TELEGRAM_ARCHIVE_CHAT_ID: ${{ secrets.TELEGRAM_ARCHIVE_CHAT_ID }}
           TELEGRAM_THREAD_RECAP: ${{ secrets.TELEGRAM_THREAD_RECAP }}
           TELEGRAM_ARCHIVE_THREAD_RECAP: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_RECAP }}
-          ALLOWED_SPORTS: 'NBA,NFL'
-          # Chế độ mặc định khi chạy tự động lúc 13:30 VN: 'pregame' | 'full' | 'both'
+          RECAP_SCOPE: 'us'
           RECAP_MODE: 'pregame'
           TG_PROTECT_CONTENT: 'true'
         run: |
-          ARGS=""
+          ARGS=()
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-              ARGS="$ARGS --dry-run"
+              ARGS+=(--dry-run)
+            elif [ "${{ github.event.inputs.archive_only }}" = "true" ]; then
+              ARGS+=(--archive-only)
+            fi
+            if [ -n "${{ github.event.inputs.scope }}" ]; then
+              ARGS+=(--scope "${{ github.event.inputs.scope }}")
             fi
             if [ -n "${{ github.event.inputs.mode }}" ]; then
-              ARGS="$ARGS --mode ${{ github.event.inputs.mode }}"
+              ARGS+=(--mode "${{ github.event.inputs.mode }}")
             fi
             if [ -n "${{ github.event.inputs.target_date }}" ]; then
-              ARGS="$ARGS --date ${{ github.event.inputs.target_date }}"
+              ARGS+=(--date "${{ github.event.inputs.target_date }}")
             fi
             if [ "${{ github.event.inputs.force_resend }}" = "true" ]; then
-              ARGS="$ARGS --force"
-            fi
-            if [ -n "${{ github.event.inputs.sports }}" ]; then
-              ARGS="$ARGS --sports ${{ github.event.inputs.sports }}"
+              ARGS+=(--force)
             fi
           fi
-          python3 scripts/tg_vip_cards/daily_recap.py $ARGS
+          python3 scripts/tg_vip_cards/daily_recap.py "${ARGS[@]}"
 
       - name: Upload preview PNG (Dry Run only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true'
