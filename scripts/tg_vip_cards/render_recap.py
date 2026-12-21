@@ -261,6 +261,7 @@ def render_daily_recap_card_vi(
     games: List[Dict[str, Any]],
     recap_date_vn: datetime,
     logo_path: Optional[str] = None,
+    mode: str = "pregame",
 ) -> Tuple[bytes, Dict[str, Any]]:
     """
     Renders a 1080x1350 dark-themed Treemap Daily Recap PNG card (Vietnamese).
@@ -337,7 +338,9 @@ def render_daily_recap_card_vi(
     # ==================== 1. HEADER & HERO HEADLINE ====================
     wd_str = VN_WEEKDAYS.get(recap_date_vn.weekday(), "")
     date_str = recap_date_vn.strftime("%d/%m")
-    eyebrow = f"KẾT QUẢ ƯỚC TÍNH NHÀ CÁI  ·  {wd_str} {date_str}"
+    is_full_mode = str(mode or "pregame").lower() == "full"
+    mode_tag_upper = "CẢ TRẬN · GỒM IN-GAME" if is_full_mode else "TRƯỚC TRẬN"
+    eyebrow = f"KẾT QUẢ ƯỚC TÍNH NHÀ CÁI ({mode_tag_upper})  ·  {wd_str} {date_str}"
     ey_t, ey_sz = fit_text(draw, eyebrow, CW, 21, 15, bold=True)
     draw_text(draw, (W / 2.0, 56), ey_t, ey_sz, (226, 194, 108), bold=True, anchor="mm")
 
@@ -534,7 +537,11 @@ def render_daily_recap_card_vi(
     else:
         draw_text(draw, (W / 2.0, fy + 16), brand_txt, 18, (238, 210, 120), bold=True, anchor="mm")
 
-    disc = "Ước tính từ bản đồ dòng tiền trước trận, không phải số liệu chính thức của nhà cái."
+    disc = (
+        "Ước tính từ dòng tiền cả trận (bao gồm in-game), không phải số liệu chính thức của nhà cái."
+        if is_full_mode
+        else "Ước tính từ bản đồ dòng tiền trước trận, không phải số liệu chính thức của nhà cái."
+    )
     dt, dsz = fit_text(draw, disc, CW, 14, 11, bold=False)
     draw_text(draw, (W / 2.0, fy + 66), dt, dsz, (100, 116, 139), bold=False, anchor="mm")
 
@@ -542,6 +549,7 @@ def render_daily_recap_card_vi(
     img.convert("RGB").save(buf, format="PNG", optimize=True)
 
     meta = {
+        "mode": "full" if is_full_mode else "pregame",
         "date_str": date_str,
         "weekday_str": wd_str,
         "total_pl": total_pl,

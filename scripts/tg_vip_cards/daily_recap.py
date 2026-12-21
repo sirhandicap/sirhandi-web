@@ -1,14 +1,9 @@
 """
 Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels.
-Pipeline:
-  1. Reads finished NBA & NFL matches + frozen pregame_snapshot Book Maps from Supabase
-     for the target VN recap date (slate window: prev day 21:00 VN -> target day 12:30 VN).
-  2. Fetches official final scores from ESPN's free public scoreboard API (fallback: Supabase result_data).
-  3. Maps actual (fav_margin, total_points) onto the frozen 2D pregame Book Map to calculate
-     each game's estimated realized House Profit/Loss.
-  4. Renders a 1080x1350 Squarified Treemap PNG (Vietnamese) via render_recap.py.
-  5. Sends to Telegram VIP Channel (protect_content=true) + mirrors to Archive Channel (unlocked),
-     and logs RECAP_YYYYMMDD (lang='vi_recap') in public.tg_dispatches to prevent duplicates.
+Supports 2 calculation modes (or both side-by-side):
+  - pregame : Realized House P/L against frozen pre-game snapshot (matrix_2d.pregame_snapshot)
+  - full    : Realized House P/L against full-game cumulative book (matrix_2d.ingame_current, incl. in-game money)
+  - both    : Generates & compares both modes in a single run
 """
 from __future__ import annotations
 
@@ -38,14 +33,27 @@ from render_recap import render_daily_recap_card_vi
 from rules import format_team_full, format_team_short, parse_line_num
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-RECAP_DB_LANG = "vi_recap"
+
+MODE_META: Dict[str, Dict[str, str]] = {
+    "pregame": {
+        "db_lang": "vi_recap",
+        "file_tag": "pregame",
+        "caption_tag": "TRƯỚC TRẬN",
+        "summary_note": "Tính theo bản đồ dòng tiền chốt trước giờ bóng lăn.",
+    },
+    "full": {
+        "db_lang": "vi_recap_full",
+        "file_tag": "full",
+        "caption_tag": "CẢ TRẬN · GỒM IN-GAME",
+        "summary_note": "Tính theo tổng dòng tiền cả trận (bao gồm giao dịch in-game).",
+    },
+}
 
 ESPN_ENDPOINTS = {
     "NBA": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
     "NFL": "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
 }
 
-# Normalize ESPN / third-party team abbreviations to canonical codes used in rules.py
 NBA_CODE_ALIAS: Dict[str, str] = {
     "GS": "GSW",
     "GOL": "GSW",
@@ -180,7 +188,6 @@ def resolve_final_score(
     m_away = str(match.get("away_team") or "")
     m_ko = parse_iso_utc(match.get("kickoff_at"))
 
-    # 1. Match against ESPN official completed games
     for eg in espn_games:
         if eg["sport"] != sport:
             continue
@@ -192,14 +199,12 @@ def resolve_final_score(
                     continue
             return eg["home_score"], eg["away_score"]
 
-        # Guard against rare neutral-site home/away swap
         swap_home = team_matches(sport, m_home, eg["away_abbr"]) or team_matches(sport, m_home, eg["away_name"])
         swap_away = team_matches(sport, m_away, eg["home_abbr"]) or team_matches(sport, m_away, eg["home_name"])
         if swap_home and swap_away:
             if m_ko and eg["kickoff_dt"] and abs((m_ko - eg["kickoff_dt"]).total_seconds()) <= 18 * 3600:
                 return eg["away_score"], eg["home_score"]
 
-    # 2. Fallback to Supabase result_data (if already populated)
     res = match.get("result_data") or {}
     if isinstance(res, dict):
         hs = res.get("home_score")
@@ -212,16 +217,23 @@ def resolve_final_score(
         score_ft = str(res.get("score_ft") or "").strip()
         m = re.match(r"^(\d+)\s*[-–:]\s*(\d+)$", score_ft)
         if m:
-            # US convention in MatchesDashboard is Away @ Home; if unsure, only use if numeric fields absent
             return int(m.group(2)), int(m.group(1))
 
     return None
 
 
 # ==================== REALIZED HOUSE P/L EVALUATION ====================
+def _extract_grid(container: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(container, dict):
+        return None
+    for key in ("grid_4x4", "dynamic"):
+        g = container.get(key)
+        if isinstance(g, dict) and g.get("rows") and g.get("cols") and g.get("cells"):
+            return g
+    return None
+
+
 def _match_margin_row(rows: List[Dict[str, Any]], fav_margin: int, fav_spread: Optional[float]) -> int:
-    """Finds the row index matching actual fav_margin = fav_score - dog_score."""
-    # First pass: exact range match
     for idx, r in enumerate(rows):
         rk = str(r.get("key") or "")
         rng = norm_margin_range(r.get("range"))
@@ -260,7 +272,6 @@ def _match_margin_row(rows: List[Dict[str, Any]], fav_margin: int, fav_spread: O
                 return idx
             continue
 
-    # Fallback: closest row by distance to range bounds
     if fav_margin <= 0:
         for idx, r in enumerate(rows):
             if str(r.get("key") or "") in ("DOG_WIN", "DOG_COV"):
@@ -281,7 +292,6 @@ def _match_margin_row(rows: List[Dict[str, Any]], fav_margin: int, fav_spread: O
 
 
 def _match_total_col(cols: List[Dict[str, Any]], total_pts: int, total_line: Optional[float]) -> int:
-    """Finds the column index matching actual total_pts = home_score + away_score."""
     for idx, c in enumerate(cols):
         rng = norm_col_range(c.get("range"))
         m_le = re.match(r"^≤(\d+(?:\.\d+)?)$", rng)
@@ -300,7 +310,6 @@ def _match_total_col(cols: List[Dict[str, Any]], total_pts: int, total_line: Opt
                 return idx
             continue
 
-    # Fallback using side / line
     if total_line is not None and len(cols) >= 2:
         want_side = "OVER" if total_pts > total_line else "UNDER"
         for idx, c in enumerate(cols):
@@ -322,27 +331,71 @@ def _match_total_col(cols: List[Dict[str, Any]], total_pts: int, total_line: Opt
 
 
 def evaluate_realized_house_pl(
-    match: Dict[str, Any], book_map: Dict[str, Any], home_score: int, away_score: int
-) -> Optional[Tuple[float, float]]:
+    match: Dict[str, Any],
+    book_map: Dict[str, Any],
+    home_score: int,
+    away_score: int,
+    mode: str = "pregame",
+) -> Optional[Tuple[float, float, str]]:
     """
-    Maps final score (home_score, away_score) into frozen pregame_snapshot Book Map.
-    Returns (realized_pl_usd, pregame_total_stake_usd) or None if matrix unavailable.
+    Maps final score (home_score, away_score) into Book Map matrix.
+    - mode='pregame': uses matrix_2d.pregame_snapshot (fallback: top-level matrix_2d)
+    - mode='full'   : uses matrix_2d.ingame_current (fallback: top-level matrix_2d -> pregame_snapshot)
+    Returns (realized_pl_usd, stake_usd, source_tag) or None if matrix unavailable.
     """
     sport = str(book_map.get("sport") or match.get("sport") or "").upper()
     raw_m2d = book_map.get("matrix_2d") or {}
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
-    active_m2d = pre_snap if isinstance(pre_snap, dict) else raw_m2d
+    ingame_snap = raw_m2d.get("ingame_current") if isinstance(raw_m2d, dict) else None
 
-    stake = float(
-        (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
-        or book_map.get("total_stake_usd")
-        or 0
-    )
+    grid: Optional[Dict[str, Any]] = None
+    stake: float = 0.0
+    source_tag: str = "pregame"
 
-    grid = active_m2d.get("grid_4x4") if isinstance(active_m2d, dict) else None
-    if not (isinstance(grid, dict) and grid.get("rows") and grid.get("cols") and grid.get("cells")):
-        grid = active_m2d.get("dynamic") if isinstance(active_m2d, dict) else None
-    if not (isinstance(grid, dict) and grid.get("rows") and grid.get("cols") and grid.get("cells")):
+    if str(mode).lower() == "full":
+        ig_grid = _extract_grid(ingame_snap)
+        if ig_grid is not None:
+            grid = ig_grid
+            stake = float(
+                (ingame_snap.get("total_stake_usd") if isinstance(ingame_snap, dict) else None)
+                or book_map.get("total_stake_usd")
+                or 0
+            )
+            source_tag = "ingame"
+        else:
+            raw_grid = _extract_grid(raw_m2d)
+            if raw_grid is not None:
+                grid = raw_grid
+                stake = float(book_map.get("total_stake_usd") or 0)
+                source_tag = "raw_latest"
+            else:
+                pre_grid = _extract_grid(pre_snap)
+                if pre_grid is not None:
+                    grid = pre_grid
+                    stake = float(
+                        (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
+                        or book_map.get("total_stake_usd")
+                        or 0
+                    )
+                    source_tag = "pregame_fallback"
+    else:
+        pre_grid = _extract_grid(pre_snap)
+        if pre_grid is not None:
+            grid = pre_grid
+            stake = float(
+                (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
+                or book_map.get("total_stake_usd")
+                or 0
+            )
+            source_tag = "pregame"
+        else:
+            raw_grid = _extract_grid(raw_m2d)
+            if raw_grid is not None:
+                grid = raw_grid
+                stake = float(book_map.get("total_stake_usd") or 0)
+                source_tag = "raw_fallback"
+
+    if grid is None:
         return None
 
     home_raw = str(match.get("home_team") or "")
@@ -368,23 +421,22 @@ def evaluate_realized_house_pl(
     if r_idx < len(cells) and c_idx < len(cells[r_idx]):
         cell = cells[r_idx][c_idx]
         if isinstance(cell, dict) and cell.get("valid") and cell.get("ev_pl") is not None:
-            return float(cell["ev_pl"]), stake
+            return float(cell["ev_pl"]), stake, source_tag
 
-    # If exact cell was marked invalid (rare), try nearest valid cell in same row
     if r_idx < len(cells):
         for offset in (1, -1, 2, -2):
             nc = c_idx + offset
             if 0 <= nc < len(cells[r_idx]):
                 cell = cells[r_idx][nc]
                 if isinstance(cell, dict) and cell.get("valid") and cell.get("ev_pl") is not None:
-                    return float(cell["ev_pl"]), stake
+                    return float(cell["ev_pl"]), stake, source_tag
     return None
 
 
 # ==================== SUPABASE QUERIES ====================
 def fetch_slate_data(
     supa_url: str, secret_key: str, start_utc: datetime, end_utc: datetime, recap_key: str
-) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], bool]:
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, bool]]:
     base = supa_url.rstrip("/") + "/rest/v1"
     headers = supabase_headers(secret_key)
 
@@ -418,28 +470,34 @@ def fetch_slate_data(
     r_bm.raise_for_status()
     bm_by_key = {row["match_key"]: row for row in (r_bm.json() or []) if row.get("match_key")}
 
-    already_sent = False
+    sent_by_mode = {"pregame": False, "full": False}
     r_chk = requests.get(
         f"{base}/tg_dispatches",
         headers=headers,
         params={
-            "select": "match_key",
+            "select": "match_key,lang",
             "match_key": f"eq.{recap_key}",
-            "lang": f"eq.{RECAP_DB_LANG}",
-            "limit": "1",
+            "lang": f"in.({MODE_META['pregame']['db_lang']},{MODE_META['full']['db_lang']})",
+            "limit": "5",
         },
         timeout=15,
     )
-    if r_chk.status_code == 200 and (r_chk.json() or []):
-        already_sent = True
+    if r_chk.status_code == 200:
+        for row in r_chk.json() or []:
+            lg = row.get("lang")
+            if lg == MODE_META["pregame"]["db_lang"]:
+                sent_by_mode["pregame"] = True
+            elif lg == MODE_META["full"]["db_lang"]:
+                sent_by_mode["full"] = True
 
-    return matches, bm_by_key, already_sent
+    return matches, bm_by_key, sent_by_mode
 
 
 def record_recap_dispatch(
     supa_url: str,
     secret_key: str,
     recap_key: str,
+    mode: str,
     channel_id: str,
     message_id: Optional[int],
     total_stake: float,
@@ -452,7 +510,7 @@ def record_recap_dispatch(
     }
     payload = {
         "match_key": recap_key,
-        "lang": RECAP_DB_LANG,
+        "lang": MODE_META[mode]["db_lang"],
         "sport": "US_RECAP",
         "channel_id": str(channel_id),
         "message_id": message_id,
@@ -462,11 +520,12 @@ def record_recap_dispatch(
     }
     r = requests.post(f"{base}/tg_dispatches", headers=headers, json=payload, timeout=15)
     if r.status_code not in (200, 201, 204):
-        print(f"[WARN] Failed recording recap dispatch {recap_key}: {r.status_code} {r.text[:200]}", file=sys.stderr)
+        print(f"[WARN] Failed recording {mode} recap dispatch {recap_key}: {r.status_code} {r.text[:200]}", file=sys.stderr)
 
 
 # ==================== TELEGRAM CAPTION ====================
-def build_recap_caption_vi(meta: Dict[str, Any]) -> str:
+def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 0) -> str:
+    mm = MODE_META[mode]
     tot_pl = float(meta["total_pl"])
     tot_r = round_display_money(tot_pl)
     headline = (
@@ -476,10 +535,12 @@ def build_recap_caption_vi(meta: Dict[str, Any]) -> str:
     )
 
     lines = [
-        f"📊 <b>TỔNG KẾT THỊ TRƯỜNG · {meta['weekday_str']} {meta['date_str']}</b>",
-        f"🏦 {headline} ({meta['house_wins']}/{meta['total_games']} trận Chị cái lời).",
-        "",
+        f"📊 <b>TỔNG KẾT THỊ TRƯỜNG ({mm['caption_tag']}) · {meta['weekday_str']} {meta['date_str']}</b>",
+        f"🏦 {headline} ({meta['house_wins']}/{meta['total_games']} trận Chị cái lời · Thanh khoản {fmt_money_unsigned(meta['total_stake'])}).",
     ]
+    if mode == "full" and ingame_count > 0:
+        lines.append(f"⚡ Đã bao gồm tiền in-game ({ingame_count}/{meta['total_games']} trận có cập nhật in-game).")
+    lines.append("")
 
     for sp in ("NFL", "NBA"):
         st = meta["sport_stats"].get(sp)
@@ -504,16 +565,22 @@ def build_recap_caption_vi(meta: Dict[str, Any]) -> str:
         )
 
     lines.append("")
-    lines.append("💡 Không phải trận nào nhà cái cũng thắng, nhưng nhìn tổng thể cả ngày sẽ thấy bức tranh dòng tiền rõ nhất.")
+    lines.append(f"💡 {mm['summary_note']} Không phải trận nào nhà cái cũng thắng, nhưng nhìn tổng thể cả ngày sẽ thấy bức tranh dòng tiền rõ nhất.")
     lines.append("🔒 Sir Handicap · sirhandi-web.vercel.app")
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate & dispatch Sir Handicap Daily House P/L Treemap Recap (VI).")
-    parser.add_argument("--dry-run", action="store_true", help="Render PNG to out_cards/ without sending to Telegram.")
+    parser.add_argument("--dry-run", action="store_true", help="Render PNG(s) to out_cards/ without sending to Telegram.")
+    parser.add_argument(
+        "--mode",
+        choices=["pregame", "full", "both"],
+        default="",
+        help="Calculation mode: pregame (before tipoff), full (including in-game), or both.",
+    )
     parser.add_argument("--date", default="", help="Target VN recap date YYYY-MM-DD (default: today VN).")
-    parser.add_argument("--force", action="store_true", help="Re-send even if recap for this date was already recorded.")
+    parser.add_argument("--force", action="store_true", help="Re-send even if recap for this date/mode was already recorded.")
     parser.add_argument("--sports", default="", help="Comma-separated sports filter (default: NBA,NFL).")
     args = parser.parse_args()
 
@@ -526,6 +593,11 @@ def main() -> int:
 
     dry_run = args.dry_run or env_bool("DRY_RUN", False)
     force = args.force or env_bool("FORCE_RESEND", False)
+    mode_arg = (args.mode or env_str("RECAP_MODE", "pregame")).strip().lower()
+    if mode_arg not in ("pregame", "full", "both"):
+        mode_arg = "pregame"
+    modes_to_run = ["pregame", "full"] if mode_arg == "both" else [mode_arg]
+
     sports_raw = args.sports.strip() or env_str("ALLOWED_SPORTS", "NBA,NFL")
     allowed_sports = {s.strip().upper() for s in sports_raw.split(",") if s.strip().upper() in ("NBA", "NFL")}
     if not allowed_sports:
@@ -544,7 +616,6 @@ def main() -> int:
     else:
         target_vn = now_vn.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    # Slate window for target VN date: prev day 21:00 VN -> target day 12:30 VN
     slate_start_vn = (target_vn - timedelta(days=1)).replace(hour=21, minute=0, second=0, microsecond=0)
     slate_end_vn = target_vn.replace(hour=12, minute=30, second=0, microsecond=0)
     slate_start_utc = slate_start_vn.astimezone(timezone.utc)
@@ -554,16 +625,17 @@ def main() -> int:
     archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
 
     print(
-        f"[INFO] Daily Recap (VI) for {target_vn.strftime('%Y-%m-%d')} | "
+        f"[INFO] Daily Recap (VI) for {target_vn.strftime('%Y-%m-%d')} | modes={modes_to_run} | "
         f"slate={slate_start_vn.strftime('%d/%m %H:%M')}..{slate_end_vn.strftime('%d/%m %H:%M')} VN | "
         f"dry_run={dry_run} | force={force} | archive={archive_enabled}"
     )
 
-    matches, bm_by_key, already_sent = fetch_slate_data(
+    matches, bm_by_key, sent_by_mode = fetch_slate_data(
         supa_url, supa_secret, slate_start_utc, slate_end_utc, recap_key
     )
-    if already_sent and not dry_run and not force:
-        print(f"[INFO] Recap {recap_key} already dispatched. Use --force to re-send.")
+    active_modes = [m for m in modes_to_run if dry_run or force or not sent_by_mode.get(m)]
+    if not active_modes:
+        print(f"[INFO] Recap {recap_key} already dispatched for {modes_to_run}. Use --force to re-send.")
         return 0
 
     candidates = [
@@ -575,7 +647,6 @@ def main() -> int:
         print("[INFO] No games with Book Maps to summarize for this date.")
         return 0
 
-    # Fetch ESPN completed scores across US prev date, target date, and prev-2 (safety for late/early slates)
     espn_dates = [
         (target_vn - timedelta(days=2)).strftime("%Y%m%d"),
         (target_vn - timedelta(days=1)).strftime("%Y%m%d"),
@@ -587,106 +658,167 @@ def main() -> int:
         print(f"[INFO] ESPN completed scores fetched for {sp}: {len(fetched)}")
         espn_scores.extend(fetched)
 
-    graded_games: List[Dict[str, Any]] = []
+    # Resolve scores once across all candidates
+    scored_candidates: List[Tuple[Dict[str, Any], int, int]] = []
     skipped_no_score = 0
-    skipped_no_matrix = 0
-
     for m in candidates:
-        key = m["match_key"]
-        sp = str(m.get("sport") or "").upper()
-        bm = bm_by_key[key]
         score = resolve_final_score(m, espn_scores)
         if score is None:
             skipped_no_score += 1
-            print(f"[SKIP][NO_FINAL_SCORE] {key} ({m.get('away_team')} @ {m.get('home_team')})")
+            print(f"[SKIP][NO_FINAL_SCORE] {m['match_key']} ({m.get('away_team')} @ {m.get('home_team')})")
             continue
+        scored_candidates.append((m, score[0], score[1]))
 
-        h_score, a_score = score
-        eval_res = evaluate_realized_house_pl(m, bm, h_score, a_score)
-        if eval_res is None:
-            skipped_no_matrix += 1
-            print(f"[SKIP][NO_MATRIX] {key}")
-            continue
-
-        realized_pl, pregame_stake = eval_res
-        graded_games.append(
-            {
-                "match_key": key,
-                "sport": sp,
-                "home_team": m.get("home_team"),
-                "away_team": m.get("away_team"),
-                "home_code": canonical_code(sp, m.get("home_team")),
-                "away_code": canonical_code(sp, m.get("away_team")),
-                "home_score": h_score,
-                "away_score": a_score,
-                "total_stake_usd": pregame_stake,
-                "realized_pl": realized_pl,
-            }
-        )
-        print(
-            f"[GRADED] {sp} {m.get('away_team')} {a_score}-{h_score} {m.get('home_team')} -> "
-            f"House {fmt_money_signed(realized_pl)} (stake {fmt_money_unsigned(pregame_stake)})"
-        )
-
-    print(
-        f"[INFO] Graded {len(graded_games)}/{len(candidates)} games "
-        f"(skipped_no_score={skipped_no_score}, skipped_no_matrix={skipped_no_matrix})."
-    )
-    if not graded_games:
+    if not scored_candidates:
         print("[INFO] No completed games graded yet. Exiting cleanly.")
         return 0
 
-    png_bytes, meta = render_daily_recap_card_vi(graded_games, target_vn, logo_path=DEFAULT_LOGO)
-    fname = f"SirHandicap_DailyRecap_{target_vn.strftime('%Y%m%d')}_vi.png"
+    graded_by_mode: Dict[str, List[Dict[str, Any]]] = {}
+    meta_by_mode: Dict[str, Dict[str, Any]] = {}
 
-    if dry_run:
-        out_dir = os.path.join(REPO_ROOT, "out_cards")
-        os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, fname)
-        with open(out_path, "wb") as f:
-            f.write(png_bytes)
-        print(f"[DRY-RUN] Rendered {fname} ({len(png_bytes)} B) | Net House P/L: {fmt_money_signed(meta['total_pl'])}")
-        print("\n--- Preview Caption ---\n" + build_recap_caption_vi(meta))
-        return 0
+    for idx_m, mode in enumerate(active_modes):
+        graded_games: List[Dict[str, Any]] = []
+        skipped_no_matrix = 0
+        ingame_count = 0
 
-    caption = build_recap_caption_vi(meta)
-    recap_thread = env_int("TELEGRAM_THREAD_RECAP", 0) or None
-    msg_id = send_telegram_photo(
-        bot_token=tg_token,
-        chat_id=tg_chat_id,
-        png_bytes=png_bytes,
-        filename=fname,
-        caption_html=caption,
-        protect_content=protect_content,
-        thread_id=recap_thread,
-    )
-    record_recap_dispatch(
-        supa_url=supa_url,
-        secret_key=supa_secret,
-        recap_key=recap_key,
-        channel_id=tg_chat_id,
-        message_id=msg_id,
-        total_stake=meta["total_stake"],
-        target_date_utc=slate_end_utc,
-    )
-    print(f"[SENT] {recap_key} -> vip_chat={tg_chat_id} msg_id={msg_id} (net={fmt_money_signed(meta['total_pl'])})")
+        for m, h_score, a_score in scored_candidates:
+            key = m["match_key"]
+            sp = str(m.get("sport") or "").upper()
+            bm = bm_by_key[key]
+            eval_res = evaluate_realized_house_pl(m, bm, h_score, a_score, mode=mode)
+            if eval_res is None:
+                skipped_no_matrix += 1
+                print(f"[SKIP][{mode}][NO_MATRIX] {key}")
+                continue
 
-    if archive_enabled:
-        time.sleep(0.5)
-        try:
-            arch_thread = env_int("TELEGRAM_ARCHIVE_THREAD_RECAP", 0) or None
-            arch_id = send_telegram_photo(
-                bot_token=tg_token,
-                chat_id=tg_archive_chat_id,
-                png_bytes=png_bytes,
-                filename=fname,
-                caption_html=caption,
-                protect_content=False,
-                thread_id=arch_thread,
+            realized_pl, stake_usd, src_tag = eval_res
+            if src_tag == "ingame":
+                ingame_count += 1
+            graded_games.append(
+                {
+                    "match_key": key,
+                    "sport": sp,
+                    "home_team": m.get("home_team"),
+                    "away_team": m.get("away_team"),
+                    "home_code": canonical_code(sp, m.get("home_team")),
+                    "away_code": canonical_code(sp, m.get("away_team")),
+                    "home_score": h_score,
+                    "away_score": a_score,
+                    "total_stake_usd": stake_usd,
+                    "realized_pl": realized_pl,
+                    "source_tag": src_tag,
+                }
             )
-            print(f"[ARCHIVE] {recap_key} -> archive_chat={tg_archive_chat_id} msg_id={arch_id} (unlocked)")
-        except Exception as err:
-            print(f"[WARN][ARCHIVE] Failed mirroring recap to {tg_archive_chat_id}: {err}", file=sys.stderr)
+            print(
+                f"[GRADED][{mode}:{src_tag}] {sp} {m.get('away_team')} {a_score}-{h_score} {m.get('home_team')} -> "
+                f"House {fmt_money_signed(realized_pl)} (stake {fmt_money_unsigned(stake_usd)})"
+            )
+
+        print(
+            f"[INFO][{mode}] Graded {len(graded_games)}/{len(candidates)} games "
+            f"(ingame_updated={ingame_count}, skipped_no_score={skipped_no_score}, skipped_no_matrix={skipped_no_matrix})."
+        )
+        if not graded_games:
+            continue
+
+        graded_by_mode[mode] = graded_games
+        png_bytes, meta = render_daily_recap_card_vi(
+            graded_games, target_vn, logo_path=DEFAULT_LOGO, mode=mode
+        )
+        meta_by_mode[mode] = meta
+        fname = f"SirHandicap_DailyRecap_{target_vn.strftime('%Y%m%d')}_{MODE_META[mode]['file_tag']}_vi.png"
+        caption = build_recap_caption_vi(meta, mode=mode, ingame_count=ingame_count)
+
+        if dry_run:
+            out_dir = os.path.join(REPO_ROOT, "out_cards")
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, fname)
+            with open(out_path, "wb") as f:
+                f.write(png_bytes)
+            print(
+                f"[DRY-RUN][{mode}] Rendered {fname} ({len(png_bytes)} B) | "
+                f"Net House P/L: {fmt_money_signed(meta['total_pl'])} | "
+                f"Stake: {fmt_money_unsigned(meta['total_stake'])}"
+            )
+            print(f"\n--- Preview Caption ({mode}) ---\n{caption}\n")
+            continue
+
+        recap_thread = env_int("TELEGRAM_THREAD_RECAP", 0) or None
+        msg_id = send_telegram_photo(
+            bot_token=tg_token,
+            chat_id=tg_chat_id,
+            png_bytes=png_bytes,
+            filename=fname,
+            caption_html=caption,
+            protect_content=protect_content,
+            thread_id=recap_thread,
+        )
+        record_recap_dispatch(
+            supa_url=supa_url,
+            secret_key=supa_secret,
+            recap_key=recap_key,
+            mode=mode,
+            channel_id=tg_chat_id,
+            message_id=msg_id,
+            total_stake=meta["total_stake"],
+            target_date_utc=slate_end_utc,
+        )
+        print(
+            f"[SENT][{mode}] {recap_key} -> vip_chat={tg_chat_id} msg_id={msg_id} "
+            f"(net={fmt_money_signed(meta['total_pl'])}, stake={fmt_money_unsigned(meta['total_stake'])})"
+        )
+
+        if archive_enabled:
+            time.sleep(0.5)
+            try:
+                arch_thread = env_int("TELEGRAM_ARCHIVE_THREAD_RECAP", 0) or None
+                arch_id = send_telegram_photo(
+                    bot_token=tg_token,
+                    chat_id=tg_archive_chat_id,
+                    png_bytes=png_bytes,
+                    filename=fname,
+                    caption_html=caption,
+                    protect_content=False,
+                    thread_id=arch_thread,
+                )
+                print(f"[ARCHIVE][{mode}] {recap_key} -> archive_chat={tg_archive_chat_id} msg_id={arch_id} (unlocked)")
+            except Exception as err:
+                print(f"[WARN][ARCHIVE][{mode}] Failed mirroring recap to {tg_archive_chat_id}: {err}", file=sys.stderr)
+
+        if idx_m < len(active_modes) - 1:
+            time.sleep(1.5)
+
+    # Print side-by-side comparison summary when both modes ran
+    if "pregame" in meta_by_mode and "full" in meta_by_mode:
+        mp = meta_by_mode["pregame"]
+        mf = meta_by_mode["full"]
+        print("================ SO SÁNH TRƯỚC TRẬN vs CẢ TRẬN (IN-GAME) ================")
+        print(
+            f"  TRƯỚC TRẬN : {fmt_money_signed(mp['total_pl'])} "
+            f"({mp['house_wins']}/{mp['total_games']} lời) | Thanh khoản {fmt_money_unsigned(mp['total_stake'])}"
+        )
+        print(
+            f"  CẢ TRẬN    : {fmt_money_signed(mf['total_pl'])} "
+            f"({mf['house_wins']}/{mf['total_games']} lời) | Thanh khoản {fmt_money_unsigned(mf['total_stake'])}"
+        )
+        print(
+            f"  CHÊNH LỆCH : {fmt_money_signed(mf['total_pl'] - mp['total_pl'])} "
+            f"| Tiền in-game cộng thêm: {fmt_money_signed(mf['total_stake'] - mp['total_stake'])}"
+        )
+        pre_map = {g["match_key"]: g for g in graded_by_mode["pregame"]}
+        deltas = []
+        for gf in graded_by_mode["full"]:
+            gp = pre_map.get(gf["match_key"])
+            if gp:
+                d_pl = gf["realized_pl"] - gp["realized_pl"]
+                d_stk = gf["total_stake_usd"] - gp["total_stake_usd"]
+                deltas.append((abs(d_pl), gf["away_code"], gf["home_code"], gp["realized_pl"], gf["realized_pl"], d_pl, d_stk))
+        deltas.sort(reverse=True)
+        for _, aw, hm, pl_p, pl_f, d_pl, d_stk in deltas[:6]:
+            print(
+                f"    • {aw}-{hm}: Trước trận {fmt_money_signed(pl_p)} -> Cả trận {fmt_money_signed(pl_f)} "
+                f"(ΔP/L {fmt_money_signed(d_pl)}, ΔStake {fmt_money_signed(d_stk)})"
+            )
 
     return 0
 
