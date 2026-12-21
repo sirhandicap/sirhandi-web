@@ -12,12 +12,20 @@ on:
         description: 'Chạy thử (tạo ảnh lưu Artifact, KHÔNG gửi lên Telegram)'
         type: boolean
         default: true
+      mode:
+        description: 'Chế độ tính lời/lỗ: pregame (Trước trận) | full (Cả trận gồm in-game) | both (Xuất cả 2 ảnh so sánh)'
+        type: choice
+        default: 'both'
+        options:
+          - both
+          - pregame
+          - full
       target_date:
         description: 'Ngày tổng kết theo giờ VN (YYYY-MM-DD, để trống = hôm nay)'
         type: string
         default: ''
       force_resend:
-        description: 'Gửi lại ngay cả khi ngày này đã gửi tổng kết trước đó'
+        description: 'Gửi lại ngay cả khi ngày/chế độ này đã gửi tổng kết trước đó'
         type: boolean
         default: false
       sports:
@@ -61,12 +69,17 @@ jobs:
           TELEGRAM_THREAD_RECAP: ${{ secrets.TELEGRAM_THREAD_RECAP }}
           TELEGRAM_ARCHIVE_THREAD_RECAP: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_RECAP }}
           ALLOWED_SPORTS: 'NBA,NFL'
+          # Chế độ mặc định khi chạy tự động lúc 13:30 VN: 'pregame' | 'full' | 'both'
+          RECAP_MODE: 'pregame'
           TG_PROTECT_CONTENT: 'true'
         run: |
           ARGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
               ARGS="$ARGS --dry-run"
+            fi
+            if [ -n "${{ github.event.inputs.mode }}" ]; then
+              ARGS="$ARGS --mode ${{ github.event.inputs.mode }}"
             fi
             if [ -n "${{ github.event.inputs.target_date }}" ]; then
               ARGS="$ARGS --date ${{ github.event.inputs.target_date }}"
