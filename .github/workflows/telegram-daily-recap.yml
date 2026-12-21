@@ -14,22 +14,7 @@ on:
         description: 'Nếu dry_run=false: chỉ gửi vào Kho lưu trữ (Archive), KHÔNG gửi kênh VIP'
         type: boolean
         default: true
-      scope:
-        description: 'Phạm vi: soccer (chỉ Bóng đá) | us (NBA+NFL) | all (xuất cả 2 ảnh riêng)'
-        type: choice
-        default: 'soccer'
-        options:
-          - soccer
-          - us
-          - all
-      mode:
-        description: 'Chế độ: pregame | full | both'
-        type: choice
-        default: 'both'
-        options:
-          - both
-          - pregame
-          - full
+
       target_date:
         description: 'Ngày tổng kết VN (YYYY-MM-DD, ví dụ 2026-12-20; để trống = hôm nay)'
         type: string
@@ -84,12 +69,6 @@ jobs:
               ARGS+=(--dry-run)
             elif [ "${{ github.event.inputs.archive_only }}" = "true" ]; then
               ARGS+=(--archive-only)
-            fi
-            if [ -n "${{ github.event.inputs.scope }}" ]; then
-              ARGS+=(--scope "${{ github.event.inputs.scope }}")
-            fi
-            if [ -n "${{ github.event.inputs.mode }}" ]; then
-              ARGS+=(--mode "${{ github.event.inputs.mode }}")
             fi
             if [ -n "${{ github.event.inputs.target_date }}" ]; then
               ARGS+=(--date "${{ github.event.inputs.target_date }}")
