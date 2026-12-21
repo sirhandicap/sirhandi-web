@@ -1,5 +1,5 @@
 """
-Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels (v1.4).
+Automated Daily Market Recap (Post-Game House P/L Treemap PNG) -> Telegram VIP & Archive Channels (v1.5 · Pregame-only NBA/NFL).
 Supports:
   - scope: us (NBA,NFL) | soccer (SOCCER only, separate card) | all (both cards separately)
   - mode : pregame | full | both (with side-by-side log comparison)
@@ -508,11 +508,9 @@ def _to_float_opt(val: Any) -> Optional[float]:
 
 
 def extract_stake_breakdown(book_map: Dict[str, Any]) -> Tuple[float, float, float]:
+    """Pregame-only: chỉ lấy tiền vào trận đã chốt trước giờ bóng lăn (không cộng in-game)."""
     raw_m2d = book_map.get("matrix_2d") or {}
-    raw_sum = book_map.get("summary") or {}
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
-    ingame_snap = raw_m2d.get("ingame_current") if isinstance(raw_m2d, dict) else None
-
     top_stake = float(book_map.get("total_stake_usd") or 0)
     pre_stake = float(
         (pre_snap.get("total_stake_usd") if isinstance(pre_snap, dict) else None)
@@ -520,27 +518,7 @@ def extract_stake_breakdown(book_map: Dict[str, Any]) -> Tuple[float, float, flo
         or top_stake
         or 0
     )
-
-    ig_cand = None
-    if isinstance(ingame_snap, dict):
-        ig_cand = ingame_snap.get("total_stake_usd")
-        if ig_cand is None:
-            ig_cand = ingame_snap.get("stake")
-    if ig_cand is not None:
-        full_stake = float(ig_cand or 0)
-    else:
-        full_stake = max(top_stake, pre_stake)
-
-    delta = full_stake - pre_stake
-    if delta <= 0 and isinstance(raw_sum, dict) and raw_sum.get("ingame_stake_delta") is not None:
-        sum_delta = _to_float_opt(raw_sum.get("ingame_stake_delta"))
-        if sum_delta and sum_delta > 0:
-            delta = sum_delta
-            full_stake = pre_stake + sum_delta
-
-    ingame_stake = max(0.0, delta)
-    full_stake = max(full_stake, pre_stake)
-    return pre_stake, ingame_stake, full_stake
+    return pre_stake, 0.0, pre_stake
 
 
 def _extract_grid(container: Any) -> Optional[Dict[str, Any]]:
@@ -899,7 +877,7 @@ def fetch_slate_data(
             f"{base}/book_maps",
             headers=headers,
             params={
-                "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
+                "select": "match_key,sport,total_stake_usd,venues,matrix_2d,summary,updated_at",
                 "match_key": in_expr,
                 "limit": str(len(chunk) + 10),
             },
@@ -907,8 +885,21 @@ def fetch_slate_data(
         )
         r_bm.raise_for_status()
         for row in r_bm.json() or []:
-            if row.get("match_key"):
-                bm_by_key[row["match_key"]] = row
+            mk = row.get("match_key")
+            if not mk or str(row.get("sport") or "").upper() not in ("NBA", "NFL"):
+                continue
+            m2d = row.get("matrix_2d") or {}
+            pre_v = (m2d.get("pregame_snapshot") or {}).get("venues") if isinstance(m2d, dict) else None
+            eff_venues = pre_v if (isinstance(pre_v, list) and len(pre_v) > 0) else (row.get("venues") or [])
+            has_real = False
+            for vn in eff_venues if isinstance(eff_venues, list) else []:
+                nm = str((vn or {}).get("name") or "").strip().lower()
+                stk = float((vn or {}).get("stake_usd") or 0)
+                if stk > 0 and nm and "hub_splits" not in nm and "sample" not in nm and "betfair" not in nm:
+                    has_real = True
+                    break
+            if has_real:
+                bm_by_key[mk] = row
 
     sent_by_mode = {"pregame": False, "full": False}
     r_chk = requests.get(
@@ -967,25 +958,17 @@ def record_recap_dispatch(
 # ==================== TELEGRAM CAPTION ====================
 def _fmt_game_vol_note(g: Dict[str, Any]) -> str:
     pre = float(g.get("pregame_stake_usd") or g.get("total_stake_usd") or 0)
-    ig = float(g.get("ingame_stake_usd") or 0)
-    full = float(g.get("full_stake_usd") or max(pre, pre + ig))
-    if full <= 0:
+    if pre <= 0:
         return ""
-    if ig >= 1000:
-        return f" (Pre {fmt_money_unsigned(pre)} · In-game +{fmt_money_unsigned(ig)} · Tổng {fmt_money_unsigned(full)})"
-    return f" (Tổng {fmt_money_unsigned(full)})"
+    return f" (Tiền vào trận {fmt_money_unsigned(pre)})"
 
 
 def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 0, is_soccer: bool = False) -> str:
-    mm = MODE_META[mode]
+    mm = MODE_META["pregame"]
     tot_pl = float(meta["total_pl"])
     tot_r = round_display_money(tot_pl)
     tot_pre = float(meta.get("total_pregame_stake") or meta.get("total_stake") or 0)
-    tot_ig = float(meta.get("total_ingame_stake") or 0)
-    tot_full = float(meta.get("total_full_stake") or max(tot_pre, tot_pre + tot_ig))
-    ig_txt = f"+{fmt_money_unsigned(tot_ig)}" if tot_ig >= 1000 else "$0"
 
-    title_prefix = "TỔNG KẾT BÓNG ĐÁ" if is_soccer else "TỔNG KẾT THỊ TRƯỜNG"
     headline = (
         f"Chị cái lời ước tính <b>{fmt_money_signed(tot_r)}</b>"
         if tot_r > 0
@@ -993,27 +976,21 @@ def build_recap_caption_vi(meta: Dict[str, Any], mode: str, ingame_count: int = 
     )
 
     lines = [
-        f"📊 <b>{title_prefix} ({mm['caption_tag']}) · {meta['weekday_str']} {meta['date_str']}</b>",
+        f"📊 <b>TỔNG KẾT THỊ TRƯỜNG ({mm['caption_tag']}) · {meta['weekday_str']} {meta['date_str']}</b>",
         f"🏦 {headline} ({meta['house_wins']}/{meta['total_games']} trận Chị cái lời).",
-        f"💰 Khối lượng giao dịch: <b>Tổng {fmt_money_unsigned(tot_full)}</b> (Pre-game <b>{fmt_money_unsigned(tot_pre)}</b> · In-game <b>{ig_txt}</b>)",
+        f"💰 Tổng tiền vào trận (Trước trận): <b>{fmt_money_unsigned(tot_pre)}</b>",
+        "",
     ]
-    if mode == "full" and ingame_count > 0:
-        lines.append(f"⚡ Đã cập nhật dữ liệu in-game cho {ingame_count}/{meta['total_games']} trận.")
-    lines.append("")
 
-    for sp in (("SOCCER",) if is_soccer else ("NFL", "NBA")):
+    for sp in ("NFL", "NBA"):
         st = meta["sport_stats"].get(sp)
         if not st:
             continue
-        icon = "⚽" if sp == "SOCCER" else ("🏈" if sp == "NFL" else "🏀")
-        lbl = "Bóng đá" if sp == "SOCCER" else sp
+        icon = "🏈" if sp == "NFL" else "🏀"
         sp_pre = float(st.get("pregame_stake") or st.get("stake") or 0)
-        sp_ig = float(st.get("ingame_stake") or 0)
-        sp_full = float(st.get("full_stake") or max(sp_pre, sp_pre + sp_ig))
-        sp_ig_txt = f"+{fmt_money_unsigned(sp_ig)}" if sp_ig >= 1000 else "$0"
         lines.append(
-            f"{icon} <b>{lbl}:</b> {fmt_money_signed(st['pl'])} ({st['wins']}/{st['count']} lời · "
-            f"Pre {fmt_money_unsigned(sp_pre)} · In-game {sp_ig_txt} · Tổng {fmt_money_unsigned(sp_full)})"
+            f"{icon} <b>{sp}:</b> {fmt_money_signed(st['pl'])} ({st['wins']}/{st['count']} lời · "
+            f"Tiền vào trận {fmt_money_unsigned(sp_pre)})"
         )
 
     bw = meta.get("biggest_win")
@@ -1190,9 +1167,9 @@ def run_scope_group(
             else:
                 pair_log = f"{m.get('away_team')} {a_score}-{h_score} {m.get('home_team')}"
             print(
-                f"[GRADED][{mode}:{src_tag}] {sp} {pair_log} -> "
+                f"[GRADED][pregame:{src_tag}] {sp} {pair_log} -> "
                 f"House {fmt_money_signed(realized_pl)} | "
-                f"Vol: Pre {fmt_money_unsigned(pre_stk)}, In-game {ig_log}, Tổng {fmt_money_unsigned(full_stk)}"
+                f"Tiền vào trận (Trước trận): {fmt_money_unsigned(pre_stk)}"
             )
 
         print(
@@ -1352,19 +1329,17 @@ def main() -> int:
     archive_only = args.archive_only or env_bool("ARCHIVE_ONLY", False)
     force = args.force or env_bool("FORCE_RESEND", False)
     mode_arg = (args.mode or env_str("RECAP_MODE", "pregame")).strip().lower()
-    if mode_arg not in ("pregame", "full", "both"):
-        mode_arg = "pregame"
-    modes_to_run = ["pregame", "full"] if mode_arg == "both" else [mode_arg]
+    if mode_arg in ("full", "both"):
+        print(f"[INFO] Chế độ '{mode_arg}' đã tắt — tự động chuyển về 'pregame' (chỉ chấm bản Trước trận).")
+    modes_to_run = ["pregame"]
 
     scope_arg = (args.scope or env_str("RECAP_SCOPE", "us")).strip().lower()
-    if args.sports.strip() and not args.scope:
-        sp_set = {s.strip().upper() for s in args.sports.split(",") if s.strip().upper() in ("NBA", "NFL", "SOCCER")}
-        if sp_set == {"SOCCER"}:
-            scope_arg = "soccer"
-        elif "SOCCER" in sp_set:
-            scope_arg = "all"
-        else:
-            scope_arg = "us"
+    if scope_arg == "soccer":
+        print("[INFO] PA 3A: Đã tắt tổng kết Kịch bản nhà cái cho Bóng đá. Thoát an toàn.")
+        return 0
+    if scope_arg == "all":
+        print("[INFO] PA 3A: Bỏ phần Bóng đá, chỉ chạy tổng kết NBA/NFL (us).")
+    scope_arg = "us"
 
     if not supa_url or not supa_secret:
         print("[ERROR] Missing SUPABASE_URL or SUPABASE_SECRET_KEY.", file=sys.stderr)

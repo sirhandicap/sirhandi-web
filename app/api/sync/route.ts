@@ -9,6 +9,22 @@ export const fetchCache = 'force-no-store';
 
 const VALID_SPORTS = new Set(['SOCCER', 'NBA', 'NFL']);
 
+const REAL_BM_SPORTS = new Set(['NBA', 'NFL']);
+
+/** Kiểm tra danh sách venues có ít nhất 1 nguồn tiền khớp lệnh thật (Kalshi/Polymarket), loại Hub_Splits/Sample/Betfair ước tính */
+function hasRealMoneyVenue(venues: unknown): boolean {
+  if (!Array.isArray(venues) || venues.length === 0) return false;
+  return venues.some((v) => {
+    const vn = v as { name?: unknown; stake_usd?: unknown };
+    const nm = String(vn?.name || '').trim().toLowerCase();
+    const stk = Number(vn?.stake_usd) || 0;
+    if (!(stk > 0)) return false;
+    if (!nm || nm.includes('hub_splits') || nm.includes('sample') || nm.includes('betfair')) return false;
+    return true;
+  });
+}
+
+
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'utf8');
   const bb = Buffer.from(b, 'utf8');
@@ -275,6 +291,7 @@ export async function POST(req: NextRequest) {
   }
 
   let bookMapsUpserted = 0;
+  let bookMapsSkippedTotal = 0;
   if (rawBookMaps.length > 0) {
     const candidateKeys = Array.from(
       new Set(
@@ -303,15 +320,34 @@ export async function POST(req: NextRequest) {
       prevBmByKey.set(r.match_key, r as Record<string, unknown>);
     }
 
+    let bookMapsSkipped = 0;
     const cleanBookMaps = rawBookMaps
       .map((bm) => {
         const item = bm as Record<string, unknown>;
         const matchKey = String(item.match_key || '').trim();
         const sport = String(item.sport || '').trim().toUpperCase();
-        if (!matchKey || !VALID_SPORTS.has(sport) || !kickoffByKey.has(matchKey)) return null;
+        // PA 3A: chỉ nhận Book Map tiền thật cho NBA & NFL (loại SOCCER)
+        if (!matchKey || !REAL_BM_SPORTS.has(sport) || !kickoffByKey.has(matchKey)) {
+          bookMapsSkipped++;
+          return null;
+        }
+
+        const koMs = kickoffByKey.get(matchKey);
+        const hasStarted = koMs !== null && koMs !== undefined && nowMs >= koMs;
+        // KHÓA CỨNG PREGAME: khi đã tới/quá giờ bóng lăn thì TUYỆT ĐỐI không ghi đè hoặc tạo mới book_map
+        if (hasStarted) {
+          bookMapsSkipped++;
+          return null;
+        }
 
         const incomingStake = Number(item.total_stake_usd) || 0;
         const incomingVenues = Array.isArray(item.venues) ? item.venues : [];
+        // CHỈ NHẬN TIỀN THẬT: chặn Hub_Splits ($400K/$800K giả định), Sample, hoặc dữ liệu rỗng
+        if (!(incomingStake > 0) || !hasRealMoneyVenue(incomingVenues)) {
+          bookMapsSkipped++;
+          return null;
+        }
+
         const incomingMatrix =
           item.matrix_2d && typeof item.matrix_2d === 'object'
             ? { ...(item.matrix_2d as Record<string, unknown>) }
@@ -325,15 +361,7 @@ export async function POST(req: NextRequest) {
         delete incomingMatrix.pregame_snapshot;
         delete incomingMatrix.ingame_current;
 
-        const koMs = kickoffByKey.get(matchKey);
-        const hasStarted = koMs !== null && koMs !== undefined && nowMs >= koMs;
         const prevRow = prevBmByKey.get(matchKey);
-        const prevMatrix =
-          prevRow && prevRow.matrix_2d && typeof prevRow.matrix_2d === 'object'
-            ? (prevRow.matrix_2d as Record<string, unknown>)
-            : null;
-
-        // Theo dõi mốc thời gian dòng tiền thực sự thay đổi (stake, expected_pl hoặc phân rã sàn đổi)
         const prevSummary =
           prevRow && prevRow.summary && typeof prevRow.summary === 'object'
             ? (prevRow.summary as Record<string, unknown>)
@@ -360,56 +388,21 @@ export async function POST(req: NextRequest) {
           { ...incomingSummary, money_changed_at: moneyChangedAt }
         );
 
-        let finalMatrix: Record<string, unknown>;
-        let finalSummary: Record<string, unknown>;
-
-        if (!hasStarted) {
-          // TRƯỚC GIỜ BÓNG LĂN: luôn cập nhật bản pregame_snapshot mới nhất
-          finalMatrix = {
-            ...incomingMatrix,
-            pregame_snapshot: incomingSnap,
-            ingame_current: null,
-          };
-          finalSummary = {
-            ...incomingSummary,
-            snapshot_status: 'PREGAME_LIVE',
-            pregame_frozen_at: null,
-            ingame_updated_at: null,
-            ingame_stake_delta: 0,
-            money_changed_at: moneyChangedAt,
-          };
-        } else {
-          // ĐÃ VÀO TRẬN: ĐÓNG BĂNG pregame_snapshot (không bao giờ ghi đè), ghi cộng dồn vào ingame_current
-          let frozenSnap: Record<string, unknown>;
-          if (prevMatrix && prevMatrix.pregame_snapshot && typeof prevMatrix.pregame_snapshot === 'object') {
-            frozenSnap = prevMatrix.pregame_snapshot as Record<string, unknown>;
-          } else if (prevRow) {
-            frozenSnap = makeFlatSnapshot(
-              String(prevRow.updated_at || nowIso),
-              Number(prevRow.total_stake_usd) || 0,
-              Array.isArray(prevRow.venues) ? prevRow.venues : [],
-              prevMatrix || {},
-              (prevRow.summary as Record<string, unknown>) || {}
-            );
-          } else {
-            frozenSnap = incomingSnap;
-          }
-
-          const frozenStake = Number(frozenSnap.total_stake_usd) || 0;
-          finalMatrix = {
-            ...incomingMatrix,
-            pregame_snapshot: frozenSnap,
-            ingame_current: incomingSnap,
-          };
-          finalSummary = {
-            ...incomingSummary,
-            snapshot_status: 'FROZEN_WITH_INGAME',
-            pregame_frozen_at: String(frozenSnap.captured_at || nowIso),
-            ingame_updated_at: nowIso,
-            ingame_stake_delta: Math.round(incomingStake - frozenStake),
-            money_changed_at: moneyChangedAt,
-          };
-        }
+        // Chế độ Pregame-only: không ghi ingame_current
+        const finalMatrix: Record<string, unknown> = {
+          ...incomingMatrix,
+          pregame_snapshot: incomingSnap,
+          ingame_current: null,
+        };
+        const finalSummary: Record<string, unknown> = {
+          ...incomingSummary,
+          is_live: false,
+          snapshot_status: 'PREGAME_ONLY',
+          pregame_frozen_at: null,
+          ingame_updated_at: null,
+          ingame_stake_delta: 0,
+          money_changed_at: moneyChangedAt,
+        };
 
         return {
           match_key: matchKey,
@@ -436,6 +429,7 @@ export async function POST(req: NextRequest) {
       }
       bookMapsUpserted += chunk.length;
     }
+    bookMapsSkippedTotal = bookMapsSkipped;
   }
 
   revalidatePath('/');
@@ -445,6 +439,7 @@ export async function POST(req: NextRequest) {
     source: body.source || 'unknown',
     matches_upserted: matchesUpserted,
     book_maps_upserted: bookMapsUpserted,
+    book_maps_skipped: bookMapsSkippedTotal,
     synced_at: nowIso,
   });
 }

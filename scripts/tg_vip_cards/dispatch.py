@@ -126,7 +126,7 @@ def fetch_supabase_data(
             f"{base}/book_maps",
             headers=headers,
             params={
-                "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
+                "select": "match_key,sport,total_stake_usd,venues,matrix_2d,summary,updated_at",
                 "match_key": f"in.({in_list})",
                 "limit": str(len(chunk)),
             },
@@ -134,8 +134,21 @@ def fetch_supabase_data(
         )
         r_bm.raise_for_status()
         for row in r_bm.json() or []:
-            if row.get("match_key"):
-                bm_by_key[row["match_key"]] = row
+            mk = row.get("match_key")
+            if not mk:
+                continue
+            m2d = row.get("matrix_2d") or {}
+            pre_v = (m2d.get("pregame_snapshot") or {}).get("venues") if isinstance(m2d, dict) else None
+            eff_venues = pre_v if (isinstance(pre_v, list) and len(pre_v) > 0) else (row.get("venues") or [])
+            has_real = False
+            for vn in eff_venues if isinstance(eff_venues, list) else []:
+                nm = str((vn or {}).get("name") or "").strip().lower()
+                stk = float((vn or {}).get("stake_usd") or 0)
+                if stk > 0 and nm and "hub_splits" not in nm and "sample" not in nm and "betfair" not in nm:
+                    has_real = True
+                    break
+            if has_real:
+                bm_by_key[mk] = row
 
     # Fetch already-dispatched match keys per stage (Thẻ 1/2 + Thẻ 2/2)
     sent_by_stage: Dict[str, Set[str]] = {"T120": set(), "T25": set()}

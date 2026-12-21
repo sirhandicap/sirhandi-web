@@ -2,13 +2,11 @@
 
 import { useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   Camera,
   CheckCircle2,
   Clock,
   Download,
-  GitCompareArrows,
   Info,
   Layers,
   Lock,
@@ -49,8 +47,6 @@ interface Props {
   lang: Lang;
 }
 
-type SnapMode = 'PREGAME' | 'INGAME' | 'DELTA';
-
 function snapshotToMatrix(snap: BookMapSnapshot): BookMapMatrix2D {
   return {
     grid_4x4: snap.grid_4x4 ?? null,
@@ -74,10 +70,7 @@ export function BookMapDetail({
   lang,
 }: Props) {
   const preSnap = bookMap.matrix_2d?.pregame_snapshot || null;
-  const inSnap = bookMap.matrix_2d?.ingame_current || null;
-  const hasIngame = Boolean(inSnap && preSnap);
 
-  const [snapMode, setSnapMode] = useState<SnapMode>('PREGAME');
   const [matrixMode, setMatrixMode] = useState<'grid4x4' | 'dynamic'>('grid4x4');
   const [exporting, setExporting] = useState(false);
 
@@ -85,19 +78,13 @@ export function BookMapDetail({
   const t = match.teaser_data || {};
   const v = match.vip_data;
   const nowMs = Date.parse(serverNowIso) || Date.now();
+  const koMs = match.kickoff_at ? Date.parse(match.kickoff_at) : NaN;
+  const hasStarted = !Number.isNaN(koMs) && nowMs >= koMs;
 
-  const activeSnap: BookMapSnapshot | null =
-    snapMode === 'INGAME' && inSnap
-      ? inSnap
-      : snapMode === 'PREGAME' && preSnap
-      ? preSnap
-      : preSnap || inSnap;
-
+  const activeSnap: BookMapSnapshot | null = preSnap;
   const activeMatrix: BookMapMatrix2D = activeSnap
     ? snapshotToMatrix(activeSnap)
     : bookMap.matrix_2d;
-  const deltaLiveMatrix: BookMapMatrix2D | null =
-    snapMode === 'DELTA' && inSnap ? snapshotToMatrix(inSnap) : null;
 
   const activeStake = activeSnap ? activeSnap.total_stake_usd : bookMap.total_stake_usd;
   const activeVenues = activeSnap ? activeSnap.venues : bookMap.venues;
@@ -108,11 +95,6 @@ export function BookMapDetail({
         splits_direction: bookMap.summary?.splits_direction ?? activeSnap.summary?.splits_direction ?? null,
       }
     : bookMap.summary || {};
-
-  const preStake = preSnap ? preSnap.total_stake_usd : bookMap.total_stake_usd;
-  const inStake = inSnap ? inSnap.total_stake_usd : null;
-  const deltaStake =
-    inStake !== null ? Math.round(inStake - preStake) : bookMap.summary?.ingame_stake_delta ?? 0;
 
   const grid4 = activeMatrix?.grid_4x4 || null;
   const dyn = activeMatrix?.dynamic || activeMatrix;
@@ -181,18 +163,10 @@ export function BookMapDetail({
       : null);
   const refO25Pct = v?.o25_implied_1x ?? v?.o25_implied_pin ?? null;
 
-  // Mốc ghi nhận dòng tiền mới nhất (sync time & last flow shift)
-  const recordedIso =
-    snapMode === 'INGAME' && inSnap
-      ? inSnap.captured_at
-      : snapMode === 'PREGAME' && preSnap
-      ? preSnap.captured_at
-      : bookMap.updated_at;
+  // Mốc ghi nhận dòng tiền trước trận (khóa cứng khi bóng lăn)
+  const recordedIso = preSnap ? preSnap.captured_at : bookMap.updated_at;
   const recordedAge = formatRelativeAge(recordedIso, nowMs, lang);
-  const flowPaceText =
-    snapMode === 'PREGAME'
-      ? formatMoneyFlowPace(match.kickoff_at, recordedIso, bookMap.sport, lang)
-      : null;
+  const flowPaceText = formatMoneyFlowPace(match.kickoff_at, recordedIso, bookMap.sport, lang);
 
   const moneyChangedIso = bookMap.summary?.money_changed_at || null;
   const moneyChangedAge = formatRelativeAge(moneyChangedIso, nowMs, lang);
@@ -232,15 +206,15 @@ export function BookMapDetail({
         },
         isSoccer ? 'soccer' : matrixMode,
         lang,
-        snapMode
+        'PREGAME'
       );
     } finally {
       setExporting(false);
     }
   };
 
-  const frozenTimeText = bookMap.summary?.pregame_frozen_at
-    ? `${tr(lang, 'snapFrozenAt')} ${formatUpdatedVN(bookMap.summary.pregame_frozen_at)} +07`
+  const frozenTimeText = hasStarted && recordedIso
+    ? `${tr(lang, 'snapFrozenAt')} ${formatUpdatedVN(recordedIso)} +07`
     : tr(lang, 'snapPreLive');
 
   if (bookMap.is_locked) {
@@ -334,60 +308,14 @@ export function BookMapDetail({
         </button>
       </div>
 
-      {/* Snapshot Pre-game Freeze + In-game Cumulative Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-obsidian/80 p-2 sm:px-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSnapMode('PREGAME')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              snapMode === 'PREGAME'
-                ? 'border-gold/60 bg-gold/15 text-goldSoft'
-                : 'border-slate-700 bg-panelSoft/70 text-slate-300 hover:text-white'
-            }`}
-          >
-            <Camera className="h-3.5 w-3.5" />
-            {tr(lang, 'snapPregame')} ({formatUsd(preStake)})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSnapMode('INGAME')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              snapMode === 'INGAME'
-                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
-                : 'border-slate-700 bg-panelSoft/70 text-slate-300 hover:text-white'
-            }`}
-          >
-            <Activity className="h-3.5 w-3.5" />
-            {tr(lang, 'snapIngame')}
-            {inStake !== null ? ` (${formatUsd(inStake)})` : ''}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSnapMode('DELTA')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              snapMode === 'DELTA'
-                ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-                : 'border-slate-700 bg-panelSoft/70 text-slate-300 hover:text-white'
-            }`}
-          >
-            <GitCompareArrows className="h-3.5 w-3.5" />
-            {tr(lang, 'snapDelta')}
-            {hasIngame && deltaStake !== 0 ? ` (${formatSignedUsd(deltaStake)})` : ''}
-          </button>
-        </div>
-
+      {/* Pregame-only Status Bar (In-game / Delta Live disabled) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-obsidian/80 px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-goldSoft">
+          <Camera className="h-3.5 w-3.5" />
+          {tr(lang, 'snapPregame')} · {tr(lang, 'totalCounted')}: {formatUsd(activeStake)}
+        </span>
         <span className="text-[11px] text-slate-400">{frozenTimeText}</span>
       </div>
-
-      {/* Notice if user clicks In-game/Delta before kickoff */}
-      {(snapMode === 'INGAME' || snapMode === 'DELTA') && !hasIngame && (
-        <div className="rounded-xl border border-slate-700/80 bg-panelSoft/60 px-3.5 py-2.5 text-xs text-slate-300 sm:text-sm">
-          {tr(lang, 'snapNoIngameYet')}
-        </div>
-      )}
 
       {/* Row 1: Biến động kèo (tách lên trên để khung chụp điện thoại gom trọn Nhà cái muốn + P/L + Heatmap) */}
       <SummaryTile
@@ -493,8 +421,8 @@ export function BookMapDetail({
           match={match}
           bookMap={bookMap}
           activeMatrix={activeMatrix}
-          deltaMatrix={deltaLiveMatrix}
-          isDeltaMode={snapMode === 'DELTA' && hasIngame}
+          deltaMatrix={null}
+          isDeltaMode={false}
           viewMode={matrixMode}
           onViewModeChange={setMatrixMode}
           lang={lang}

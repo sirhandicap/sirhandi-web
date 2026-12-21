@@ -135,7 +135,7 @@ function sanitizeMatrixForCustomer(m2d: BookMapMatrix2D | null | undefined): Boo
     ou: m2d.ou ?? null,
     dc_grid: null,
     pregame_snapshot: sanitizeSnapshotForCustomer(m2d.pregame_snapshot),
-    ingame_current: sanitizeSnapshotForCustomer(m2d.ingame_current),
+    ingame_current: null,
   };
 }
 
@@ -357,21 +357,53 @@ export default async function HomePage() {
     .flatMap((res) => res.data || [])
     .sort((a, b) => (Number(b.total_stake_usd) || 0) - (Number(a.total_stake_usd) || 0));
 
+  const hasRealMoneyVenue = (venues: unknown): boolean => {
+    if (!Array.isArray(venues) || venues.length === 0) return false;
+    return venues.some((v) => {
+      const vn = v as { name?: unknown; stake_usd?: unknown };
+      const nm = String(vn?.name || '').trim().toLowerCase();
+      const stk = Number(vn?.stake_usd) || 0;
+      if (!(stk > 0)) return false;
+      if (!nm || nm.includes('hub_splits') || nm.includes('sample') || nm.includes('betfair')) return false;
+      return true;
+    });
+  };
+
   const bookMaps: BookMapRow[] = bmData
-    .filter((row) => activeKeySet.has(row.match_key))
+    .filter((row) => {
+      if (!activeKeySet.has(row.match_key)) return false;
+      // PA 3A: ẩn hoàn toàn Bóng đá khỏi mục Kịch bản nhà cái
+      const sp = String(row.sport || '').toUpperCase();
+      if (sp !== 'NBA' && sp !== 'NFL') return false;
+      // Chỉ giữ trận có tiền khớp lệnh thật ở bản Trước trận (loại Hub_Splits giả định)
+      const m2d = (row.matrix_2d || {}) as BookMapMatrix2D;
+      const preVenues = m2d.pregame_snapshot?.venues;
+      const effVenues = Array.isArray(preVenues) && preVenues.length > 0 ? preVenues : row.venues;
+      return hasRealMoneyVenue(effVenues);
+    })
     .map((row) => {
       const isPub = publicKeySet.has(row.match_key);
       const isUnlocked = hasFullAccess || isPub;
+      const rawM2dFull = (row.matrix_2d || {}) as BookMapMatrix2D;
+      const preSnapTop = rawM2dFull.pregame_snapshot || null;
+      const effStake = Number(preSnapTop?.total_stake_usd ?? row.total_stake_usd) || 0;
+      const effVenues =
+        Array.isArray(preSnapTop?.venues) && preSnapTop.venues.length > 0
+          ? preSnapTop.venues
+          : Array.isArray(row.venues)
+          ? row.venues
+          : [];
+      const effUpdatedAt = preSnapTop?.captured_at || row.updated_at;
 
       if (!isUnlocked) {
         return {
           match_key: row.match_key,
           sport: row.sport,
-          total_stake_usd: Number(row.total_stake_usd) || 0,
+          total_stake_usd: effStake,
           venues: [],
           matrix_2d: {},
           summary: {},
-          updated_at: row.updated_at,
+          updated_at: effUpdatedAt,
           is_locked: true,
           is_public: false,
         };
@@ -380,8 +412,7 @@ export default async function HomePage() {
       const mRaw = rawMatchByKey.get(row.match_key);
       const mTeaser = (mRaw?.teaser_data || {}) as TeaserData;
       const mVip = (mRaw?.vip_data || {}) as VipData;
-      const rawSum = (row.summary || {}) as BookMapSummary;
-      const rawM2dFull = (row.matrix_2d || {}) as BookMapMatrix2D;
+      const rawSum = (preSnapTop?.summary || row.summary || {}) as BookMapSummary;
 
       // Guardrail #1: Khóa mốc trước giờ bóng lăn (nếu trận đã đá thì dùng pregame_snapshot đã đóng băng)
       const koIso = mRaw?.kickoff_at ? String(mRaw.kickoff_at) : null;
@@ -421,15 +452,20 @@ export default async function HomePage() {
         isAdminUser
       );
 
+      const cleanPreM2d: BookMapMatrix2D = {
+        ...rawM2dFull,
+        ingame_current: null,
+      };
+
       if (isAdminUser) {
         return {
           match_key: row.match_key,
           sport: row.sport,
-          total_stake_usd: Number(row.total_stake_usd) || 0,
-          venues: (Array.isArray(row.venues) ? row.venues : []) as BookMapRow['venues'],
-          matrix_2d: (row.matrix_2d || {}) as BookMapMatrix2D,
+          total_stake_usd: effStake,
+          venues: effVenues as BookMapRow['venues'],
+          matrix_2d: cleanPreM2d,
           summary: { ...rawSum, splits_direction: splitsDirection },
-          updated_at: row.updated_at,
+          updated_at: effUpdatedAt,
           is_locked: false,
           is_public: isPub,
         };
@@ -439,14 +475,14 @@ export default async function HomePage() {
       return {
         match_key: row.match_key,
         sport: row.sport,
-        total_stake_usd: Number(row.total_stake_usd) || 0,
+        total_stake_usd: effStake,
         venues: [],
-        matrix_2d: sanitizeMatrixForCustomer(row.matrix_2d as BookMapMatrix2D),
+        matrix_2d: sanitizeMatrixForCustomer(cleanPreM2d),
         summary: {
           ...sanitizeSummaryForCustomer(rawSum),
           splits_direction: splitsDirection,
         },
-        updated_at: row.updated_at,
+        updated_at: effUpdatedAt,
         is_locked: false,
         is_public: isPub,
       };

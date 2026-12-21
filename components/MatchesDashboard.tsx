@@ -759,7 +759,12 @@ function MatchCard({
         <div className="mt-3 flex flex-wrap gap-2 text-xs sm:text-sm">
           {t.agreement && (
             <span className="rounded-lg border border-slate-700/80 bg-panelSoft px-2.5 py-1 text-slate-200">
-              {translateDynamicText(lang, t.agreement)}
+              {(() => {
+                const ag = translateDynamicText(lang, t.agreement);
+                return lang === 'vi'
+                  ? ag.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+                  : ag;
+              })()}
             </span>
           )}
           {!isSoccer && t.spd_now !== undefined && t.spd_now !== null && t.spd_now !== '' && (
