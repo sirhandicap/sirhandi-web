@@ -1,7 +1,7 @@
 import type { BookMapRow, MatchRow, Sport } from './supabase';
 import { formatSigned, parsePctNumber } from './format';
 import { formatTeamFull, formatTeamShort } from './teams';
-import { ecDict, sanitizeBookmakerNames, type Lang } from './i18n';
+import { ecDict, formatMoneyFlowPace, sanitizeBookmakerNames, type Lang } from './i18n';
 
 const DOMAIN_TEXT = 'sirhandi-web.vercel.app';
 const FONT_STACK =
@@ -1046,9 +1046,42 @@ export async function downloadMatchBookMapCard(
   ctx.fillText(fittedTitle.text, PAD + 2, titleY + 32);
 
   const timeLine = formatExportTimeLine(sportLabel, match.kickoff_at, bm.updated_at, lang);
-  const fittedTime = fitFontText(ctx, timeLine, CW, 18, 14, '500');
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillText(fittedTime.text, PAD + 2, titleY + 62);
+  const flowPace =
+    snapMode === 'PREGAME'
+      ? formatMoneyFlowPace(match.kickoff_at, bm.updated_at, bm.sport, lang)
+      : null;
+
+  if (flowPace) {
+    // Draw timeLine on the left + amber money-flow pace pill right beside it
+    const maxTimeW = CW - 340;
+    const fittedTime = fitFontText(ctx, timeLine, maxTimeW, 18, 13, '500');
+    setFont(ctx, fittedTime.size, '500');
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText(fittedTime.text, PAD + 2, titleY + 62);
+    const timeW = ctx.measureText(fittedTime.text).width;
+
+    const pillGap = 14;
+    const maxPillW = Math.max(160, CW - timeW - pillGap - 4);
+    const fittedPace = fitFontText(ctx, flowPace, maxPillW - 22, 15, 11, '700');
+    setFont(ctx, fittedPace.size, '700');
+    const pw = ctx.measureText(fittedPace.text).width + 22;
+    const ph = 28;
+    const px = PAD + 2 + timeW + pillGap;
+    const py = titleY + 42;
+    drawRoundedRect(ctx, px, py, pw, ph, 8);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillText(fittedPace.text, px + 11, py + 19);
+  } else {
+    const fittedTime = fitFontText(ctx, timeLine, CW, 18, 14, '500');
+    setFont(ctx, fittedTime.size, '500');
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText(fittedTime.text, PAD + 2, titleY + 62);
+  }
 
   // ==================== 3. TOP 2-SIDE COMPARISON (HOUSE vs SHARK MONEY) ====================
   if (hasTopCompare) {
