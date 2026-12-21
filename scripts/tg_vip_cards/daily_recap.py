@@ -788,7 +788,7 @@ def fetch_slate_data(
             "select": "match_key,sport,total_stake_usd,matrix_2d,summary,updated_at",
             "sport": sp_filter,
             "order": "total_stake_usd.desc",
-            "limit", "500",
+            "limit": "500",
         },
         timeout=25,
     )
