@@ -1001,7 +1001,7 @@ function MatchCard({
                             modelCard.total_edge_pts !== undefined && (
                               <strong className="text-sky-300">
                                 {' '}
-                                · Nghiêng {modelCard.total_lean_side === 'OVER' ? 'Over' : 'Under'} (
+                                · {modelCard.total_lean_side === 'OVER' ? 'Over' : 'Under'} có lợi thế (+
                                 {modelCard.total_edge_pts.toFixed(1)}đ)
                               </strong>
                             )}

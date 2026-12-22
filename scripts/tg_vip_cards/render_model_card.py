@@ -277,7 +277,7 @@ def render_model_card_vi(
 
     # ==================== 3. TWO MARKET CARDS: KÈO CHẤP & TÀI / XỈU ====================
     y += hy_h + 18
-    th_t = 158
+    th_t = 134
     gap = 16
     tile_w = (CW - gap) // 2
 
@@ -291,13 +291,12 @@ def render_model_card_vi(
         lean_txt = f"{spd_lean_team} có lợi thế (+{float(spd_edge or 0):.1f} điểm)"
     else:
         lean_txt = margin_sent
-    lt_t, lt_f = _fit(draw, lean_txt, tile_w - 44, 23, 16, "bold")
-    draw.text((x1 + 22, y + 54), lt_t, font=lt_f, fill=(74, 222, 128))
 
-    mkt_s_t, mkt_s_f = _fit(draw, _fmt_market_spread_sentence(home_full, away_full, mkt_spd), tile_w - 44, 16, 12, "reg")
-    draw.text((x1 + 22, y + 96), mkt_s_t, font=mkt_s_f, fill=(203, 213, 225))
-    mod_s_t, mod_s_f = _fit(draw, f"Mô hình: {margin_sent}", tile_w - 44, 16, 12, "semi")
-    draw.text((x1 + 22, y + 124), mod_s_t, font=mod_s_f, fill=(148, 163, 184))
+    mkt_s_t, mkt_s_f = _fit(draw, _fmt_market_spread_sentence(home_full, away_full, mkt_spd), tile_w - 44, 17, 13, "reg")
+    draw.text((x1 + 22, y + 52), mkt_s_t, font=mkt_s_f, fill=(203, 213, 225))
+
+    lt_t, lt_f = _fit(draw, lean_txt, tile_w - 44, 23, 16, "bold")
+    draw.text((x1 + 22, y + 86), lt_t, font=lt_f, fill=(74, 222, 128))
 
     # Card Right: Tài / Xỉu
     x2 = x1 + tile_w + gap
@@ -306,19 +305,19 @@ def render_model_card_vi(
     if tot_lean_side and tot_prob is not None:
         side_disp = "Over" if str(tot_lean_side).upper() == "OVER" else "Under"
         draw.text((x2 + tile_w - 22, y + 18), f"{side_disp} {float(tot_prob):.1f}%", font=_get_font(17, "bold"), fill=(147, 197, 253), anchor="rt")
-        t_lean_txt = f"Nghiêng {side_disp} ({float(tot_edge or 0):.1f} điểm)"
+        t_lean_txt = f"{side_disp} có lợi thế (+{float(tot_edge or 0):.1f} điểm)"
     else:
         t_lean_txt = f"Tổng dự kiến {model_total:.1f} điểm"
-    tl_t, tl_f = _fit(draw, t_lean_txt, tile_w - 44, 24, 16, "bold")
-    draw.text((x2 + 22, y + 54), tl_t, font=tl_f, fill=(96, 165, 250))
 
     mkt_t_str = f"Kèo thị trường: {float(mkt_tot):g} điểm" if mkt_tot is not None else "Đang cập nhật kèo Tài / Xỉu"
-    draw.text((x2 + 22, y + 96), mkt_t_str, font=_get_font(16, "reg"), fill=(203, 213, 225))
-    draw.text((x2 + 22, y + 124), f"Mô hình: {model_total:.1f} điểm", font=_get_font(16, "semi"), fill=(148, 163, 184))
+    draw.text((x2 + 22, y + 52), mkt_t_str, font=_get_font(17, "reg"), fill=(203, 213, 225))
+
+    tl_t, tl_f = _fit(draw, t_lean_txt, tile_w - 44, 24, 16, "bold")
+    draw.text((x2 + 22, y + 86), tl_t, font=tl_f, fill=(96, 165, 250))
 
     # ==================== 4. TACTICAL & MATCHUP ANALYSIS BOX ====================
     y += th_t + 18
-    ana_h = 330
+    ana_h = 354
     _rrect(draw, [PAD, y, W - PAD, y + ana_h], 18, (14, 20, 32, 255), outline=(212, 175, 55, 130), width=2)
     draw.text((PAD + 24, y + 18), "GÓC NHÌN ĐỐI KHÁNG & CHIẾN THUẬT", font=_get_font(16, "bold"), fill=(238, 210, 120))
 
@@ -404,7 +403,7 @@ def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-120"
     if card_data.get("total_lean_side") and card_data.get("total_prob") is not None:
         side = "Over" if str(card_data["total_lean_side"]).upper() == "OVER" else "Under"
         lines.append(
-            f"• Tài / Xỉu: Nghiêng <b>{side} ({float(card_data.get('total_edge_pts') or 0):.1f}đ)</b> · "
+            f"• Tài / Xỉu: <b>{side} có lợi thế (+{float(card_data.get('total_edge_pts') or 0):.1f}đ)</b> · "
             f"{side} <b>{float(card_data['total_prob']):.1f}%</b>"
         )
     lines.append("")

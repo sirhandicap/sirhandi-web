@@ -291,7 +291,7 @@ export async function downloadNbaModelCard(
 
   // 3. Two Market Tiles: Kèo chấp & Tài / Xỉu
   y += hyH + 18;
-  const thT = 158;
+  const thT = 134;
   const gap = 16;
   const tileW = (CW - gap) / 2;
 
@@ -319,6 +319,11 @@ export async function downloadNbaModelCard(
   }
 
   ctx.textAlign = 'left';
+  const mktS = fitText(ctx, formatMarketSpread(homeFull, awayFull, data.market_spread_home), tileW - 44, 17, 13, '400');
+  setFont(ctx, mktS.size, '400');
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(mktS.text, x1 + 22, y + 52);
+
   const leanTxt =
     data.spread_lean_team && data.spread_edge_pts !== null && data.spread_edge_pts !== undefined
       ? `${data.spread_lean_team} có lợi thế (+${Number(data.spread_edge_pts).toFixed(1)} điểm)`
@@ -326,17 +331,7 @@ export async function downloadNbaModelCard(
   const lt = fitText(ctx, leanTxt, tileW - 44, 23, 16, '700');
   setFont(ctx, lt.size, '700');
   ctx.fillStyle = '#4ade80';
-  ctx.fillText(lt.text, x1 + 22, y + 54);
-
-  const mktS = fitText(ctx, formatMarketSpread(homeFull, awayFull, data.market_spread_home), tileW - 44, 16, 12, '400');
-  setFont(ctx, mktS.size, '400');
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillText(mktS.text, x1 + 22, y + 96);
-
-  const modS = fitText(ctx, `Mô hình: ${marginSent}`, tileW - 44, 16, 12, '600');
-  setFont(ctx, modS.size, '600');
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillText(modS.text, x1 + 22, y + 124);
+  ctx.fillText(lt.text, x1 + 22, y + 86);
 
   // Right: Tài / Xỉu
   const x2 = x1 + tileW + gap;
@@ -355,31 +350,28 @@ export async function downloadNbaModelCard(
   }
 
   ctx.textAlign = 'left';
-  const tLeanTxt =
-    data.total_lean_side && data.total_edge_pts !== null && data.total_edge_pts !== undefined
-      ? `Nghiêng ${data.total_lean_side === 'OVER' ? 'Over' : 'Under'} (${Number(data.total_edge_pts).toFixed(1)} điểm)`
-      : `Tổng dự kiến ${modelTotal.toFixed(1)} điểm`;
-  const tl = fitText(ctx, tLeanTxt, tileW - 44, 24, 16, '700');
-  setFont(ctx, tl.size, '700');
-  ctx.fillStyle = '#60a5fa';
-  ctx.fillText(tl.text, x2 + 22, y + 54);
-
-  setFont(ctx, 16, '400');
+  setFont(ctx, 17, '400');
   ctx.fillStyle = '#cbd5e1';
   ctx.fillText(
     data.market_total !== null && data.market_total !== undefined
       ? `Kèo thị trường: ${data.market_total} điểm`
       : 'Đang cập nhật kèo Tài / Xỉu',
     x2 + 22,
-    y + 96
+    y + 52
   );
-  setFont(ctx, 16, '600');
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillText(`Mô hình: ${modelTotal.toFixed(1)} điểm`, x2 + 22, y + 124);
+
+  const tLeanTxt =
+    data.total_lean_side && data.total_edge_pts !== null && data.total_edge_pts !== undefined
+      ? `${data.total_lean_side === 'OVER' ? 'Over' : 'Under'} có lợi thế (+${Number(data.total_edge_pts).toFixed(1)} điểm)`
+      : `Tổng dự kiến ${modelTotal.toFixed(1)} điểm`;
+  const tl = fitText(ctx, tLeanTxt, tileW - 44, 24, 16, '700');
+  setFont(ctx, tl.size, '700');
+  ctx.fillStyle = '#60a5fa';
+  ctx.fillText(tl.text, x2 + 22, y + 86);
 
   // 4. Tactical & Matchup Analysis Box
   y += thT + 18;
-  const anaH = 330;
+  const anaH = 354;
   drawRoundedRect(ctx, PAD, y, CW, anaH, 18, '#0e1420', 'rgba(212,175,55,0.5)', 2);
   setFont(ctx, 16, '700');
   ctx.fillStyle = '#eed278';

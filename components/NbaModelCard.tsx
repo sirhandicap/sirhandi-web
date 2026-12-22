@@ -197,7 +197,7 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
       {/* Model vs Market (ONLY Kèo chấp & Tài / Xỉu) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {/* Kèo chấp */}
-        <div className="rounded-xl bg-emerald-950/25 border border-emerald-600/40 p-3.5 space-y-1.5">
+        <div className="rounded-xl bg-emerald-950/25 border border-emerald-600/40 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-bold uppercase text-slate-400">Kèo chấp</span>
             {data.spread_lean_team && data.spread_cover_prob !== null && data.spread_cover_prob !== undefined && (
@@ -206,19 +206,18 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
               </span>
             )}
           </div>
+          <div className="text-xs text-slate-300">
+            {formatMarketSpread(data.home_full, data.away_full, data.market_spread_home)}
+          </div>
           <div className="text-base font-bold text-emerald-400">
             {data.spread_lean_team && data.spread_edge_pts !== null && data.spread_edge_pts !== undefined
               ? `${data.spread_lean_team} có lợi thế (+${data.spread_edge_pts.toFixed(1)} điểm)`
               : marginSent}
           </div>
-          <div className="text-xs text-slate-300">
-            {formatMarketSpread(data.home_full, data.away_full, data.market_spread_home)}
-          </div>
-          <div className="text-xs text-slate-400">Mô hình: {marginSent}</div>
         </div>
 
         {/* Tài / Xỉu */}
-        <div className="rounded-xl bg-blue-950/25 border border-blue-500/40 p-3.5 space-y-1.5">
+        <div className="rounded-xl bg-blue-950/25 border border-blue-500/40 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-bold uppercase text-slate-400">Tài / Xỉu</span>
             {data.total_lean_side && data.total_prob !== null && data.total_prob !== undefined && (
@@ -227,17 +226,16 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
               </span>
             )}
           </div>
-          <div className="text-base font-bold text-sky-400">
-            {data.total_lean_side && data.total_edge_pts !== null && data.total_edge_pts !== undefined
-              ? `Nghiêng ${data.total_lean_side === 'OVER' ? 'Over' : 'Under'} (${data.total_edge_pts.toFixed(1)} điểm)`
-              : `Tổng dự kiến ${data.model_total.toFixed(1)} điểm`}
-          </div>
           <div className="text-xs text-slate-300">
             {data.market_total !== null && data.market_total !== undefined
-              ? `Thị trường: ${data.market_total} điểm`
+              ? `Kèo thị trường: ${data.market_total} điểm`
               : 'Đang cập nhật kèo Tài / Xỉu'}
           </div>
-          <div className="text-xs text-slate-400">Mô hình: {data.model_total.toFixed(1)} điểm</div>
+          <div className="text-base font-bold text-sky-400">
+            {data.total_lean_side && data.total_edge_pts !== null && data.total_edge_pts !== undefined
+              ? `${data.total_lean_side === 'OVER' ? 'Over' : 'Under'} có lợi thế (+${data.total_edge_pts.toFixed(1)} điểm)`
+              : `Tổng dự kiến ${data.model_total.toFixed(1)} điểm`}
+          </div>
         </div>
       </div>
 
