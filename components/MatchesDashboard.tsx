@@ -249,38 +249,46 @@ function extractCleanSoccerVipData(
 } {
   const t = (match.teaser_data || {}) as Record<string, unknown>;
   const v = match.vip_data;
+  const vRec = (v || {}) as Record<string, unknown>;
   const sEval = v?.soccer_eval || null;
 
-  // 1) Over 2.5 FT suggestion ONLY when triggered by Over 2.5 rules (and not rejected by sEval)
-  const explicitFail =
-    sEval &&
-    typeof sEval.o25_verdict === 'string' &&
-    /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
-    !/PASS/i.test(sEval.o25_verdict);
-
-  const passByEval = Boolean(
-    sEval && typeof sEval.o25_verdict === 'string' && /PASS/i.test(sEval.o25_verdict)
-  );
-  const passByQuant = Boolean(v?.quant_ou && /PASS/i.test(String(v.quant_ou)));
-  const rawLabels = `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`;
-  const passByFormula = /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|O1\.5|O2\.5|Over\s*2\.5/i.test(rawLabels);
-  const o25Suggestion = !explicitFail && (passByEval || passByQuant || passByFormula);
-
-  // 2) Shark orders (brand-hidden): prefer synced array `teaser_data.soccer_sharks`, fallback to detail + vol
-  let sharks: CleanSoccerSharkOrder[] = [];
-  if (Array.isArray(t.soccer_sharks)) {
-    sharks = (t.soccer_sharks as Array<Record<string, unknown>>)
-      .filter((x) => x && typeof x.label_vi === 'string' && Number(x.amount_usd || 0) > 0)
-      .map((x) => ({
-        market: String(x.market || 'OTHER'),
-        dir: String(x.dir || 'OTHER'),
-        label_vi: String(x.label_vi),
-        label_en: String(x.label_en || x.label_vi),
-        amount_usd: Number(x.amount_usd || 0),
-        max_order_usd: Number(x.max_order_usd || 0) || undefined,
-        odds_dec: typeof x.odds_dec === 'number' && Number.isFinite(x.odds_dec) ? x.odds_dec : null,
-      }));
+  // 1) Over 2.5 FT suggestion: ưu tiên cờ đã tính sạch từ Server (`vip_data.o25_suggestion`)
+  let o25Suggestion = false;
+  if (typeof vRec.o25_suggestion === 'boolean') {
+    o25Suggestion = vRec.o25_suggestion;
+  } else {
+    const explicitFail =
+      sEval &&
+      typeof sEval.o25_verdict === 'string' &&
+      /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
+      !/PASS/i.test(sEval.o25_verdict);
+    const passByEval = Boolean(
+      sEval && typeof sEval.o25_verdict === 'string' && /PASS/i.test(sEval.o25_verdict)
+    );
+    const passByQuant = Boolean(v?.quant_ou && /PASS/i.test(String(v.quant_ou)));
+    const rawLabels = `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`;
+    const passByFormula = /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|Draw\s*-\s*(Away|Home)|O1\.5|O2\.5|Over\s*2\.5/i.test(rawLabels);
+    o25Suggestion = !explicitFail && (passByEval || passByQuant || passByFormula);
   }
+
+  // 2) Shark orders (brand-hidden): ưu tiên mảng sạch từ Server (`vip_data.soccer_sharks` hoặc `teaser_data.soccer_sharks`)
+  const rawSharkArr = Array.isArray(vRec.soccer_sharks)
+    ? (vRec.soccer_sharks as Array<Record<string, unknown>>)
+    : Array.isArray(t.soccer_sharks)
+    ? (t.soccer_sharks as Array<Record<string, unknown>>)
+    : [];
+
+  let sharks: CleanSoccerSharkOrder[] = rawSharkArr
+    .filter((x) => x && typeof x.label_vi === 'string' && Number(x.amount_usd || 0) > 0)
+    .map((x) => ({
+      market: String(x.market || 'OTHER'),
+      dir: String(x.dir || 'OTHER'),
+      label_vi: String(x.label_vi),
+      label_en: String(x.label_en || x.label_vi),
+      amount_usd: Number(x.amount_usd || 0),
+      max_order_usd: Number(x.max_order_usd || 0) || undefined,
+      odds_dec: typeof x.odds_dec === 'number' && Number.isFinite(x.odds_dec) ? x.odds_dec : null,
+    }));
 
   if (sharks.length === 0) {
     const volAmt = Number(t.poly_vol60 || t.poly_max_order || 0);
@@ -290,7 +298,9 @@ function extractCleanSoccerVipData(
   }
 
   const hasConflict =
-    Boolean(t.soccer_shark_conflict) || detectSoccerSharkConflict(sharks);
+    Boolean(vRec.soccer_shark_conflict) ||
+    Boolean(t.soccer_shark_conflict) ||
+    detectSoccerSharkConflict(sharks);
 
   return { o25Suggestion, sharks, hasConflict };
 }

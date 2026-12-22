@@ -611,20 +611,24 @@ export function BookMapDetail({
                 </>
               ) : (
                 (() => {
+                  const vRec = (v || {}) as Record<string, unknown>;
                   const sEval = v?.soccer_eval;
-                  const explicitFail =
-                    sEval &&
-                    typeof sEval.o25_verdict === 'string' &&
-                    /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
-                    !/PASS/i.test(sEval.o25_verdict);
-                  const rawLbl = `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`;
                   const showO25 =
-                    !explicitFail &&
-                    Boolean(
-                      (sEval && /PASS/i.test(String(sEval.o25_verdict || ''))) ||
-                        (v?.quant_ou && /PASS/i.test(String(v.quant_ou))) ||
-                        /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|O1\.5|O2\.5|Over\s*2\.5/i.test(rawLbl)
-                    );
+                    typeof vRec.o25_suggestion === 'boolean'
+                      ? vRec.o25_suggestion
+                      : Boolean(
+                          !(
+                            sEval &&
+                            typeof sEval.o25_verdict === 'string' &&
+                            /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
+                            !/PASS/i.test(sEval.o25_verdict)
+                          ) &&
+                            ((sEval && /PASS/i.test(String(sEval.o25_verdict || ''))) ||
+                              (v?.quant_ou && /PASS/i.test(String(v.quant_ou))) ||
+                              /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|O1\.5|O2\.5|Over\s*2\.5/i.test(
+                                `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`
+                              ))
+                        );
                   return showO25 ? (
                     <div>
                       • <strong>{lang === 'vi' ? 'Gợi ý' : 'Suggestion'}:</strong>{' '}
