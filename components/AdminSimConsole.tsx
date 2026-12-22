@@ -850,7 +850,7 @@ export function AdminSimConsole() {
 
                         {isCardPreviewOpen && r.public_model_card && (
                           <div className="pt-2">
-                            <NbaModelCard cardData={r.public_model_card} />
+                            <NbaModelCard cardData={r.public_model_card} isAdmin={true} />
                           </div>
                         )}
 

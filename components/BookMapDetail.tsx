@@ -297,15 +297,17 @@ export function BookMapDetail({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleExport}
-          disabled={exporting}
-          className="inline-flex items-center gap-2 rounded-xl border border-gold/50 bg-gold/15 px-3.5 py-2 text-xs font-semibold text-goldSoft transition hover:bg-gold/25 disabled:opacity-50 sm:px-4 sm:text-sm"
-        >
-          <Download className="h-4 w-4" />
-          {exporting ? tr(lang, 'exportingCard') : tr(lang, 'downloadCard')}
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 rounded-xl border border-gold/50 bg-gold/15 px-3.5 py-2 text-xs font-semibold text-goldSoft transition hover:bg-gold/25 disabled:opacity-50 sm:px-4 sm:text-sm"
+          >
+            <Download className="h-4 w-4" />
+            {exporting ? tr(lang, 'exportingCard') : tr(lang, 'downloadCard')}
+          </button>
+        )}
       </div>
 
       {/* Pregame-only Status Bar (In-game / Delta Live disabled) */}
@@ -324,7 +326,7 @@ export function BookMapDetail({
           isSoccer
             ? sum.pin_ah_line != null
               ? `Handicap ${formatSigned(sum.pin_ah_line)} · Total ${sum.pin_tot_line ?? '—'}`
-              : refSoccerOdds
+              : isAdmin && refSoccerOdds
               ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
               : '—'
             : t.spd_now != null
@@ -333,20 +335,24 @@ export function BookMapDetail({
               : `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
             : '—'
         }
-        sub={(() => {
-          const s = translateDynamicText(
-            lang,
-            expandBettingText(
-              t.splits_flag || t.agreement || '—',
-              bookMap.sport,
-              match.home_team,
-              match.away_team
-            )
-          );
-          return lang === 'vi'
-            ? s.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
-            : s;
-        })()}
+        sub={
+          isAdmin
+            ? (() => {
+                const s = translateDynamicText(
+                  lang,
+                  expandBettingText(
+                    t.splits_flag || t.agreement || '—',
+                    bookMap.sport,
+                    match.home_team,
+                    match.away_team
+                  )
+                );
+                return lang === 'vi'
+                  ? s.replace(/\bSpread\s*:/gi, 'Kèo chấp:').replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
+                  : s;
+              })()
+            : ''
+        }
       />
 
       {/* Row 2: Nhà cái muốn + Expected P/L nằm sát cụm Best/Worst & Heatmap */}
@@ -531,6 +537,24 @@ export function BookMapDetail({
                   lang={lang}
                 />
               )}
+              {(() => {
+                const rawT = t as Record<string, unknown>;
+                const wTeam = typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
+                const wUsd = typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
+                const wOdds = typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
+                if (!wTeam || wUsd < 5000) return null;
+                return (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 sm:text-sm">
+                    <span className="mr-1.5 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-200">
+                      {lang === 'vi' ? 'Lệnh lớn' : 'Large Order'}
+                    </span>
+                    <strong>
+                      {formatTeamFull(bookMap.sport, wTeam)} {lang === 'vi' ? 'thắng' : 'ML'} · {formatUsd(wUsd)}
+                      {wOdds && wOdds > 1 ? ` @${wOdds.toFixed(2)}` : ''}
+                    </strong>
+                  </div>
+                );
+              })()}
               {isAdmin && t.poly_vol60 ? (
                 <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 sm:text-sm">
                   <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {t.poly_side || '—'} ·{' '}
@@ -541,7 +565,7 @@ export function BookMapDetail({
             </div>
           ) : (
             <div className="space-y-2.5 text-sm text-slate-300">
-              {refSoccerOdds && (
+              {isAdmin && refSoccerOdds && (
                 <div>
                   • <strong>{tr(lang, 'refOdds1x2')}:</strong>{' '}
                   {formatDecimal(refSoccerOdds.h)} – {formatDecimal(refSoccerOdds.d)} –{' '}
@@ -553,7 +577,7 @@ export function BookMapDetail({
                   <Lock className="h-4 w-4" />
                   {tr(lang, 'vipLockedTitle')}
                 </div>
-              ) : (
+              ) : isAdmin ? (
                 <>
                   <div>
                     • <strong>{tr(lang, 'soccerO25Prob')}:</strong>{' '}
@@ -578,13 +602,40 @@ export function BookMapDetail({
                       • <strong>Over 2.5 &amp; Handicap:</strong> {tr(lang, 'soccerPending')}
                     </div>
                   )}
-                  {isAdmin && t.poly_vol60 ? (
+                  {t.poly_vol60 ? (
                     <div>
                       • <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {formatUsd(t.poly_vol60)} (
                       {t.poly_wallets ?? 0} {tr(lang, 'wallets')})
                     </div>
                   ) : null}
                 </>
+              ) : (
+                (() => {
+                  const sEval = v?.soccer_eval;
+                  const explicitFail =
+                    sEval &&
+                    typeof sEval.o25_verdict === 'string' &&
+                    /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
+                    !/PASS/i.test(sEval.o25_verdict);
+                  const rawLbl = `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`;
+                  const showO25 =
+                    !explicitFail &&
+                    Boolean(
+                      (sEval && /PASS/i.test(String(sEval.o25_verdict || ''))) ||
+                        (v?.quant_ou && /PASS/i.test(String(v.quant_ou))) ||
+                        /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|O1\.5|O2\.5|Over\s*2\.5/i.test(rawLbl)
+                    );
+                  return showO25 ? (
+                    <div>
+                      • <strong>{lang === 'vi' ? 'Gợi ý' : 'Suggestion'}:</strong>{' '}
+                      <strong className="text-emerald-300">Over 2.5 FT</strong>
+                    </div>
+                  ) : (
+                    <div className="text-slate-400">
+                      {lang === 'vi' ? 'Chưa có gợi ý nổi bật.' : 'No standout pick yet.'}
+                    </div>
+                  );
+                })()
               )}
             </div>
           )}
@@ -596,6 +647,7 @@ export function BookMapDetail({
           matchKey={match.match_key}
           homeTeam={match.home_team}
           awayTeam={match.away_team}
+          isAdmin={isAdmin}
         />
       )}
     </div>
@@ -625,9 +677,11 @@ function SummaryTile({
     <div className="rounded-xl border border-slate-800 bg-obsidian/70 p-3">
       <div className="text-[11px] font-semibold text-slate-400 sm:text-xs">{label}</div>
       <div className={`mt-1 text-base font-bold sm:text-lg ${valCls}`}>{value}</div>
-      <div className="mt-0.5 truncate text-[11px] text-slate-400 sm:text-xs" title={sub}>
-        {sub}
-      </div>
+      {sub ? (
+        <div className="mt-0.5 truncate text-[11px] text-slate-400 sm:text-xs" title={sub}>
+          {sub}
+        </div>
+      ) : null}
     </div>
   );
 }
