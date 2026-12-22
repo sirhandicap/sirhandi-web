@@ -424,7 +424,8 @@ function classifyPolyMarket(
 async function fetchPolyTradesPregame(
   conditionId: string,
   kickoffMs: number,
-  maxPages = 5
+  maxPages = 14,
+  deadlineMs = Date.now() + 28000
 ): Promise<{
   pregameVolumeUsd: number;
   netYesShares: number;
@@ -445,7 +446,7 @@ async function fetchPolyTradesPregame(
   let reached = false;
   const stopMs = kickoffMs - 36 * 3600000;
 
-  while (pages < maxPages) {
+  while (pages < maxPages && Date.now() < deadlineMs) {
     const url =
       `${POLY_DATA}/v2/trades?condition=${encodeURIComponent(conditionId)}&limit=500` +
       (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
@@ -548,7 +549,8 @@ async function fetchPolyTradesPregame(
 async function fetchKalshiTradesPregame(
   ticker: string,
   kickoffMs: number,
-  maxPages = 5
+  maxPages = 10,
+  deadlineMs = Date.now() + 28000
 ): Promise<{
   pregameVolumeUsd: number;
   netYesShares: number;
@@ -575,7 +577,7 @@ async function fetchKalshiTradesPregame(
   let closingProb: number | null = null;
   let maxSingleTradeUsd = 0;
 
-  while (pages < maxPages) {
+  while (pages < maxPages && Date.now() < deadlineMs) {
     const url =
       `${KALSHI_BASE}/markets/trades?ticker=${encodeURIComponent(ticker)}&limit=1000` +
       (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
@@ -822,14 +824,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Giờ bóng lăn không hợp lệ.' }, { status: 400 });
   }
 
-  // 1) Replay Polymarket pregame trades in parallel
+  // 1) Replay Polymarket pregame trades in parallel (deep pagination past live trades for 1X2!)
+  const deadlineMs = Date.now() + 28000;
   const polyWalletTotals = new Map<string, number>();
   const polyParsed: ParsedMarketSpec[] = [];
   const polyResults = await Promise.all(
     (m.polyMarkets || []).slice(0, 10).map(async (pm) => {
       const cls = classifyPolyMarket(pm, m.homeTeam, m.awayTeam);
       if (!cls) return null;
-      const tr = await fetchPolyTradesPregame(pm.conditionId, kickoffMs, 4);
+      const maxP = cls.kind === '1X2' ? 18 : 10;
+      const tr = await fetchPolyTradesPregame(pm.conditionId, kickoffMs, maxP, deadlineMs);
       let settled: 'YES' | 'NO' | null = null;
       if (pm.outcomePrices.length === 2) {
         if (pm.outcomePrices[0] > 0.9) settled = 'YES';
@@ -892,7 +896,7 @@ export async function POST(req: NextRequest) {
       }
       if (!kind) return null;
 
-      const tr = await fetchKalshiTradesPregame(km.ticker, kickoffMs, 4);
+      const tr = await fetchKalshiTradesPregame(km.ticker, kickoffMs, 10, deadlineMs);
       return { km, kind, target, line, tr };
     })
   );
@@ -974,6 +978,9 @@ export async function POST(req: NextRequest) {
       pX: Number((dcFit.pX * 100).toFixed(1)),
       pA: Number((dcFit.pA * 100).toFixed(1)),
       pO25: Number((dcFit.pO25 * 100).toFixed(1)),
+      fairAhHome: dcFit.fairAhHome,
+      fairOuLine: dcFit.fairOuLine,
+      probGrid10: dcFit.probGrid10.map((row) => row.map((v) => Number(v.toFixed(6)))),
       sourceNote: dcFit.sourceNote,
     },
     polymarket,
