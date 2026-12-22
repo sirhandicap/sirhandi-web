@@ -4,7 +4,7 @@ Follows all Sir Handicap public-safe rules:
   - 1080x1080 square format (independent standalone card, paired with Thẻ 1/2 via Cách B: sendPhoto x2).
   - Vietnamese UI, VN timezone (Asia/Ho_Chi_Minh), Home vs Away order (Home LEFT, Away RIGHT).
   - ONLY Kèo chấp (no "Spread" word) & Tài / Xỉu (with cover % / Over-Under %). ZERO Moneyline, ZERO win %.
-  - Plain Vietnamese margin phrasing: "<Đội> thắng X.X điểm" (never "DAL -3.7").
+  - Plain Vietnamese margin phrasing: "<Đội> nhỉnh hơn X.X điểm" (zero thắng/thua).
   - Plain Vietnamese B2B phrasing: "<Đội>: Thi đấu 2 ngày liên tiếp".
   - Key Players & Absences: NAMES ONLY (zero minutes, zero projected stats).
   - ZERO internal rule/model/stability names.
@@ -169,8 +169,8 @@ def _fmt_margin_sentence(home_full: str, away_full: str, margin_home: float) -> 
     if abs(m) < 0.05:
         return "Hai đội cân bằng điểm số"
     if m > 0:
-        return f"{home_full} thắng {m:.1f} điểm"
-    return f"{away_full} thắng {abs(m):.1f} điểm"
+        return f"{home_full} nhỉnh hơn {m:.1f} điểm"
+    return f"{away_full} nhỉnh hơn {abs(m):.1f} điểm"
 
 
 def _fmt_market_spread_sentence(home_full: str, away_full: str, mkt_spd_home: Optional[float]) -> str:
@@ -180,8 +180,8 @@ def _fmt_market_spread_sentence(home_full: str, away_full: str, mkt_spd_home: Op
     if abs(s) < 0.05:
         return "Kèo thị trường: Đồng banh (0)"
     if s < 0:
-        return f"Kèo thị trường: {home_full} chấp {abs(s):g}"
-    return f"Kèo thị trường: {away_full} chấp {abs(s):g}"
+        return f"Kèo thị trường: {home_full} -{abs(s):g}"
+    return f"Kèo thị trường: {away_full} -{abs(s):g}"
 
 
 def render_model_card_vi(
@@ -288,7 +288,7 @@ def render_model_card_vi(
     if spd_lean_team and spd_prob is not None:
         cov_txt, cov_f = _fit(draw, f"{spd_lean_team} cover chấp {float(spd_prob):.1f}%", tile_w - 145, 15, 11, "bold")
         draw.text((x1 + tile_w - 22, y + 19), cov_txt, font=cov_f, fill=(134, 239, 172), anchor="rt")
-        lean_txt = f"Nghiêng {spd_lean_team} (+{float(spd_edge or 0):.1f} điểm)"
+        lean_txt = f"{spd_lean_team} có lợi thế (+{float(spd_edge or 0):.1f} điểm)"
     else:
         lean_txt = margin_sent
     lt_t, lt_f = _fit(draw, lean_txt, tile_w - 44, 23, 16, "bold")
@@ -398,7 +398,7 @@ def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-120"
     ]
     if card_data.get("spread_lean_team") and card_data.get("spread_cover_prob") is not None:
         lines.append(
-            f"• Kèo chấp: Nghiêng <b>{card_data['spread_lean_team']} (+{float(card_data.get('spread_edge_pts') or 0):.1f}đ)</b> · "
+            f"• Kèo chấp: <b>{card_data['spread_lean_team']} có lợi thế (+{float(card_data.get('spread_edge_pts') or 0):.1f}đ)</b> · "
             f"{card_data['spread_lean_team']} cover chấp <b>{float(card_data['spread_cover_prob']):.1f}%</b>"
         )
     if card_data.get("total_lean_side") and card_data.get("total_prob") is not None:

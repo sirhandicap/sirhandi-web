@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Calculator,
+  Cpu,
   Crown,
   Eye,
   EyeOff,
@@ -239,6 +241,20 @@ export function AdminHub({ initialUser }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/admin/sim"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-2 text-xs font-bold text-sky-200 hover:bg-sky-500/25 sm:text-sm"
+          >
+            <Cpu className="h-4 w-4" />
+            Chạy Sim NBA
+          </a>
+          <a
+            href="/admin/soccer-audit"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 sm:text-sm"
+          >
+            <Activity className="h-4 w-4" />
+            Pha 1 Bóng đá
+          </a>
           <a
             href="/admin/soccer"
             className="inline-flex items-center gap-1.5 rounded-xl border border-gold/45 bg-gold/15 px-3 py-2 text-xs font-bold text-goldSoft hover:bg-gold/25 sm:text-sm"

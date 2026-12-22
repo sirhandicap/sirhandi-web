@@ -66,14 +66,14 @@ function formatVnKickoff(iso?: string | null, fallbackDate?: string): string {
 function formatMarginSentence(home: string, away: string, marginHome: number): string {
   const m = Number(marginHome.toFixed(1));
   if (Math.abs(m) < 0.05) return 'Hai đội cân bằng điểm số';
-  return m > 0 ? `${home} thắng ${m.toFixed(1)} điểm` : `${away} thắng ${Math.abs(m).toFixed(1)} điểm`;
+  return m > 0 ? `${home} nhỉnh hơn ${m.toFixed(1)} điểm` : `${away} nhỉnh hơn ${Math.abs(m).toFixed(1)} điểm`;
 }
 
 function formatMarketSpread(home: string, away: string, spd?: number | null): string {
   if (spd === null || spd === undefined) return 'Đang cập nhật kèo thị trường';
   const s = Number(spd.toFixed(1));
   if (Math.abs(s) < 0.05) return 'Thị trường: Đồng banh (0)';
-  return s < 0 ? `Thị trường: ${home} chấp ${Math.abs(s)}` : `Thị trường: ${away} chấp ${Math.abs(s)}`;
+  return s < 0 ? `Kèo thị trường: ${home} -${Math.abs(s)}` : `Kèo thị trường: ${away} -${Math.abs(s)}`;
 }
 
 export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam }: NbaModelCardProps) {
@@ -208,7 +208,7 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
           </div>
           <div className="text-base font-bold text-emerald-400">
             {data.spread_lean_team && data.spread_edge_pts !== null && data.spread_edge_pts !== undefined
-              ? `Nghiêng ${data.spread_lean_team} (+${data.spread_edge_pts.toFixed(1)} điểm)`
+              ? `${data.spread_lean_team} có lợi thế (+${data.spread_edge_pts.toFixed(1)} điểm)`
               : marginSent}
           </div>
           <div className="text-xs text-slate-300">

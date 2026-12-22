@@ -976,8 +976,8 @@ function MatchCard({
                               Math.abs(m) < 0.05
                                 ? 'Hai đội cân bằng điểm số'
                                 : m > 0
-                                ? `${modelCard.home_full} thắng ${m.toFixed(1)} điểm`
-                                : `${modelCard.away_full} thắng ${Math.abs(m).toFixed(1)} điểm`;
+                                ? `${modelCard.home_full} nhỉnh hơn ${m.toFixed(1)} điểm`
+                                : `${modelCard.away_full} nhỉnh hơn ${Math.abs(m).toFixed(1)} điểm`;
                             return (
                               <>
                                 <span>{marginTxt}</span>
@@ -986,7 +986,7 @@ function MatchCard({
                                   modelCard.spread_edge_pts !== undefined && (
                                     <strong className="text-emerald-300">
                                       {' '}
-                                      · Nghiêng {modelCard.spread_lean_team} (+{modelCard.spread_edge_pts.toFixed(1)}đ)
+                                      · {modelCard.spread_lean_team} có lợi thế (+{modelCard.spread_edge_pts.toFixed(1)}đ)
                                     </strong>
                                   )}
                               </>
@@ -1014,9 +1014,9 @@ function MatchCard({
                           {v?.model_spread !== null && v?.model_spread !== undefined && !Number.isNaN(Number(v.model_spread)) ? (
                             <strong>
                               {Number(v.model_spread) < 0
-                                ? `${homeFull} thắng ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
+                                ? `${homeFull} nhỉnh hơn ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
                                 : Number(v.model_spread) > 0
-                                ? `${awayFull} thắng ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
+                                ? `${awayFull} nhỉnh hơn ${Math.abs(Number(v.model_spread)).toFixed(1)} điểm`
                                 : 'Hai đội cân bằng điểm số'}
                             </strong>
                           ) : (
