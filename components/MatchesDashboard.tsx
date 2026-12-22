@@ -84,6 +84,223 @@ function normNbaCode(code: string): string {
   return CANON_NBA_DASH[u] || u;
 }
 
+interface CleanSoccerSharkOrder {
+  market: string;
+  dir: string;
+  label_vi: string;
+  label_en: string;
+  amount_usd: number;
+  max_order_usd?: number;
+  odds_dec?: number | null;
+}
+
+function normSimpleTeam(s: string): string {
+  return String(s || '')
+    .replace(/[đĐ]/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(fc|afc|cf|sc|ac|as|ss|us|rc|rcd|cd|ud|sd|ca|fk|sk|sv|club)\b/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseFallbackSoccerShark(
+  rawDetail: string,
+  amountUsd: number,
+  homeFull: string,
+  awayFull: string
+): CleanSoccerSharkOrder[] {
+  if (!rawDetail) return [];
+  let polyPart = '';
+  const idx = rawDetail.indexOf('Poly:');
+  if (idx !== -1) {
+    polyPart = rawDetail.slice(idx + 5).trim();
+  } else if (/\[(1X2|O\/U|HDP|SPR|ML)\]/i.test(rawDetail)) {
+    polyPart = rawDetail.trim();
+  }
+  if (!polyPart) return [];
+
+  const parts = polyPart.split(/\s*\|\|\s*|\s*;\s*/).map((p) => p.trim()).filter(Boolean);
+  const out: CleanSoccerSharkOrder[] = [];
+  const nH = normSimpleTeam(homeFull);
+  const nA = normSimpleTeam(awayFull);
+
+  for (const rawSeg of parts) {
+    const seg = rawSeg
+      .replace(/^Poly:\s*/i, '')
+      .replace(/\s*\[(Strong|Good|Watch|Weak|HEAVY FLOW|WHALE SPIKE)\]/gi, '')
+      .trim();
+    if (!seg) continue;
+
+    const isNo = /\((NO)\)|\bLAY\b|\bNO\b$/i.test(seg);
+    const mOu = seg.match(/\b(Over|Under)\s*(\d+(?:\.\d+)?)/i);
+    if (mOu || /\[O\/U\]/i.test(seg)) {
+      let dir = mOu && /^under$/i.test(mOu[1]) ? 'UNDER' : 'OVER';
+      if (isNo) dir = dir === 'OVER' ? 'UNDER' : 'OVER';
+      const line = mOu ? mOu[2] : '2.5';
+      const lbl = `${dir === 'OVER' ? 'Over' : 'Under'} ${line}`;
+      out.push({ market: 'OU', dir, label_vi: lbl, label_en: lbl, amount_usd: amountUsd });
+      continue;
+    }
+
+    if (/\bBTTS\b|both teams to score/i.test(seg)) {
+      const dir = isNo ? 'BTTS_NO' : 'BTTS_YES';
+      out.push({
+        market: 'BTTS',
+        dir,
+        label_vi: isNo ? 'Không cùng ghi bàn' : 'Cả hai đội ghi bàn',
+        label_en: isNo ? 'BTTS No' : 'BTTS Yes',
+        amount_usd: amountUsd,
+      });
+      continue;
+    }
+
+    const mHdp = seg.match(/([+-]\s*\d+(?:\.\d+)?)/);
+    if (/\[(HDP|SPR)\]/i.test(seg) && mHdp) {
+      const line = mHdp[1].replace(/\s+/g, '');
+      const tClean = seg
+        .replace(/^\[(1X2|HDP|SPR|ML)\]\s*/i, '')
+        .replace(/\((YES|NO)\)/gi, '')
+        .replace(/\bLAY\b/gi, '')
+        .replace(/([+-]\s*\d+(?:\.\d+)?)/g, '')
+        .trim();
+      const nT = normSimpleTeam(tClean);
+      let dir = 'HDP_OTHER';
+      let disp = tClean || homeFull;
+      if (nT && nH && (nT === nH || nH.includes(nT) || nT.includes(nH))) {
+        dir = isNo ? 'HDP_AWAY' : 'HDP_HOME';
+        disp = homeFull;
+      } else if (nT && nA && (nT === nA || nA.includes(nT) || nT.includes(nA))) {
+        dir = isNo ? 'HDP_HOME' : 'HDP_AWAY';
+        disp = awayFull;
+      }
+      const lbl = `${isNo ? 'Chống ' : ''}${disp} ${line}`;
+      out.push({ market: 'HDP', dir, label_vi: lbl, label_en: lbl, amount_usd: amountUsd });
+      continue;
+    }
+
+    const cleanTeam = seg
+      .replace(/^\[(1X2|ML|WIN)\]\s*/i, '')
+      .replace(/\((YES|NO)\)/gi, '')
+      .replace(/\b(LAY|YES|NO)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (/\b(draw|tie|hòa)\b/i.test(cleanTeam)) {
+      out.push({
+        market: '1X2',
+        dir: isNo ? 'DRAW_NO' : 'DRAW_YES',
+        label_vi: isNo ? 'Không hòa' : 'Hòa',
+        label_en: isNo ? 'No Draw' : 'Draw',
+        amount_usd: amountUsd,
+      });
+      continue;
+    }
+
+    const nC = normSimpleTeam(cleanTeam);
+    if (nC && nH && (nC === nH || nH.includes(nC) || nC.includes(nH))) {
+      out.push({
+        market: '1X2',
+        dir: isNo ? 'HOME_NO' : 'HOME_YES',
+        label_vi: isNo ? `Chủ nhà (${homeFull}) không thắng` : `Chủ nhà (${homeFull}) thắng`,
+        label_en: isNo ? `Home (${homeFull}) No` : `Home (${homeFull}) Win`,
+        amount_usd: amountUsd,
+      });
+    } else if (nC && nA && (nC === nA || nA.includes(nC) || nC.includes(nA))) {
+      out.push({
+        market: '1X2',
+        dir: isNo ? 'AWAY_NO' : 'AWAY_YES',
+        label_vi: isNo ? `Đội khách (${awayFull}) không thắng` : `Đội khách (${awayFull}) thắng`,
+        label_en: isNo ? `Away (${awayFull}) No` : `Away (${awayFull}) Win`,
+        amount_usd: amountUsd,
+      });
+    } else if (cleanTeam) {
+      const lbl = isNo ? `${cleanTeam} không thắng` : `${cleanTeam} thắng`;
+      out.push({ market: 'OTHER', dir: 'OTHER', label_vi: lbl, label_en: lbl, amount_usd: amountUsd });
+    }
+  }
+  return out;
+}
+
+function detectSoccerSharkConflict(orders: CleanSoccerSharkOrder[]): boolean {
+  if (orders.length < 2) return false;
+  const dirs = new Set(orders.map((o) => o.dir));
+  return (
+    (dirs.has('HOME_YES') && dirs.has('HOME_NO')) ||
+    (dirs.has('AWAY_YES') && dirs.has('AWAY_NO')) ||
+    (dirs.has('DRAW_YES') && dirs.has('DRAW_NO')) ||
+    (dirs.has('HOME_YES') && dirs.has('AWAY_YES')) ||
+    (dirs.has('OVER') && dirs.has('UNDER')) ||
+    (dirs.has('BTTS_YES') && dirs.has('BTTS_NO')) ||
+    (dirs.has('HDP_HOME') && dirs.has('HDP_AWAY'))
+  );
+}
+
+function extractCleanSoccerVipData(
+  match: MatchRow,
+  homeFull: string,
+  awayFull: string
+): {
+  o25Suggestion: boolean;
+  sharks: CleanSoccerSharkOrder[];
+  hasConflict: boolean;
+} {
+  const t = (match.teaser_data || {}) as Record<string, unknown>;
+  const v = match.vip_data;
+  const sEval = v?.soccer_eval || null;
+  const soccerVip = isSoccer ? extractCleanSoccerVipData(match, homeFull, awayFull) : null;
+  const rawT = t as Record<string, unknown>;
+  const usWhaleTeam = !isSoccer && typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
+  const usWhaleUsd = !isSoccer && typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
+  const usWhaleOdds = !isSoccer && typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
+
+  // 1) Over 2.5 FT suggestion ONLY when triggered by Over 2.5 rules (and not rejected by sEval)
+  const explicitFail =
+    sEval &&
+    typeof sEval.o25_verdict === 'string' &&
+    /FAIL|BỎ|KHÔNG ĐẠT|NO/i.test(sEval.o25_verdict) &&
+    !/PASS/i.test(sEval.o25_verdict);
+
+  const passByEval = Boolean(
+    sEval && typeof sEval.o25_verdict === 'string' && /PASS/i.test(sEval.o25_verdict)
+  );
+  const passByQuant = Boolean(v?.quant_ou && /PASS/i.test(String(v.quant_ou)));
+  const rawLabels = `${v?.labels_1x || ''} ${v?.labels_pin || ''} ${v?.detail || ''}`;
+  const passByFormula = /Iddaa1|Tài|BTTS|Tight|Draw thấp nhất|O1\.5|O2\.5|Over\s*2\.5/i.test(rawLabels);
+  const o25Suggestion = !explicitFail && (passByEval || passByQuant || passByFormula);
+
+  // 2) Shark orders (brand-hidden): prefer synced array `teaser_data.soccer_sharks`, fallback to detail + vol
+  let sharks: CleanSoccerSharkOrder[] = [];
+  if (Array.isArray(t.soccer_sharks)) {
+    sharks = (t.soccer_sharks as Array<Record<string, unknown>>)
+      .filter((x) => x && typeof x.label_vi === 'string' && Number(x.amount_usd || 0) > 0)
+      .map((x) => ({
+        market: String(x.market || 'OTHER'),
+        dir: String(x.dir || 'OTHER'),
+        label_vi: String(x.label_vi),
+        label_en: String(x.label_en || x.label_vi),
+        amount_usd: Number(x.amount_usd || 0),
+        max_order_usd: Number(x.max_order_usd || 0) || undefined,
+        odds_dec: typeof x.odds_dec === 'number' && Number.isFinite(x.odds_dec) ? x.odds_dec : null,
+      }));
+  }
+
+  if (sharks.length === 0) {
+    const volAmt = Number(t.poly_vol60 || t.poly_max_order || 0);
+    if (volAmt > 0 && v?.detail) {
+      sharks = parseFallbackSoccerShark(String(v.detail), volAmt, homeFull, awayFull);
+    }
+  }
+
+  const hasConflict =
+    Boolean(t.soccer_shark_conflict) || detectSoccerSharkConflict(sharks);
+
+  return { o25Suggestion, sharks, hasConflict };
+}
+
+
 export function MatchesDashboard({
   matches,
   bookMaps,
@@ -755,9 +972,9 @@ function MatchCard({
           </div>
         </div>
 
-        {/* Teaser metrics chips */}
+        {/* Teaser metrics chips (VIP sees clean conclusions only; Admin keeps full technical chips) */}
         <div className="mt-3 flex flex-wrap gap-2 text-xs sm:text-sm">
-          {t.agreement && (
+          {isAdmin && t.agreement && (
             <span className="rounded-lg border border-slate-700/80 bg-panelSoft px-2.5 py-1 text-slate-200">
               {(() => {
                 const ag = translateDynamicText(lang, t.agreement);
@@ -777,7 +994,7 @@ function MatchCard({
               {lang === 'vi' ? 'Tài / Xỉu' : 'Total'}: {t.tot_open ? `${t.tot_open}→` : ''}{t.tot_now}
             </span>
           )}
-          {t.splits_flag && (
+          {isAdmin && t.splits_flag && (
             <span className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-amber-200">
               {(() => {
                 const sf = translateDynamicText(lang, expandBettingText(t.splits_flag, match.sport, match.home_team, match.away_team));
@@ -787,12 +1004,19 @@ function MatchCard({
               })()}
             </span>
           )}
-          {isSoccer && refOdds && (
+          {!isSoccer && usWhaleTeam && usWhaleUsd >= 5000 && (
+            <span className="rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-200">
+              {lang === 'vi' ? 'Lệnh lớn' : 'Large Order'}: {formatTeamFull(match.sport, usWhaleTeam)}{' '}
+              {lang === 'vi' ? 'thắng' : 'ML'} · {formatUsd(usWhaleUsd)}
+              {usWhaleOdds && usWhaleOdds > 1 ? ` @${usWhaleOdds.toFixed(2)}` : ''}
+            </span>
+          )}
+          {isAdmin && isSoccer && refOdds && (
             <span className="rounded-lg bg-slate-800/90 px-2.5 py-1 text-goldSoft">
               1X2: {formatDecimal(refOdds.h)} – {formatDecimal(refOdds.d)} – {formatDecimal(refOdds.a)}
             </span>
           )}
-          {isSoccer && sEval && (
+          {isAdmin && isSoccer && sEval && (
             <span
               className={`rounded-lg border px-2.5 py-1 font-semibold ${
                 sEval.o25_verdict === 'PASS'
@@ -805,12 +1029,30 @@ function MatchCard({
               {translateSoccerO25Verdict(lang, sEval.o25_verdict)}
             </span>
           )}
+          {!isAdmin && isSoccer && !isLocked && soccerVip?.o25Suggestion && (
+            <span className="rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-200">
+              {lang === 'vi' ? 'Gợi ý: Over 2.5 FT' : lang === 'zh' ? '建议: 大 2.5 球 (FT)' : 'Suggestion: Over 2.5 FT'}
+            </span>
+          )}
+          {!isAdmin && isSoccer && !isLocked && soccerVip && soccerVip.sharks.length > 0 && (
+            soccerVip.hasConflict ? (
+              <span className="rounded-lg border border-rose-500/45 bg-rose-500/15 px-2.5 py-1 font-semibold text-rose-200">
+                {lang === 'vi' ? 'Cá mập mâu thuẫn' : lang === 'zh' ? '大资金方向分歧' : 'Conflicting Shark Flow'}
+              </span>
+            ) : (
+              <span className="rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-200">
+                {lang === 'vi' ? 'Cá mập chọn' : lang === 'zh' ? '大资金选择' : 'Shark Pick'}:{' '}
+                {lang === 'vi' ? soccerVip.sharks[0].label_vi : soccerVip.sharks[0].label_en} ·{' '}
+                {formatUsd(soccerVip.sharks[0].amount_usd)}
+              </span>
+            )
+          )}
           {isAdmin && t.poly_vol60 ? (
             <span className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-sky-200">
               Poly {formatUsd(t.poly_vol60)} ({t.poly_wallets ?? 0} {tr(lang, 'wallets')})
             </span>
           ) : null}
-          {t.top2_summary && (
+          {isAdmin && t.top2_summary && (
             <span className="rounded-lg border border-gold/30 bg-gold/10 px-2.5 py-1 text-goldSoft">
               {translateDynamicText(lang, t.top2_summary)}
             </span>
@@ -866,6 +1108,70 @@ function MatchCard({
               </div>
 
               {isSoccer ? (
+                !isAdmin ? (
+                  <div className="rounded-xl border border-slate-800 bg-panel/85 p-4 space-y-2.5 leading-relaxed text-slate-200">
+                    {soccerVip?.o25Suggestion && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-slate-400">
+                          • {lang === 'vi' ? 'Gợi ý' : lang === 'zh' ? '建议' : 'Suggestion'}:
+                        </span>
+                        <span className="rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-300">
+                          Over 2.5 FT
+                        </span>
+                      </div>
+                    )}
+
+                    {soccerVip && soccerVip.sharks.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-slate-400">
+                            • {lang === 'vi' ? 'Cá mập chọn' : lang === 'zh' ? '大资金动向' : 'Shark Money'}:
+                          </span>
+                          {soccerVip.hasConflict ? (
+                            <span className="rounded-md border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-xs font-bold text-rose-200">
+                              {lang === 'vi'
+                                ? 'Cá mập mâu thuẫn (xuất hiện lệnh ngược chiều)'
+                                : lang === 'zh'
+                                ? '大资金方向分歧'
+                                : 'Conflicting Shark Orders'}
+                            </span>
+                          ) : (
+                            <strong className="text-amber-300">
+                              {lang === 'vi' ? soccerVip.sharks[0].label_vi : soccerVip.sharks[0].label_en} ·{' '}
+                              {formatUsd(soccerVip.sharks[0].amount_usd)}
+                              {soccerVip.sharks[0].odds_dec && soccerVip.sharks[0].odds_dec > 1
+                                ? ` @${soccerVip.sharks[0].odds_dec.toFixed(2)}`
+                                : ''}
+                            </strong>
+                          )}
+                        </div>
+                        {(soccerVip.hasConflict || soccerVip.sharks.length > 1) && (
+                          <div className="ml-4 space-y-1 text-xs sm:text-sm">
+                            {soccerVip.sharks.map((ord, idx) => (
+                              <div key={idx} className="text-amber-200">
+                                – <strong>{lang === 'vi' ? ord.label_vi : ord.label_en}</strong> ·{' '}
+                                <span className="font-mono font-bold text-white">{formatUsd(ord.amount_usd)}</span>
+                                {ord.odds_dec && ord.odds_dec > 1 ? (
+                                  <span className="text-slate-400"> @{ord.odds_dec.toFixed(2)}</span>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!soccerVip?.o25Suggestion && (!soccerVip || soccerVip.sharks.length === 0) && (
+                      <div className="text-slate-400">
+                        {lang === 'vi'
+                          ? 'Chưa có gợi ý nổi bật cho trận này.'
+                          : lang === 'zh'
+                          ? '本场暂无突出建议。'
+                          : 'No standout pick for this match yet.'}
+                      </div>
+                    )}
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <InfoBox title={tr(lang, 'soccerBox1')}>
                     <div>
@@ -963,6 +1269,7 @@ function MatchCard({
                     )}
                   </InfoBox>
                 </div>
+                )
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <InfoBox title={tr(lang, 'usBox1')}>
@@ -1036,36 +1343,33 @@ function MatchCard({
                   </InfoBox>
 
                   <InfoBox title={tr(lang, 'usBox2')}>
-                    <div>
-                      • {lang === 'vi' ? 'Kèo chấp' : 'Spread Splits'} ({homeFull}):{' '}
-                      {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)}{' '}
-                      {tr(lang, 'money')}
-                    </div>
-                    <div>
-                      • {lang === 'vi' ? 'Tài / Xỉu' : 'Total Splits'} (Over):{' '}
-                      {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)}{' '}
-                      {tr(lang, 'money')}
-                    </div>
-                    {(() => {
-                      const rawT = t as Record<string, unknown>;
-                      const wTeam = typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
-                      const wUsd = typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
-                      const wOdds = typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
-                      if (!wTeam || wUsd < 5000) return null;
-                      const wFull = formatTeamFull(match.sport, wTeam);
-                      return (
-                        <div className="text-amber-300">
-                          •{' '}
-                          <span className="mr-1 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-200">
-                            {lang === 'vi' ? 'Lệnh lớn' : 'Large Order'}
-                          </span>
-                          <strong>
-                            {wFull} {lang === 'vi' ? 'thắng' : 'ML'} · {formatUsd(wUsd)}
-                            {wOdds && wOdds > 1 ? ` @${wOdds.toFixed(2)}` : ''}
-                          </strong>
-                        </div>
-                      );
-                    })()}
+                    {(isAdmin || (v?.spd_bets_home || v?.spd_money_home)) && (
+                      <div>
+                        • {lang === 'vi' ? 'Kèo chấp' : 'Spread Splits'} ({homeFull}):{' '}
+                        {formatPct(v?.spd_bets_home)} {tr(lang, 'tickets')} / {formatPct(v?.spd_money_home)}{' '}
+                        {tr(lang, 'money')}
+                      </div>
+                    )}
+                    {(isAdmin || (v?.tot_bets_over || v?.tot_money_over)) && (
+                      <div>
+                        • {lang === 'vi' ? 'Tài / Xỉu' : 'Total Splits'} (Over):{' '}
+                        {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)}{' '}
+                        {tr(lang, 'money')}
+                      </div>
+                    )}
+                    {usWhaleTeam && usWhaleUsd >= 5000 && (
+                      <div className="text-amber-300">
+                        •{' '}
+                        <span className="mr-1 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-200">
+                          {lang === 'vi' ? 'Lệnh lớn' : 'Large Order'}
+                        </span>
+                        <strong>
+                          {formatTeamFull(match.sport, usWhaleTeam)} {lang === 'vi' ? 'thắng' : 'ML'} ·{' '}
+                          {formatUsd(usWhaleUsd)}
+                          {usWhaleOdds && usWhaleOdds > 1 ? ` @${usWhaleOdds.toFixed(2)}` : ''}
+                        </strong>
+                      </div>
+                    )}
                     {isAdmin && (t.poly_side || t.poly_move || t.poly_odds_dec) && (
                       <div>
                         • {tr(lang, 'soccerPolyFlow')}: {t.poly_side || '—'}{' '}
@@ -1098,14 +1402,25 @@ function MatchCard({
                 </div>
               )}
 
-              {(t.lineup_status || v?.inactives_t90 || v?.note_tay || v?.delta_note) && (
-                <div className="rounded-xl border border-slate-800 bg-panelSoft/60 px-3.5 py-2.5 text-slate-300">
-                  {t.lineup_status && <div>• {tr(lang, 'lineup')}: {translateDynamicText(lang, t.lineup_status)}</div>}
-                  {v?.inactives_t90 && <div>• Inactives T-90: {v.inactives_t90}</div>}
-                  {v?.note_tay && <div>• {tr(lang, 'note')}: {v.note_tay}</div>}
-                  {v?.delta_note && <div>• {tr(lang, 'deltaNote')}: {v.delta_note}</div>}
-                </div>
-              )}
+              {(() => {
+                const showLineup =
+                  Boolean(t.lineup_status) &&
+                  (isAdmin || !/^(chờ|chờ t-90)$/i.test(String(t.lineup_status).trim()));
+                const showInactives =
+                  Boolean(v?.inactives_t90) &&
+                  (isAdmin || !/^(chờ|chờ t-90)$/i.test(String(v?.inactives_t90).trim()));
+                const showNoteTay = isAdmin && Boolean(v?.note_tay);
+                const showDelta = isAdmin && Boolean(v?.delta_note);
+                if (!showLineup && !showInactives && !showNoteTay && !showDelta) return null;
+                return (
+                  <div className="rounded-xl border border-slate-800 bg-panelSoft/60 px-3.5 py-2.5 text-slate-300">
+                    {showLineup && <div>• {tr(lang, 'lineup')}: {translateDynamicText(lang, t.lineup_status!)}</div>}
+                    {showInactives && <div>• Inactives T-90: {v?.inactives_t90}</div>}
+                    {showNoteTay && <div>• {tr(lang, 'note')}: {v?.note_tay}</div>}
+                    {showDelta && <div>• {tr(lang, 'deltaNote')}: {v?.delta_note}</div>}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
