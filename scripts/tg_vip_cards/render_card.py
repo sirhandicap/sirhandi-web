@@ -285,15 +285,15 @@ def fmt_money_flow_pace_vi(
     mins_to_ko = (ko - ref).total_seconds() / 60.0
     if mins_to_ko <= 0:
         return ""
-    if mins_to_ko > 180:
-        return "Tiền vào ~5-20% (giai đoạn sớm)"
-    if mins_to_ko > 60:
-        return "Tiền vào ~20-30% (chưa khóa hướng)"
-    if mins_to_ko > 30:
-        return "Tiền vào ~30-60% (nhịp đổ tiền mạnh)"
+    if mins_to_ko > 70:
+        return "Tiền vào ~5-25% (giai đoạn sớm)"
+    if mins_to_ko > 40:
+        return "Tiền vào ~25-45% (chờ chốt đội hình)"
+    if mins_to_ko > 25:
+        return "Tiền vào ~45-70% (nhịp tiền sau lineups)"
     if mins_to_ko > 15:
-        return "Tiền vào ~60-75% (gần chốt)"
-    return "Tiền vào ~75-100% (sát giờ đá)"
+        return "Tiền vào ~70-90% (gần chốt)"
+    return "Tiền vào ~90-100% (sát giờ đá)"
 
 
 def fmt_time_line_vi(

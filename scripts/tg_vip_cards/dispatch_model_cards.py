@@ -163,9 +163,9 @@ def dispatch_single_model_card(
     Tracks dispatch under `vi_{stage}_mod` in `tg_dispatches`.
     """
     st_raw = str(stage).lower().strip()
-    if st_raw in ("t25", "25", "t5", "5"):
+    if st_raw in ("t25", "25", "t20", "20", "t5", "5"):
         st_low = "t25"
-        stage_label = "T-25"
+        stage_label = "T-20"
     else:
         st_low = "t120"
         stage_label = "T-120"
@@ -233,7 +233,7 @@ def dispatch_single_model_card(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone dispatcher for NBA Thẻ 2/2 (Model Cards).")
-    parser.add_argument("--stage", choices=["t120", "t25", "t60", "t5"], default="t120")
+    parser.add_argument("--stage", choices=["t120", "t20", "t25", "t60", "t5"], default="t120")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--slate-date", default="", help="Optional YYYY-MM-DD filter (default: last 24h updates)")

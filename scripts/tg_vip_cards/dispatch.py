@@ -2,7 +2,7 @@
 Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.6).
 Optimized for NBA & NFL only (SOCCER excluded) with 2 report checkpoints per game:
   - Stage T120 (Báo cáo sớm ~2 giờ trước trận): window T-132..T-105m -> saved in tg_dispatches as lang='vi_t120'
-  - Stage T25  (Chốt trước trận ~25p ≈ 35p trước tip-off): window T-32..T-15m -> saved in tg_dispatches as lang='vi_t25'
+  - Stage T25  (Chốt trước trận ~20p giờ Hub ≈ T-10p giờ lịch): window T-24..T-5m -> saved in tg_dispatches as lang='vi_t25'
 Cách B (2 independent square-ish cards for NBA):
   - Thẻ 1/2 (Book Map + Splits): rings notification normally, displays lead-in banner when Thẻ 2/2 exists.
   - Thẻ 2/2 (Mô hình 10.000 kịch bản): sent 0.5s right after Thẻ 1/2 with disable_notification=True,
@@ -46,14 +46,14 @@ STAGE_META: Dict[str, Dict[str, str]] = {
     "T25": {
         "db_lang": f"{LANG_BASE}_t25",
         "mod_db_lang": f"{LANG_BASE}_t25_mod",
-        "card_badge": "Chốt T-25",
-        "caption_tag": "🔒 <b>[CHỐT T-25]</b>",
+        "card_badge": "Chốt T-20",
+        "caption_tag": "🔒 <b>[CHỐT T-20]</b>",
         "caption_footer": "🔒 Snapshot chốt trước giờ bóng lăn (~25p) · Sir Handicap VIP",
         "file_tag": "T25",
     },
 }
 
-STAGE_ALIAS: Dict[str, str] = {"T60": "T120", "T5": "T25", "T120": "T120", "T25": "T25"}
+STAGE_ALIAS: Dict[str, str] = {"T60": "T120", "T5": "T25", "T20": "T25", "T120": "T120", "T25": "T25"}
 
 
 def env_str(name: str, default: str = "") -> str:
@@ -377,14 +377,14 @@ def _has_nba_model_card(supa_url: str, supa_secret: str, match: Dict[str, Any]) 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-120 & T-25) to Telegram (VI v1.6).")
     parser.add_argument("--dry-run", action="store_true", help="Render cards to out_cards/ without sending to Telegram.")
-    parser.add_argument("--stage", choices=["T120", "T25", "T60", "T5"], default=None, help="Force a specific stage (T60 or T5) when testing.")
+    parser.add_argument("--stage", choices=["T120", "T20", "T25", "T60", "T5"], default=None, help="Force a specific stage when testing.")
     parser.add_argument("--force-match-key", default="", help="Render/send a specific match_key immediately.")
     parser.add_argument("--test-latest-n", type=int, default=0, help="Send/render next N upcoming matches ignoring time window.")
     parser.add_argument("--sports", default="", help="Comma-separated sports filter (default: NBA,NFL).")
     parser.add_argument("--t120-min", type=int, default=env_int("T120_WINDOW_MIN", 105))
     parser.add_argument("--t120-max", type=int, default=env_int("T120_WINDOW_MAX", 132))
     parser.add_argument("--t25-min", type=int, default=env_int("T25_WINDOW_MIN", 5))
-    parser.add_argument("--t25-max", type=int, default=env_int("T25_WINDOW_MAX", 40))
+    parser.add_argument("--t25-max", type=int, default=env_int("T25_WINDOW_MAX", 24))
     parser.add_argument("--min-stake", type=float, default=float(env_str("MIN_STAKE_USD", "0") or 0))
     args = parser.parse_args()
 
@@ -413,7 +413,7 @@ def main() -> int:
     now_utc = datetime.now(timezone.utc)
     archive_enabled = bool(tg_archive_chat_id and tg_archive_chat_id != tg_chat_id)
     print(
-        f"[INFO] Starting VIP Card Dispatch (VI v1.6 · Cách B) at {now_utc.isoformat()} | dry_run={dry_run} | "
+        f"[INFO] Starting VIP Card Dispatch (VI v1.7 · PA 3 T-20) at {now_utc.isoformat()} | dry_run={dry_run} | "
         f"archive={archive_enabled} | sports={sorted(allowed_sports)} | "
         f"T120=T-{args.t120_max}..T-{args.t120_min}m | T25=T-{args.t25_max}..T-{args.t25_min}m"
     )
