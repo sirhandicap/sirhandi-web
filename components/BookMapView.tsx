@@ -74,6 +74,19 @@ export function BookMapView({
     return firstUnlocked || items[0];
   }, [items, selectedKey]);
 
+  // Hạn chế lưu trang / in PDF bằng phím tắt Ctrl+P, Ctrl+S với tài khoản không phải Admin
+  useEffect(() => {
+    if (isAdmin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && (k === 'p' || k === 's')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAdmin]);
+
   useEffect(() => {
     if (items.length > 0) {
       const existsInScope = selectedKey && items.some((it) => it.match.match_key === selectedKey);
@@ -165,7 +178,11 @@ export function BookMapView({
   }
 
   return (
-    <div className="space-y-5">
+    <div
+      onContextMenu={isAdmin ? undefined : (e) => e.preventDefault()}
+      onCopy={isAdmin ? undefined : (e) => e.preventDefault()}
+      className={`space-y-5 ${isAdmin ? '' : 'select-none print:hidden'}`}
+    >
       {/* Admin-only Batch PNG Export Bar */}
       {isAdmin && (
         <div className="rounded-2xl border border-gold/35 bg-panel/90 p-3 sm:p-4">

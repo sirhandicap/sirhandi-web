@@ -43,6 +43,8 @@ interface NbaModelCardProps {
   matchKey?: string;
   homeTeam?: string;
   awayTeam?: string;
+  /** Chỉ Admin mới thấy nút tải ảnh PNG; mặc định false (tắt hẳn cho VIP / khách) */
+  isAdmin?: boolean;
 }
 
 function formatVnKickoff(iso?: string | null, fallbackDate?: string): string {
@@ -76,7 +78,7 @@ function formatMarketSpread(home: string, away: string, spd?: number | null): st
   return s < 0 ? `Kèo thị trường: ${home} -${Math.abs(s)}` : `Kèo thị trường: ${away} -${Math.abs(s)}`;
 }
 
-export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam }: NbaModelCardProps) {
+export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam, isAdmin = false }: NbaModelCardProps) {
   const [data, setData] = useState<PublicModelCardData | null>(propData || null);
   const [downloading, setDownloading] = useState(false);
 
@@ -114,7 +116,13 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
   const hasTact = Boolean(tact.matchup_line || tact.pace_line || tact.counter_risk);
 
   return (
-    <div className="rounded-2xl bg-slate-900/95 border border-amber-500/35 p-4 space-y-4 text-slate-100">
+    <div
+      onContextMenu={isAdmin ? undefined : (e) => e.preventDefault()}
+      onCopy={isAdmin ? undefined : (e) => e.preventDefault()}
+      className={`rounded-2xl bg-slate-900/95 border border-amber-500/35 p-4 space-y-4 text-slate-100 ${
+        isAdmin ? '' : 'select-none print:hidden'
+      }`}
+    >
       {/* Header */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -126,22 +134,24 @@ export function NbaModelCard({ cardData: propData, matchKey, homeTeam, awayTeam 
               · {formatVnKickoff(data.kickoff_at, data.slate_date)}
             </span>
           </div>
-          <button
-            type="button"
-            disabled={downloading}
-            onClick={async () => {
-              setDownloading(true);
-              try {
-                await downloadNbaModelCard(data);
-              } finally {
-                setDownloading(false);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {downloading ? 'Đang tạo ảnh...' : 'Tải ảnh Mô hình (PNG)'}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={async () => {
+                setDownloading(true);
+                try {
+                  await downloadNbaModelCard(data);
+                } finally {
+                  setDownloading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloading ? 'Đang tạo ảnh...' : 'Tải ảnh Mô hình (PNG)'}
+            </button>
+          )}
         </div>
         <h3 className="text-lg sm:text-xl font-bold text-white">
           {data.home_full} vs {data.away_full}
