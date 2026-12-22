@@ -9,6 +9,7 @@ import {
   Crown,
   Eye,
   EyeOff,
+  History,
   KeyRound,
   RefreshCw,
   Search,
@@ -254,6 +255,13 @@ export function AdminHub({ initialUser }: Props) {
           >
             <Activity className="h-4 w-4" />
             Pha 1 Bóng đá
+          </a>
+          <a
+            href="/admin/soccer-replay"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/45 bg-indigo-500/15 px-3 py-2 text-xs font-bold text-indigo-200 hover:bg-indigo-500/25 sm:text-sm"
+          >
+            <History className="h-4 w-4" />
+            Replay Bóng đá
           </a>
           <a
             href="/admin/soccer"

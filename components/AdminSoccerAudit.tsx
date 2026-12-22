@@ -246,6 +246,12 @@ export function AdminSoccerAudit() {
               Làm mới
             </button>
             <Link
+              href="/admin/soccer-replay"
+              className="px-3 py-1.5 rounded-lg bg-indigo-500/15 border border-indigo-400/45 hover:bg-indigo-500/25 text-indigo-200 font-semibold"
+            >
+              Replay Cuối Tuần
+            </Link>
+            <Link
               href="/admin/sim"
               className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-slate-300"
             >
