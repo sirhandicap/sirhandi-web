@@ -1,0 +1,72 @@
+name: Telegram NBA Night Preview (22:15 VN)
+
+on:
+  schedule:
+    # Dự phòng 22:20 VN (15:20 UTC) — chống gửi trùng qua tg_dispatches nếu Apps Script đã bắn lúc 22:10 VN
+    - cron: '20 15 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chạy thử (lưu ảnh Artifact, KHÔNG gửi Telegram)'
+        type: boolean
+        default: true
+      archive_only:
+        description: 'Nếu dry_run=false: chỉ gửi vào Kho lưu trữ (Archive), KHÔNG gửi kênh VIP'
+        type: boolean
+        default: true
+      target_date:
+        description: 'Ngày thi đấu VN (YYYY-MM-DD; để trống = tự chọn sáng mai)'
+        type: string
+        default: ''
+      force_resend:
+        description: 'Gửi lại dù ngày này đã ghi nhận'
+        type: boolean
+        default: false
+
+concurrency:
+  group: telegram-nba-night-preview
+  cancel-in-progress: false
+
+jobs:
+  night-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies & Vietnamese fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-lato fonts-dejavu-core
+          pip install --quiet pillow requests
+
+      - name: Run NBA Night Preview (Cách 2)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ARCHIVE_CHAT_ID: ${{ secrets.TELEGRAM_ARCHIVE_CHAT_ID }}
+          TG_PROTECT_CONTENT: ${{ secrets.TG_PROTECT_CONTENT }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          ARCHIVE_ONLY: ${{ github.event.inputs.archive_only || 'false' }}
+          FORCE_RESEND: ${{ github.event.inputs.force_resend || 'false' }}
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.target_date }}" ]; then
+            ARGS="$ARGS --target-date ${{ github.event.inputs.target_date }}"
+          fi
+          python3 scripts/tg_vip_cards/night_preview.py $ARGS
+
+      - name: Upload Night Preview Artifacts (dry-run)
+        if: always() && hashFiles('out_night_preview/*.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: nba-night-preview-cards
+          path: out_night_preview/*.png
+          retention-days: 3
