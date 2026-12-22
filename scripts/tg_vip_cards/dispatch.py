@@ -238,6 +238,8 @@ def build_caption_vi(meta: Dict[str, Any], stage: str, has_model_card: bool = Fa
         lines.append(f"🏦 Phe Chị cái muốn: <b>{meta['house_needs']}</b>")
     if meta.get("shark_pick"):
         lines.append(f"🦈 Dòng tiền cá mập chọn: <b>{meta['shark_pick']}</b>")
+    if meta.get("whale_order"):
+        lines.append(f"🔥 Lệnh lớn ghi nhận: <b>{meta['whale_order']}</b>")
     if has_model_card:
         lines.append("👇 <b>Xem tiếp Thẻ 2/2 bên dưới:</b> Mô hình 10.000 kịch bản & Góc nhìn đối kháng")
     lines.append(st["caption_footer"])

@@ -1046,6 +1046,26 @@ function MatchCard({
                       {formatPct(v?.tot_bets_over)} {tr(lang, 'tickets')} / {formatPct(v?.tot_money_over)}{' '}
                       {tr(lang, 'money')}
                     </div>
+                    {(() => {
+                      const rawT = t as Record<string, unknown>;
+                      const wTeam = typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
+                      const wUsd = typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
+                      const wOdds = typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
+                      if (!wTeam || wUsd < 5000) return null;
+                      const wFull = formatTeamFull(match.sport, wTeam);
+                      return (
+                        <div className="text-amber-300">
+                          •{' '}
+                          <span className="mr-1 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-200">
+                            {lang === 'vi' ? 'Lệnh lớn' : 'Large Order'}
+                          </span>
+                          <strong>
+                            {wFull} {lang === 'vi' ? 'thắng' : 'ML'} · {formatUsd(wUsd)}
+                            {wOdds && wOdds > 1 ? ` @${wOdds.toFixed(2)}` : ''}
+                          </strong>
+                        </div>
+                      );
+                    })()}
                     {isAdmin && (t.poly_side || t.poly_move || t.poly_odds_dec) && (
                       <div>
                         • {tr(lang, 'soccerPolyFlow')}: {t.poly_side || '—'}{' '}

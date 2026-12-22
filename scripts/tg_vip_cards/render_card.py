@@ -731,7 +731,34 @@ def render_vip_card_vi(
         elif flow_direction.get("total_strength") == "CONFLICT":
             shark_parts.append("Tổng điểm: Dòng tiền trái chiều")
 
-    has_shark_pick = (not is_soccer) and (flow_direction is not None)
+    # Optional brand-hidden Large Order peak (Mẫu A — ẩn hoàn toàn tên sàn, chỉ hiện đội + số tiền + Decimal odds)
+    whale_team_raw = str(teaser.get("whale_team") or summary.get("whale_team") or "").strip()
+    whale_usd_raw = teaser.get("whale_usd") if teaser.get("whale_usd") is not None else summary.get("whale_usd")
+    whale_odds_raw = teaser.get("whale_odds") if teaser.get("whale_odds") is not None else summary.get("whale_odds")
+    whale_order_line = ""
+    try:
+        w_usd = float(whale_usd_raw) if whale_usd_raw is not None else 0.0
+    except (TypeError, ValueError):
+        w_usd = 0.0
+    if not is_soccer and whale_team_raw and w_usd >= 5000:
+        w_team_disp = whale_team_raw
+        wt_low = whale_team_raw.lower()
+        if wt_low in home_full.lower() or wt_low == home_raw.lower() or home_short.lower() in wt_low:
+            w_team_disp = home_short
+        elif wt_low in away_full.lower() or wt_low == away_raw.lower() or away_short.lower() in wt_low:
+            w_team_disp = away_short
+        w_usd_str = fmt_money_unsigned(w_usd)
+        w_odds_str = ""
+        try:
+            w_od = float(whale_odds_raw) if whale_odds_raw is not None else 0.0
+            if 1.01 <= w_od <= 50.0:
+                w_odds_str = f" @{w_od:.2f}"
+        except (TypeError, ValueError):
+            pass
+        whale_order_line = f"{w_team_disp} thắng · {w_usd_str}{w_odds_str}"
+
+    has_whale_order = bool(whale_order_line)
+    has_shark_pick = (not is_soccer) and ((flow_direction is not None) or has_whale_order)
     has_shark_active = len(shark_parts) > 0
     shark_line = " · ".join(shark_parts) if has_shark_active else "Cân bằng — chưa có tín hiệu lệch"
 
@@ -758,7 +785,7 @@ def render_vip_card_vi(
     cur_y += 78
 
     compare_y = cur_y
-    compare_h = 96
+    compare_h = 122 if has_whale_order else 96
     if has_top_compare:
         cur_y += compare_h + 26
 
@@ -868,7 +895,16 @@ def render_vip_card_vi(
 
     # ==================== 3. TOP 2-SIDE COMPARISON ====================
     if has_top_compare:
-        def _draw_side_card(x: int, w: int, title: str, sub: str, body: str, theme: str) -> None:
+        def _draw_side_card(
+            x: int,
+            w: int,
+            title: str,
+            sub: str,
+            body: str,
+            theme: str,
+            whale_sub: str = "",
+            footer_note: str = "",
+        ) -> None:
             fill_c = (28, 25, 16, 255) if theme == "gold" else ((14, 28, 46, 255) if theme == "sky" else (20, 26, 41, 255))
             bd_c = (190, 155, 55, 255) if theme == "gold" else ((56, 189, 248, 255) if theme == "sky" else (51, 65, 85, 255))
             ttl_c = (238, 210, 120) if theme == "gold" else ((125, 211, 252) if theme == "sky" else (148, 163, 184))
@@ -880,21 +916,40 @@ def render_vip_card_vi(
             if rem_w > 60:
                 s_t, s_sz = fit_text(draw, sub, rem_w, 13, 11, bold=False)
                 draw_text(draw, (x + 20 + tw + 8, compare_y + 16), s_t, s_sz, (148, 163, 184), bold=False)
-            b_t, b_sz = fit_text(draw, body, w - 40, 23, 15, bold=True)
-            draw_text(draw, (x + 20, compare_y + 48), b_t, b_sz, body_c, bold=True)
+            body_y = compare_y + (44 if (whale_sub or footer_note) else 48)
+            b_t, b_sz = fit_text(draw, body, w - 40, 21 if whale_sub else 23, 14, bold=True)
+            draw_text(draw, (x + 20, body_y), b_t, b_sz, body_c, bold=True)
+
+            if whale_sub:
+                div_y = compare_y + 78
+                draw.line([(x + 20, div_y), (x + w - 20, div_y)], fill=(56, 189, 248, 70), width=1)
+                pill_txt = "LỆNH LỚN"
+                pw = int(text_width(draw, pill_txt, 11, True)) + 18
+                py = compare_y + 87
+                draw.rounded_rectangle([x + 20, py, x + 20 + pw, py + 23], radius=6, fill=(120, 53, 15, 235), outline=(245, 158, 11, 255), width=1)
+                draw_text(draw, (x + 20 + pw / 2, py + 11.5), pill_txt, 11, (253, 230, 138), bold=True, anchor="mm")
+                wt, wsz = fit_text(draw, whale_sub, w - 40 - pw - 10, 15, 11, bold=True)
+                draw_text(draw, (x + 20 + pw + 10, py + 2), wt, wsz, (253, 230, 138), bold=True)
+            elif footer_note:
+                ft, fsz = fit_text(draw, footer_note, w - 40, 13, 11, bold=False)
+                draw_text(draw, (x + 20, compare_y + 86), ft, fsz, (217, 194, 130), bold=False)
+
+        house_footer = f"Tổng tiền ghi nhận: {fmt_money_unsigned(total_stake)}" if (has_whale_order and total_stake and total_stake > 0) else ""
+        shark_theme = "sky" if (has_shark_active or has_whale_order) else "muted"
 
         if has_house_box and has_shark_pick:
-            _draw_side_card(PAD, half_w, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold")
+            _draw_side_card(PAD, half_w, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold", footer_note=house_footer)
             _draw_side_card(
                 PAD + half_w + half_gap,
                 half_w,
                 "DÒNG TIỀN CÁ MẬP CHỌN",
                 "(phe người chơi)",
                 shark_line,
-                "sky" if has_shark_active else "muted",
+                shark_theme,
+                whale_sub=whale_order_line,
             )
         elif has_house_box:
-            _draw_side_card(PAD, CW, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold")
+            _draw_side_card(PAD, CW, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold", footer_note=house_footer)
         elif has_shark_pick:
             _draw_side_card(
                 PAD,
@@ -902,7 +957,8 @@ def render_vip_card_vi(
                 "DÒNG TIỀN CÁ MẬP CHỌN",
                 "(phe người chơi)",
                 shark_line,
-                "sky" if has_shark_active else "muted",
+                shark_theme,
+                whale_sub=whale_order_line,
             )
 
     # ==================== 4. SECTION 1 HEADER + INLINE LEGEND ====================
@@ -1121,6 +1177,7 @@ def render_vip_card_vi(
         "kickoff_vn": fmt_time_line_vi(sport_lbl, match.get("kickoff_at"), None),
         "house_needs": house_needs_line,
         "shark_pick": shark_line if has_shark_active else "",
+        "whale_order": whale_order_line,
         "total_stake_usd": total_stake,
     }
     return buf.getvalue(), meta
