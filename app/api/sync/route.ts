@@ -187,6 +187,162 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, action: 'enrich_top2', updated });
   }
 
+
+  // Chế độ phụ 2: Thu dữ liệu ngầm Pha 1 Bóng đá (Betfair + Pinnacle lát cắt trước trận)
+  if (body.action === 'soccer_phase1') {
+    const rawFixtures = Array.isArray(body.fixtures) ? body.fixtures : [];
+    const rawSnapshots = Array.isArray(body.snapshots) ? body.snapshots : [];
+
+    const validKoById = new Map<string, number>();
+    const cleanFixtures: Array<Record<string, unknown>> = [];
+
+    for (const rawF of rawFixtures) {
+      const f = rawF as Record<string, unknown>;
+      const fid = String(f.fixture_id || '').trim();
+      const home = String(f.home_team || '').trim();
+      const away = String(f.away_team || '').trim();
+      const koIso = toIsoOrNull(f.kickoff_at);
+      if (!fid || !home || !away || !koIso) continue;
+      const koMs = Date.parse(koIso);
+      if (Number.isNaN(koMs) || koMs <= nowMs) continue; // Khóa cứng trước trận
+      validKoById.set(fid, koMs);
+
+      const isClosing = Boolean(f.is_closing_window) || (koMs - nowMs) <= 20 * 60000;
+      const numOrNull = (v: unknown) => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const rowObj: Record<string, unknown> = {
+        fixture_id: fid,
+        oddspapi_id: f.oddspapi_id ? String(f.oddspapi_id).trim() : null,
+        league: f.league ? String(f.league).trim() : 'Soccer',
+        home_team: home,
+        away_team: away,
+        kickoff_at: koIso,
+        status: 'UPCOMING',
+        currency: String(f.currency || 'EUR').trim().toUpperCase(),
+        latest_bf_vol_1x2: Number(f.latest_bf_vol_1x2) || 0,
+        latest_bf_vol_ou: Number(f.latest_bf_vol_ou) || 0,
+        has_anomaly: Boolean(f.has_anomaly),
+        anomaly_note: f.anomaly_note ? String(f.anomaly_note).slice(0, 300) : null,
+        signal_summary:
+          f.signal_summary && typeof f.signal_summary === 'object' ? f.signal_summary : {},
+        updated_at: nowIso,
+      };
+      if (isClosing || numOrNull(f.pin_h) !== null) {
+        rowObj.closing_pin_h = numOrNull(f.pin_h);
+        rowObj.closing_pin_x = numOrNull(f.pin_x);
+        rowObj.closing_pin_a = numOrNull(f.pin_a);
+        rowObj.closing_tot_line = numOrNull(f.tot_line);
+        rowObj.closing_pin_over = numOrNull(f.pin_over);
+        rowObj.closing_pin_under = numOrNull(f.pin_under);
+        rowObj.closing_bf_h = numOrNull(f.bf_h);
+        rowObj.closing_bf_x = numOrNull(f.bf_x);
+        rowObj.closing_bf_a = numOrNull(f.bf_a);
+        rowObj.closing_captured_at = nowIso;
+      }
+      cleanFixtures.push(rowObj);
+    }
+
+    // Đọc snapshot_count cũ để cộng dồn chính xác
+    const fixIds = cleanFixtures.map((f) => String(f.fixture_id));
+    const prevCountMap = new Map<string, number>();
+    const prevAnomalyMap = new Map<string, boolean>();
+    if (fixIds.length > 0) {
+      const { data: prevFix } = await supabase
+        .from('soccer_fixtures')
+        .select('fixture_id, snapshot_count, has_anomaly')
+        .in('fixture_id', fixIds);
+      for (const pf of prevFix || []) {
+        prevCountMap.set(String(pf.fixture_id), Number(pf.snapshot_count) || 0);
+        prevAnomalyMap.set(String(pf.fixture_id), Boolean(pf.has_anomaly));
+      }
+    }
+
+    const cleanSnapshots: Array<Record<string, unknown>> = [];
+    const addedCountByFix = new Map<string, number>();
+    for (const rawS of rawSnapshots) {
+      const s = rawS as Record<string, unknown>;
+      const fid = String(s.fixture_id || '').trim();
+      const koMs = validKoById.get(fid);
+      if (!fid || !koMs) continue;
+      const capIso = toIsoOrNull(s.captured_at) || nowIso;
+      const capMs = Date.parse(capIso);
+      if (Number.isNaN(capMs) || capMs >= koMs) continue; // Tuyệt đối không nhận lát cắt sau giờ đá
+
+      const market = String(s.market || '').trim().toUpperCase();
+      const side = String(s.side || '').trim().toUpperCase();
+      if (!market || !side) continue;
+
+      const numOrNull = (v: unknown) => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+
+      cleanSnapshots.push({
+        fixture_id: fid,
+        captured_at: capIso,
+        mins_to_ko: Math.max(1, Math.floor((koMs - capMs) / 60000)),
+        market,
+        line: numOrNull(s.line),
+        side,
+        bf_price: numOrNull(s.bf_price),
+        pin_price: numOrNull(s.pin_price),
+        cum_vol: Number(s.cum_vol) || 0,
+        delta_vol: Number(s.delta_vol) || 0,
+        delta_price: numOrNull(s.delta_price),
+        flow_type: String(s.flow_type || 'NEUTRAL').trim().toUpperCase(),
+        is_anomaly: Boolean(s.is_anomaly),
+      });
+      addedCountByFix.set(fid, (addedCountByFix.get(fid) || 0) + 1);
+    }
+
+    for (const f of cleanFixtures) {
+      const fid = String(f.fixture_id);
+      f.snapshot_count = (prevCountMap.get(fid) || 0) + (addedCountByFix.get(fid) || 0);
+      f.has_anomaly = Boolean(f.has_anomaly) || Boolean(prevAnomalyMap.get(fid));
+    }
+
+    let fixturesUpserted = 0;
+    for (let i = 0; i < cleanFixtures.length; i += 50) {
+      const chunk = cleanFixtures.slice(i, i + 50);
+      const { error } = await supabase
+        .from('soccer_fixtures')
+        .upsert(chunk, { onConflict: 'fixture_id' });
+      if (error) {
+        return NextResponse.json(
+          { ok: false, stage: 'soccer_fixtures', error: error.message },
+          { status: 500 }
+        );
+      }
+      fixturesUpserted += chunk.length;
+    }
+
+    let snapshotsInserted = 0;
+    for (let i = 0; i < cleanSnapshots.length; i += 100) {
+      const chunk = cleanSnapshots.slice(i, i + 100);
+      const { error } = await supabase.from('soccer_bf_snapshots').insert(chunk);
+      if (error) {
+        return NextResponse.json(
+          { ok: false, stage: 'soccer_bf_snapshots', error: error.message },
+          { status: 500 }
+        );
+      }
+      snapshotsInserted += chunk.length;
+    }
+
+    return NextResponse.json({
+      ok: true,
+      action: 'soccer_phase1',
+      fixtures_upserted: fixturesUpserted,
+      snapshots_inserted: snapshotsInserted,
+      synced_at: nowIso,
+    });
+  }
+
   // Chế độ chính: upsert matches + book_maps (có đóng băng Snapshot Trước trận)
   const rawMatches = Array.isArray(body.matches) ? body.matches : [];
   const rawBookMaps = Array.isArray(body.book_maps) ? body.book_maps : [];

@@ -393,6 +393,12 @@ export function AdminSimConsole() {
           </div>
           <div className="flex items-center gap-2 text-xs">
             <Link
+              href="/admin/soccer-audit"
+              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 hover:border-amber-400 text-amber-300"
+            >
+              Pha 1 Bóng đá
+            </Link>
+            <Link
               href="/admin/soccer"
               className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-slate-500 text-slate-300"
             >
