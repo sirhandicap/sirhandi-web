@@ -383,8 +383,8 @@ def main() -> int:
     parser.add_argument("--sports", default="", help="Comma-separated sports filter (default: NBA,NFL).")
     parser.add_argument("--t120-min", type=int, default=env_int("T120_WINDOW_MIN", 105))
     parser.add_argument("--t120-max", type=int, default=env_int("T120_WINDOW_MAX", 132))
-    parser.add_argument("--t25-min", type=int, default=env_int("T25_WINDOW_MIN", 15))
-    parser.add_argument("--t25-max", type=int, default=env_int("T25_WINDOW_MAX", 32))
+    parser.add_argument("--t25-min", type=int, default=env_int("T25_WINDOW_MIN", 5))
+    parser.add_argument("--t25-max", type=int, default=env_int("T25_WINDOW_MAX", 40))
     parser.add_argument("--min-stake", type=float, default=float(env_str("MIN_STAKE_USD", "0") or 0))
     args = parser.parse_args()
 
