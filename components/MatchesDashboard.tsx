@@ -250,11 +250,6 @@ function extractCleanSoccerVipData(
   const t = (match.teaser_data || {}) as Record<string, unknown>;
   const v = match.vip_data;
   const sEval = v?.soccer_eval || null;
-  const soccerVip = isSoccer ? extractCleanSoccerVipData(match, homeFull, awayFull) : null;
-  const rawT = t as Record<string, unknown>;
-  const usWhaleTeam = !isSoccer && typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
-  const usWhaleUsd = !isSoccer && typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
-  const usWhaleOdds = !isSoccer && typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
 
   // 1) Over 2.5 FT suggestion ONLY when triggered by Over 2.5 rules (and not rejected by sEval)
   const explicitFail =
@@ -874,6 +869,11 @@ function MatchCard({
   const refSignalLabel = translateSoccerSignal(lang, refLabelsRaw);
 
   const sEval = v?.soccer_eval || null;
+  const soccerVip = isSoccer ? extractCleanSoccerVipData(match, homeFull, awayFull) : null;
+  const rawT = t as Record<string, unknown>;
+  const usWhaleTeam = !isSoccer && typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
+  const usWhaleUsd = !isSoccer && typeof rawT.whale_usd === 'number' && Number.isFinite(rawT.whale_usd) ? rawT.whale_usd : 0;
+  const usWhaleOdds = !isSoccer && typeof rawT.whale_odds === 'number' && Number.isFinite(rawT.whale_odds) ? rawT.whale_odds : null;
 
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-800/90 bg-panel/95 transition hover:border-slate-700">
