@@ -1,6 +1,16 @@
 """
-Pillow PNG renderer for Sir Handicap Telegram VIP Snapshot Cards (Vietnamese).
-Visual layout & plain-language rules mirror lib/exportCard.ts (v3.0.7) 1:1.
+Pillow PNG renderer for Sir Handicap Telegram VIP Snapshot Cards (Vietnamese, v2.1 Final).
+- Fixed Home-top -> Away-bottom 4x4 axis (never flips when favorite switches between T-120 and T-20).
+- Unified 1 anchor line across header move pill, top 2-force boxes, 4x4 grid, and Section 2.
+- Top 2-force boxes: "PHE CHỊ CÁI" vs "PHE NGƯỜI CHƠI" (no parenthetical subtitles),
+  each split into 2 independent rows (Chấp / Tổng).
+  - RED warning tone for negative alerts ("Chịu rủi ro", "Tránh Xỉu [mốc]" / "Tránh Tài [mốc]").
+  - House Total row ALWAYS blank badge.
+- Removes redundant Best/Worst boxes above 4x4 grid (keeps CHỊ CÁI THÍCH / CHỊ CÁI SỢ inside grid).
+- Section 2 ("2. TỔNG QUAN THỊ TRƯỜNG LỆNH"):
+  - "THỊ TRƯỜNG CHUNG": 3 balanced dual-force bars (Chấp / Tổng / ML, 100% pure Playbook, NO juice cue).
+  - "NHỊP TIỀN LỚN": 1 balanced dual-force bar (Chấp / ML ONLY — Total bar removed) + liquidity progression.
+- Optional Section 3 ("3. DẤU VẾT LỆNH LỚN") at bottom ONLY when whale_usd >= $5,000.
 """
 from __future__ import annotations
 
@@ -15,6 +25,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageFont
 
 from rules import (
+    evaluate_money_flow_rules,
     format_team_full,
     format_team_short,
     parse_line_num,
@@ -25,17 +36,15 @@ from rules import (
 DOMAIN_TEXT = "sirhandi-web.vercel.app"
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
-# Font discovery (prefers true Bold + Regular Noto Sans / DejaVu / Liberation on Ubuntu)
 _FONT_CACHE: Dict[Tuple[int, bool], Tuple[ImageFont.FreeTypeFont, bool]] = {}
-_RESOLVED_FONTS: Optional[Tuple[str, str, bool]] = None  # (regular_path, bold_path, needs_faux_bold)
+_RESOLVED_FONTS: Optional[Tuple[str, str, bool]] = None
 
 
 def _font_has_required_glyphs(font_path: str) -> bool:
-    """Verify font supports BOTH Vietnamese diacritics AND math symbols (≤, ≥, ·)."""
     try:
         f = ImageFont.truetype(font_path, 20)
-        bad_mask = list(f.getmask("￾"))
-        for ch in ("≤", "≥", "·", "ế", "ự", "Đ"):
+        bad_mask = list(f.getmask("\ufffd"))
+        for ch in ("≤", "≥", "·", "→", "ế", "ự", "Đ"):
             m = f.getmask(ch)
             if m.size[0] == 0 or list(m) == bad_mask:
                 return False
@@ -50,19 +59,16 @@ def _discover_fonts() -> Tuple[str, str, bool]:
         return _RESOLVED_FONTS
 
     candidates = [
-        # Lato (modern geometric sans, true Bold+Regular, full Vietnamese + ≤≥)
-        (
-            "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
-            "/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
-            False,
-        ),
-        # DejaVu Sans (universal Linux fallback, true Bold+Regular, full Vietnamese + ≤≥)
         (
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             False,
         ),
-        # Google Sans fallback
+        (
+            "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
+            False,
+        ),
         (
             "/usr/share/fonts/GoogleSans-Regular.ttf",
             "/usr/share/fonts/GoogleSans-Regular.ttf",
@@ -75,7 +81,6 @@ def _discover_fonts() -> Tuple[str, str, bool]:
                 _RESOLVED_FONTS = (reg, bold, faux)
                 return _RESOLVED_FONTS
 
-    # Last-resort scan verifying glyph support
     for root in ("/usr/share/fonts", "/System/Library/Fonts"):
         if not os.path.isdir(root):
             continue
@@ -86,7 +91,7 @@ def _discover_fonts() -> Tuple[str, str, bool]:
                     _RESOLVED_FONTS = (p, p, True)
                     return _RESOLVED_FONTS
 
-    raise RuntimeError("No TrueType font with Vietnamese + ≤≥ glyphs found. Install fonts-lato and fonts-dejavu-core.")
+    raise RuntimeError("No TrueType font with Vietnamese + ≤≥→ glyphs found.")
 
 
 def get_font(size: int, bold: bool = False) -> Tuple[ImageFont.FreeTypeFont, bool]:
@@ -138,34 +143,74 @@ def fit_text(
     return (txt if trimmed == txt else trimmed.rstrip() + "…"), min_size
 
 
-def wrap_two_lines(
-    draw: ImageDraw.ImageDraw, txt: str, max_width: float, size: int, bold: bool = False
-) -> List[str]:
-    if text_width(draw, txt, size, bold) <= max_width:
-        return [txt]
-    if " · " in txt:
-        a, b = txt.split(" · ", 1)
-        if text_width(draw, a, size, bold) <= max_width and text_width(draw, b, size, bold) <= max_width:
-            return [a, b]
-    words = txt.split(" ")
-    if len(words) <= 1:
-        t, _ = fit_text(draw, txt, max_width, size, max(12, size - 3), bold)
-        return [t]
-    line1 = ""
-    idx = 0
-    while idx < len(words):
-        cand = f"{line1} {words[idx]}" if line1 else words[idx]
-        if text_width(draw, cand, size, bold) <= max_width:
-            line1 = cand
-            idx += 1
-        else:
-            break
-    if not line1:
-        line1 = words[0]
-        idx = 1
-    rest = " ".join(words[idx:])
-    line2, _ = fit_text(draw, rest, max_width, size, size, bold)
-    return [line1, line2]
+def draw_pill_left(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    txt: str,
+    size: int,
+    fg: Tuple[int, int, int],
+    bg: Tuple[int, int, int, int],
+    border: Tuple[int, int, int, int],
+    px: int = 10,
+    h: int = 24,
+    r: int = 6,
+) -> float:
+    w = text_width(draw, txt, size, True) + px * 2
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=r, fill=bg, outline=border, width=1)
+    draw_text(draw, (x + w / 2, y + h / 2), txt, size, fg, bold=True, anchor="mm")
+    return w
+
+
+def draw_pill_right(
+    draw: ImageDraw.ImageDraw,
+    right_x: float,
+    y: float,
+    txt: str,
+    size: int,
+    fg: Tuple[int, int, int],
+    bg: Tuple[int, int, int, int],
+    border: Tuple[int, int, int, int],
+    px: int = 10,
+    h: int = 24,
+    r: int = 6,
+) -> float:
+    w = text_width(draw, txt, size, True) + px * 2
+    draw_pill_left(draw, right_x - w, y, txt, size, fg, bg, border, px=px, h=h, r=r)
+    return w
+
+
+def draw_dual_force_bar(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    w: float,
+    h: int,
+    left_pct: Optional[float],
+    left_col: Tuple[int, int, int, int] = (56, 189, 248, 255),
+    right_col: Tuple[int, int, int, int] = (245, 158, 11, 255),
+) -> None:
+    """Balanced 2-force tug-of-war bar with center 50% tick and clean split gap."""
+    gap = 4.0
+    pct = 50.0 if left_pct is None else max(4.0, min(96.0, float(left_pct)))
+    avail = max(20.0, w - gap)
+    lw = max(float(h), avail * pct / 100.0)
+    rw = max(float(h), avail - lw)
+    if lw + rw + gap > w:
+        lw = w - gap - rw
+
+    r_rad = h // 2
+    draw.rounded_rectangle([x, y, x + lw, y + h], radius=r_rad, fill=left_col)
+    if lw > h:
+        draw.rectangle([x + lw - r_rad, y, x + lw, y + h], fill=left_col)
+
+    rx0 = x + lw + gap
+    draw.rounded_rectangle([rx0, y, x + w, y + h], radius=r_rad, fill=right_col)
+    if rw > h:
+        draw.rectangle([rx0, y, rx0 + r_rad, y + h], fill=right_col)
+
+    mid_x = x + w / 2.0
+    draw.line([(mid_x, y - 3), (mid_x, y + h + 3)], fill=(100, 116, 139, 255), width=1)
 
 
 # ==================== MONEY & LINE FORMATTING ====================
@@ -178,9 +223,7 @@ def round_display_money(val: float) -> int:
         return sign * int(round(av))
     if av < 1_000_000:
         k = int(round(av / 1000.0))
-        if k >= 1000:
-            return sign * 1_000_000
-        return sign * k * 1000
+        return sign * (1_000_000 if k >= 1000 else k * 1000)
     return sign * int(round((av / 1_000_000.0) * 10.0)) * 100_000
 
 
@@ -196,6 +239,15 @@ def fmt_money_unsigned(val: float) -> str:
     if m.endswith(".0"):
         m = m[:-2]
     return f"${m}M"
+
+
+def fmt_money_chain_item(val: float) -> str:
+    av = abs(float(val))
+    if av < 1000:
+        return f"${int(round(av))}"
+    if av < 1_000_000:
+        return f"${int(round(av / 1000.0))}K"
+    return f"${av / 1_000_000.0:.2f}M"
 
 
 def fmt_money_signed(val: float) -> str:
@@ -231,6 +283,8 @@ def fmt_plain_margin_vi(team_short: str, line: float, compact: bool = False) -> 
             n = math.ceil(abs(line))
             return f"{team_short} thắng {n}+" if compact else f"{team_short} thắng từ {n} điểm"
         n = math.floor(abs(line))
+        if n == 0:
+            return f"{team_short} thắng"
         return f"{team_short} không thua quá {n}" if compact else f"{team_short} không thua quá {n} điểm"
     if abs(line) < 1e-9:
         return f"{team_short} thắng"
@@ -271,36 +325,8 @@ def parse_iso_dt(iso: Optional[str]) -> Optional[datetime]:
         return None
 
 
-
-def fmt_money_flow_pace_vi(
-    sport: str, kickoff_iso: Optional[str], updated_iso: Optional[str]
-) -> str:
-    """Ước lượng lượng tiền vào trận cộng dồn theo mốc T-x (chỉ áp dụng cho NBA & NFL trước giờ bóng lăn)."""
-    if str(sport or "").upper() not in ("NBA", "NFL"):
-        return ""
-    ko = parse_iso_dt(kickoff_iso)
-    if not ko:
-        return ""
-    ref = parse_iso_dt(updated_iso) or datetime.now(VN_TZ)
-    mins_to_ko = (ko - ref).total_seconds() / 60.0
-    if mins_to_ko <= 0:
-        return ""
-    if mins_to_ko > 70:
-        return "Tiền vào ~5-25% (giai đoạn sớm)"
-    if mins_to_ko > 40:
-        return "Tiền vào ~25-45% (chờ chốt đội hình)"
-    if mins_to_ko > 25:
-        return "Tiền vào ~45-70% (nhịp tiền sau lineups)"
-    if mins_to_ko > 15:
-        return "Tiền vào ~70-90% (gần chốt)"
-    return "Tiền vào ~90-100% (sát giờ đá)"
-
-
-def fmt_time_line_vi(
-    sport_label: str,
-    kickoff_iso: Optional[str],
-    updated_iso: Optional[str],
-    sport_code: str = "",
+def fmt_time_line_compact_vi(
+    sport_label: str, kickoff_iso: Optional[str], updated_iso: Optional[str]
 ) -> str:
     segs = [sport_label]
     ko = parse_iso_dt(kickoff_iso)
@@ -311,158 +337,8 @@ def fmt_time_line_vi(
         segs.append(f"{k_vn.strftime('%H:%M')} giờ VN")
     if upd:
         u_vn = upd.astimezone(VN_TZ)
-        segs.append(f"Cập nhật {u_vn.strftime('%H:%M')}")
-    pace = fmt_money_flow_pace_vi(sport_code, kickoff_iso, updated_iso) if sport_code else ""
-    if pace:
-        segs.append(pace)
+        segs.append(f"Chốt {u_vn.strftime('%H:%M')}")
     return " · ".join(segs)
-
-
-def _resolve_team_short_from_text(sport: str, raw_team: str, home_code: str, away_code: str) -> str:
-    clean = raw_team.strip()
-    if not clean:
-        return ""
-    low = clean.lower()
-    h_full = format_team_full(sport, home_code)
-    h_short = format_team_short(sport, home_code)
-    a_full = format_team_full(sport, away_code)
-    a_short = format_team_short(sport, away_code)
-    if low in (home_code.lower(), h_full.lower(), h_short.lower()) or low in h_full.lower():
-        return h_short
-    if low in (away_code.lower(), a_full.lower(), a_short.lower()) or low in a_full.lower():
-        return a_short
-    return format_team_short(sport, clean)
-
-
-def build_house_needs_line_vi(match: Dict[str, Any], summary: Dict[str, Any], sport: str) -> str:
-    raw_needs = sanitize_bookmaker_names(summary.get("vegas_needs") or "")
-    out: List[str] = []
-    if sport == "SOCCER":
-        h_short = format_team_short("SOCCER", match.get("home_team"))
-        a_short = format_team_short("SOCCER", match.get("away_team"))
-        if raw_needs:
-            for p in [x.strip() for x in raw_needs.split("|") if x.strip()]:
-                tm = re.search(r"(?:Under|Xỉu|Over|Tài)\s*(\d+(?:\.\d+)?)", p, re.I)
-                if tm:
-                    is_low = bool(re.match(r"^(?:Under|Xỉu)", tm.group(0), re.I))
-                    out.append(f"Tổng {fmt_plain_total_bound('LOW' if is_low else 'HIGH', float(tm.group(1)))}")
-                    continue
-                cleaned = re.sub(r"^(?:1X2|Result|Kết quả|赛果)\s*:\s*", "", p, flags=re.I)
-                cleaned = re.sub(r"\b(?:Chủ|Home)\b", f"{h_short} thắng", cleaned, flags=re.I)
-                cleaned = re.sub(r"\b(?:Khách|Away)\b", f"{a_short} thắng", cleaned, flags=re.I)
-                cleaned = re.sub(r"\b(?:Hòa|Draw)\b", "Hòa", cleaned, flags=re.I)
-                cleaned = re.sub(r"\((?:H|A|X)\)", "", cleaned, flags=re.I)
-                cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-                if cleaned:
-                    out.append(cleaned)
-        return " · ".join(out)
-
-    if raw_needs:
-        sm = re.search(r"(?:Spd|Spread)\s*:\s*([^|]+)", raw_needs, re.I)
-        if sm:
-            seg = sm.group(1).strip()
-            if re.match(r"^(?:Cân bằng|Balanced)$", seg, re.I):
-                out.append("Cân bằng")
-            elif not re.match(r"^(?:None|Không có)$", seg, re.I):
-                m = re.match(r"^(.+?)\s*([+-]?\d+(?:\.\d+)?)\s*$", seg)
-                if m:
-                    t_short = _resolve_team_short_from_text(
-                        sport, m.group(1), str(match.get("home_team") or ""), str(match.get("away_team") or "")
-                    )
-                    line = float(m.group(2))
-                    if t_short:
-                        out.append(fmt_plain_margin_vi(t_short, line, compact=True))
-
-        tm = re.search(r"(?:Tot|Total)\s*:\s*([^|]+)", raw_needs, re.I)
-        if tm:
-            seg = tm.group(1).strip()
-            m2 = re.search(r"(Under|Xỉu|Over|Tài)\s*(\d+(?:\.\d+)?)", seg, re.I)
-            if m2:
-                is_low = bool(re.match(r"^(?:Under|Xỉu)$", m2.group(1), re.I))
-                out.append(f"Tổng {fmt_plain_total_bound('LOW' if is_low else 'HIGH', float(m2.group(2)))}")
-
-    return " · ".join(out)
-
-
-def _build_us_row_spec_vi(row_key: str, raw_range: Any, fav_short: str, dog_short: str) -> Dict[str, Any]:
-    rng = norm_margin_range(raw_range)
-    if row_key == "DOG_WIN" or re.match(r"^Win$", rng, re.I):
-        return {
-            "line1": f"{dog_short} thắng",
-            "line2": "mọi cách biệt",
-            "line2_muted": True,
-            "inline_desc": f"{dog_short} thắng mọi cách biệt",
-        }
-    pm = re.match(r"^(\d+)\+$", rng)
-    if pm or row_key == "FAV_BLOWOUT":
-        n = pm.group(1) if pm else (re.sub(r"\D", "", rng) or "10")
-        return {
-            "line1": f"{fav_short} thắng {n}+",
-            "line2": None,
-            "line2_muted": False,
-            "inline_desc": f"{fav_short} thắng từ {n} điểm",
-        }
-    return {
-        "line1": f"{fav_short} thắng {rng}",
-        "line2": None,
-        "line2_muted": False,
-        "inline_desc": f"{fav_short} thắng {rng} điểm",
-    }
-
-
-def _parse_col_bounds(rng: str) -> Optional[Tuple[Optional[int], Optional[int]]]:
-    s = norm_col_range(rng)
-    m = re.match(r"^≤(\d+)$", s)
-    if m:
-        return (None, int(m.group(1)))
-    m = re.match(r"^≥(\d+)$", s)
-    if m:
-        return (int(m.group(1)), None)
-    m = re.match(r"^(\d+)-(\d+)$", s)
-    if m:
-        return (int(m.group(1)), int(m.group(2)))
-    return None
-
-
-def _merge_contiguous_ranges(col_ranges: List[str], col_indices: List[int]) -> Optional[str]:
-    if not col_indices:
-        return None
-    if len(col_indices) == 1:
-        return norm_col_range(col_ranges[col_indices[0]])
-    s = sorted(col_indices)
-    for k in range(1, len(s)):
-        if s[k] != s[k - 1] + 1:
-            return None
-    first = _parse_col_bounds(col_ranges[s[0]])
-    last = _parse_col_bounds(col_ranges[s[-1]])
-    if not first or not last:
-        return None
-    if first[0] is None and last[1] is not None:
-        return f"≤{last[1]}"
-    if first[0] is not None and last[1] is None:
-        return f"≥{first[0]}"
-    if first[0] is not None and last[1] is not None:
-        return f"{first[0]}-{last[1]}"
-    return ""
-
-
-def _build_extreme_desc_vi(
-    matched: List[Tuple[int, int]], row_specs: List[Dict[str, Any]], col_ranges: List[str]
-) -> str:
-    if not matched:
-        return ""
-    r0 = matched[0][0]
-    same_row = all(r == r0 for r, _ in matched)
-    cset = sorted(set(c for _, c in matched))
-    merged = _merge_contiguous_ranges(col_ranges, cset) if (same_row and len(cset) > 1) else None
-    chosen_r = r0
-    if merged is None:
-        chosen_r = matched[0][0]
-        merged = norm_col_range(col_ranges[matched[0][1]]) if col_ranges[matched[0][1]] else ""
-    rdesc = row_specs[chosen_r]["inline_desc"]
-    if not merged:
-        return rdesc
-    return f"{rdesc} · Tổng {merged}" if rdesc else f"Tổng {merged}"
 
 
 # ==================== PALETTES ====================
@@ -470,8 +346,8 @@ def _box_palette(val: Optional[float]) -> Tuple[Tuple[int, int, int, int], Tuple
     if val is None or round_display_money(val) == 0:
         return ((30, 37, 51, 255), (71, 85, 105, 255), (203, 213, 225), (203, 213, 225))
     if val > 0:
-        return ((14, 40, 32, 255), (34, 197, 94, 255), (74, 222, 128), (187, 247, 208))
-    return ((46, 19, 27, 255), (239, 68, 68, 255), (248, 113, 113), (254, 202, 202))
+        return ((14, 40, 32, 255), (22, 163, 74, 255), (74, 222, 128), (187, 247, 208))
+    return ((46, 19, 27, 255), (220, 38, 38, 255), (248, 113, 113), (254, 202, 202))
 
 
 def _heat_fill(val: Optional[float], max_abs: float) -> Tuple[int, int, int, int]:
@@ -482,27 +358,83 @@ def _heat_fill(val: Optional[float], max_abs: float) -> Tuple[int, int, int, int
         return (42, 50, 65, 255)
     ratio = min(1.0, abs(r) / max_abs) if max_abs > 0 else 1.0
     if r > 0:
-        a = 0.30 + 0.50 * ratio
-        return (int(8 * (1 - a) + 22 * a), int(12 * (1 - a) + 163 * a), int(21 * (1 - a) + 74 * a), 255)
+        a = 0.30 + 0.52 * ratio
+        return (int(12 * (1 - a) + 22 * a), int(18 * (1 - a) + 163 * a), int(30 * (1 - a) + 74 * a), 255)
     a = 0.36 + 0.48 * ratio
-    return (int(8 * (1 - a) + 195 * a), int(12 * (1 - a) + 32 * a), int(21 * (1 - a) + 42 * a), 255)
+    return (int(12 * (1 - a) + 195 * a), int(18 * (1 - a) + 32 * a), int(30 * (1 - a) + 42 * a), 255)
 
 
 def _paste_rounded_logo(canvas: Image.Image, logo_path: Optional[str], xy: Tuple[int, int], size: int, radius: int) -> None:
-    if not logo_path or not os.path.exists(logo_path):
-        return
-    try:
-        lg = Image.open(logo_path).convert("RGBA").resize((size, size), Image.LANCZOS)
-        mask = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, size, size], radius=radius, fill=255)
-        rounded = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        rounded.paste(lg, (0, 0), mask)
-        canvas.paste(rounded, xy, rounded)
-    except Exception:
-        pass
+    if logo_path and os.path.exists(logo_path):
+        try:
+            lg = Image.open(logo_path).convert("RGBA").resize((size, size), Image.LANCZOS)
+            mask = Image.new("L", (size, size), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, size, size], radius=radius, fill=255)
+            rounded = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            rounded.paste(lg, (0, 0), mask)
+            canvas.paste(rounded, xy, rounded)
+            return
+        except Exception:
+            pass
+    # Minimal gold emblem fallback if logo asset missing
+    d = ImageDraw.Draw(canvas)
+    x, y = xy
+    d.rounded_rectangle([x, y, x + size, y + size], radius=radius, fill=(29, 25, 16, 255), outline=(212, 175, 55, 255), width=2)
+    draw_text(d, (x + size / 2, y + size / 2), "SH", 22, (238, 210, 120), bold=True, anchor="mm")
 
 
-# ==================== MAIN RENDERER ====================
+def _build_home_top_grid4(
+    grid4: Dict[str, Any], home_raw: str, home_short: str, away_short: str
+) -> Tuple[List[Dict[str, Any]], List[str], List[List[Dict[str, Any]]], bool, str, str]:
+    """Always order 4x4 rows Home-on-top -> Away-at-bottom so T-120 & T-20 never flip."""
+    fav_code = str(grid4.get("fav_team") or home_raw)
+    fav_is_home = fav_code.strip().upper() == home_raw.strip().upper()
+    fav_s = home_short if fav_is_home else away_short
+    dog_s = away_short if fav_is_home else home_short
+
+    g4_rows = grid4.get("rows") or []
+    g4_cols = grid4.get("cols") or []
+    g4_cells = grid4.get("cells") or []
+
+    parsed_rows: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    for i, r in enumerate(g4_rows):
+        rk = str(r.get("key") or "")
+        rng = norm_margin_range(r.get("range"))
+        if rk == "DOG_WIN" or re.match(r"^Win$", rng, re.I):
+            rspec = {
+                "line1": f"{dog_s} thắng",
+                "line2": ("Chủ" if not fav_is_home else "Khách") + " · mọi cách biệt",
+            }
+        elif rk == "FAV_BLOWOUT" or rng.endswith("+"):
+            digits_only = re.sub(r"\D", "", rng) or "10"
+            n_str = rng if rng.endswith("+") else f"{digits_only}+"
+            rspec = {
+                "line1": f"{fav_s} thắng {n_str}",
+                "line2": ("Chủ" if fav_is_home else "Khách") + " · cách biệt sâu",
+            }
+        else:
+            rspec = {"line1": f"{fav_s} thắng {rng}", "line2": None}
+
+        row_cells = []
+        for j in range(len(g4_cols)):
+            cell = g4_cells[i][j] if (i < len(g4_cells) and j < len(g4_cells[i])) else None
+            if not cell or not cell.get("valid") or cell.get("ev_pl") is None:
+                row_cells.append({"valid": False, "disp": None, "txt": ""})
+            else:
+                v = float(cell["ev_pl"])
+                row_cells.append({"valid": True, "disp": round_display_money(v), "txt": fmt_money_signed(v)})
+        parsed_rows.append((rspec, row_cells))
+
+    # Home is FAV -> already [Home blowout, Home cov, Home win no cov, Away win]
+    # Home is DOG -> reverse to [Home win, Away win no cov, Away cov, Away blowout]
+    ordered = parsed_rows if fav_is_home else list(reversed(parsed_rows))
+    row_specs = [p[0] for p in ordered]
+    norm_cells = [p[1] for p in ordered]
+    col_ranges = [norm_col_range(c.get("range")) for c in g4_cols]
+    return row_specs, col_ranges, norm_cells, fav_is_home, fav_s, dog_s
+
+
+# ==================== MAIN RENDERER (v2.1 FINAL) ====================
 def render_vip_card_vi(
     match: Dict[str, Any],
     book_map: Dict[str, Any],
@@ -512,8 +444,8 @@ def render_vip_card_vi(
     has_model_card: bool = False,
 ) -> Tuple[bytes, Dict[str, Any]]:
     """
-    Renders a Vietnamese VIP Snapshot PNG card.
-    Returns (png_bytes, meta_dict) where meta_dict holds safe summary info for Telegram caption.
+    Renders the finalized Vietnamese VIP Snapshot PNG card (v2.1 Final).
+    Returns (png_bytes, meta_dict).
     """
     sport = str(book_map.get("sport") or match.get("sport") or "").upper()
     is_soccer = sport == "SOCCER"
@@ -544,40 +476,34 @@ def render_vip_card_vi(
     home_short = format_team_short(sport, home_raw)
     away_short = format_team_short(sport, away_raw)
 
+    teaser = match.get("teaser_data") or {}
+    vip = match.get("vip_data") or {}
+
     grid4 = active_m2d.get("grid_4x4") if not is_soccer else None
-    dyn = (active_m2d.get("dynamic") or (active_m2d if active_m2d.get("rows") else None)) if not is_soccer else None
 
     row_specs: List[Dict[str, Any]] = []
     col_ranges: List[str] = []
     norm_cells: List[List[Dict[str, Any]]] = []
     total_boxes: List[Tuple[str, float]] = []
     bottom_bars: List[Tuple[str, float]] = []
+    house_want_sp_side = "EVEN"
+    house_sp_text = ""
+    house_tot_text = ""
+    anchor_sp_home: Optional[float] = None
+    anchor_tot: Optional[float] = None
 
     if not is_soccer and isinstance(grid4, dict) and grid4.get("rows") and grid4.get("cols"):
-        fav_code = str(grid4.get("fav_team") or home_raw)
-        dog_code = str(grid4.get("dog_team") or (away_raw if fav_code == home_raw else home_raw))
-        fav_short = format_team_short(sport, fav_code)
-        dog_short = format_team_short(sport, dog_code)
-
-        g4_rows = grid4["rows"]
-        g4_cols = grid4["cols"]
-        g4_cells = grid4.get("cells") or []
-
-        row_specs = [_build_us_row_spec_vi(str(r.get("key") or ""), r.get("range"), fav_short, dog_short) for r in g4_rows]
-        col_ranges = [norm_col_range(c.get("range")) for c in g4_cols]
-        for i in range(len(g4_rows)):
-            row_out = []
-            for j in range(len(g4_cols)):
-                cell = g4_cells[i][j] if (i < len(g4_cells) and j < len(g4_cells[i])) else None
-                if not cell or not cell.get("valid") or cell.get("ev_pl") is None:
-                    row_out.append({"valid": False, "disp": None, "txt": ""})
-                else:
-                    v = float(cell["ev_pl"])
-                    row_out.append({"valid": True, "disp": round_display_money(v), "txt": fmt_money_signed(v)})
-            norm_cells.append(row_out)
+        row_specs, col_ranges, norm_cells, fav_is_home, fav_s, dog_s = _build_home_top_grid4(
+            grid4, home_raw, home_short, away_short
+        )
+        f_spd = parse_line_num(grid4.get("fav_spread"))
+        t_line = parse_line_num(grid4.get("total_line"))
+        if f_spd is not None:
+            anchor_sp_home = f_spd if fav_is_home else -f_spd
+        if t_line is not None:
+            anchor_tot = t_line
 
         margs = grid4.get("marginals") or {}
-        t_line = parse_line_num(grid4.get("total_line"))
         if t_line is not None and isinstance(margs.get("under"), dict) and isinstance(margs.get("over"), dict):
             u_ev = margs["under"].get("ev_pl")
             o_ev = margs["over"].get("ev_pl")
@@ -586,167 +512,96 @@ def render_vip_card_vi(
                     (fmt_plain_total_bound("LOW", t_line), float(u_ev)),
                     (fmt_plain_total_bound("HIGH", t_line), float(o_ev)),
                 ]
+                house_tot_text = f"Tổng {fmt_plain_total_bound('LOW' if float(u_ev) >= float(o_ev) else 'HIGH', t_line)}"
 
-        f_spd = parse_line_num(grid4.get("fav_spread"))
         if f_spd is not None and isinstance(margs.get("fav_cover"), dict) and isinstance(margs.get("dog_cover"), dict):
             f_ev = margs["fav_cover"].get("ev_pl")
             d_ev = margs["dog_cover"].get("ev_pl")
             if f_ev is not None and d_ev is not None:
                 bottom_bars = [
-                    (fmt_plain_margin_vi(fav_short, f_spd, compact=False), float(f_ev)),
-                    (fmt_plain_margin_vi(dog_short, -f_spd, compact=False), float(d_ev)),
+                    (fmt_plain_margin_vi(fav_s, f_spd, compact=False), float(f_ev)),
+                    (fmt_plain_margin_vi(dog_s, -f_spd, compact=False), float(d_ev)),
                 ]
-
-    elif is_soccer and isinstance(active_m2d.get("pl"), dict):
-        pl = active_m2d["pl"]
-        ou = active_m2d.get("ou")
-        line = parse_line_num(active_m2d.get("line")) or 2.5
-        keys = ["H", "X", "A"]
-        row_specs = [
-            {"line1": f"{home_short} thắng", "line2": None, "line2_muted": False, "inline_desc": f"{home_short} thắng"},
-            {"line1": "Hòa", "line2": None, "line2_muted": False, "inline_desc": "Hòa"},
-            {"line1": f"{away_short} thắng", "line2": None, "line2_muted": False, "inline_desc": f"{away_short} thắng"},
-        ]
-        if isinstance(ou, dict) and ou.get("U") is not None and ou.get("O") is not None:
-            lb = fmt_plain_total_bound("LOW", line)
-            hb = fmt_plain_total_bound("HIGH", line)
-            col_ranges = [lb, hb]
-            for k in keys:
-                base_v = float(pl.get(k, 0))
-                v_u = base_v + float(ou["U"])
-                v_o = base_v + float(ou["O"])
-                norm_cells.append(
-                    [
-                        {"valid": True, "disp": round_display_money(v_u), "txt": fmt_money_signed(v_u)},
-                        {"valid": True, "disp": round_display_money(v_o), "txt": fmt_money_signed(v_o)},
-                    ]
-                )
-            total_boxes = [(lb, float(ou["U"])), (hb, float(ou["O"]))]
-            bottom_bars = [(row_specs[idx]["inline_desc"], float(pl.get(k, 0))) for idx, k in enumerate(keys)]
-        else:
-            col_ranges = [""]
-            for k in keys:
-                v = float(pl.get(k, 0))
-                norm_cells.append([{"valid": True, "disp": round_display_money(v), "txt": fmt_money_signed(v)}])
-
-    elif isinstance(dyn, dict) and dyn.get("rows") and dyn.get("cols") and dyn.get("cells"):
-        fav_code = str(dyn.get("fav_team") or home_raw)
-        dog_code = str(dyn.get("dog_team") or (away_raw if fav_code == home_raw else home_raw))
-        fav_short = format_team_short(sport, fav_code)
-        dog_short = format_team_short(sport, dog_code)
-        fav_line = parse_line_num(dyn.get("fav_spread"))
-
-        for r in dyn["rows"]:
-            rk = str(r.get("key") or "")
-            if rk == "FAV_COV" and fav_line is not None:
-                c = fmt_plain_margin_vi(fav_short, fav_line, compact=True)
-                row_specs.append({"line1": c, "line2": None, "line2_muted": False, "inline_desc": c})
-            elif rk == "DOG_COV" and fav_line is not None:
-                c = fmt_plain_margin_vi(dog_short, -fav_line, compact=True)
-                row_specs.append({"line1": c, "line2": None, "line2_muted": False, "inline_desc": c})
-            elif rk == "FAV_WIN_NO_COV" and fav_line is not None:
-                m_nc = max(1, math.floor(abs(fav_line)))
-                rng = "1" if m_nc == 1 else f"1-{m_nc}"
-                row_specs.append(_build_us_row_spec_vi(rk, rng, fav_short, dog_short))
-            elif rk == "DOG_WIN":
-                row_specs.append(_build_us_row_spec_vi(rk, "Win", fav_short, dog_short))
-            else:
-                fb = sanitize_bookmaker_names(r.get("short") or r.get("label") or "")
-                row_specs.append({"line1": fb, "line2": None, "line2_muted": False, "inline_desc": fb})
-
-        col_ranges = [norm_col_range(c.get("range")) for c in dyn["cols"]]
-        d_cells = dyn["cells"]
-        for i in range(len(dyn["rows"])):
-            row_out = []
-            for j in range(len(dyn["cols"])):
-                c = d_cells[i][j] if (i < len(d_cells) and j < len(d_cells[i])) else None
-                if not c or not c.get("valid") or c.get("ev_pl") is None:
-                    row_out.append({"valid": False, "disp": None, "txt": ""})
+                if float(f_ev) >= float(d_ev):
+                    house_want_sp_side = "HOME" if fav_is_home else "AWAY"
+                    house_sp_text = fmt_plain_margin_vi(fav_s, f_spd, compact=True)
                 else:
-                    v = float(c["ev_pl"])
-                    row_out.append({"valid": True, "disp": round_display_money(v), "txt": fmt_money_signed(v)})
-            norm_cells.append(row_out)
+                    house_want_sp_side = "AWAY" if fav_is_home else "HOME"
+                    house_sp_text = fmt_plain_margin_vi(dog_s, -f_spd, compact=True)
 
-    # Dream & Nightmare from rounded displayed values
+    # Fallback anchor lines from Playbook if grid4 missing
+    if anchor_sp_home is None:
+        anchor_sp_home = parse_line_num(summary.get("pb_spd_now") if summary.get("pb_spd_now") is not None else teaser.get("spd_now"))
+    if anchor_tot is None:
+        anchor_tot = parse_line_num(summary.get("pb_tot_now") if summary.get("pb_tot_now") is not None else teaser.get("tot_now"))
+
+    open_sp = parse_line_num(summary.get("pb_spd_open") if summary.get("pb_spd_open") is not None else teaser.get("spd_open"))
+    open_tot = parse_line_num(summary.get("pb_tot_open") if summary.get("pb_tot_open") is not None else teaser.get("tot_open"))
+
+    # Strictly separated Source A (Playbook) & Source B (Exchange Chấp/ML only)
+    has_v21_ex = summary.get("ex_spd_money_home_pct") is not None
+    pb_spd_bets = None if is_soccer else parse_pct_number(summary.get("spd_bets_home_pct") if summary.get("spd_bets_home_pct") is not None else vip.get("spd_bets_home"))
+    pb_spd_money = None if is_soccer else parse_pct_number(
+        (summary.get("spd_money_home_pct") if summary.get("spd_money_home_pct") is not None else vip.get("spd_money_home"))
+        if has_v21_ex
+        else (vip.get("spd_money_home") if vip.get("spd_money_home") is not None else summary.get("spd_money_home_pct"))
+    )
+    pb_tot_bets = None if is_soccer else parse_pct_number(summary.get("tot_bets_over_pct") if summary.get("tot_bets_over_pct") is not None else vip.get("tot_bets_over"))
+    pb_tot_money = None if is_soccer else parse_pct_number(
+        (summary.get("tot_money_over_pct") if summary.get("tot_money_over_pct") is not None else vip.get("tot_money_over"))
+        if has_v21_ex
+        else (vip.get("tot_money_over") if vip.get("tot_money_over") is not None else summary.get("tot_money_over_pct"))
+    )
+    pb_ml_bets = None if is_soccer else parse_pct_number(summary.get("ml_bets_home_pct"))
+    pb_ml_money = None if is_soccer else parse_pct_number(summary.get("ml_money_home_pct"))
+    ex_spd_money = None if is_soccer else parse_pct_number(
+        summary.get("ex_spd_money_home_pct") if has_v21_ex else summary.get("spd_money_home_pct")
+    )
+
+    # Always ensure v2.1 rules are evaluated with full separated inputs (even if caller passed legacy flow_direction)
+    v21_dir = flow_direction if (isinstance(flow_direction, dict) and isinstance(flow_direction.get("v21"), dict)) else None
+    if not is_soccer and v21_dir is None:
+        v21_dir = evaluate_money_flow_rules(
+            sport=sport,
+            spd_open=open_sp,
+            spd_now=anchor_sp_home,
+            tot_open=open_tot,
+            tot_now=anchor_tot,
+            spd_bets_home=pb_spd_bets,
+            spd_money_home=pb_spd_money,
+            tot_bets_over=pb_tot_bets,
+            tot_money_over=pb_tot_money,
+            spd_home_price=summary.get("spd_home_price"),
+            spd_away_price=summary.get("spd_away_price"),
+            over_price=summary.get("over_price"),
+            under_price=summary.get("under_price"),
+            ex_spd_money_home=ex_spd_money,
+            ex_house_sp_side=summary.get("ex_house_sp_side") or house_want_sp_side,
+            flag_repricing=bool(summary.get("flag_repricing")),
+            flag_news_flip=bool(summary.get("flag_news_flip")),
+            splits_age_h=summary.get("splits_age_h"),
+        )
+    v21 = (v21_dir or {}).get("v21") or {}
+
+    # Dream & Nightmare inside the 4x4 grid (NO redundant boxes above!)
     all_disp = [c["disp"] for r in norm_cells for c in r if c["valid"] and c["disp"] is not None]
     has_matrix = bool(all_disp) and len(col_ranges) > 0
     max_disp = max(all_disp) if all_disp else None
     min_disp = min(all_disp) if all_disp else None
     max_abs = max([1] + [abs(v) for v in all_disp])
-
-    dream_cells: List[Tuple[int, int]] = []
-    night_cells: List[Tuple[int, int]] = []
+    dream_set = set()
+    night_set = set()
     if max_disp is not None and min_disp is not None:
         for i, row in enumerate(norm_cells):
             for j, c in enumerate(row):
                 if not c["valid"] or c["disp"] is None:
                     continue
                 if c["disp"] == max_disp:
-                    dream_cells.append((i, j))
+                    dream_set.add((i, j))
                 if c["disp"] == min_disp and min_disp != max_disp:
-                    night_cells.append((i, j))
+                    night_set.add((i, j))
 
-    dream_desc = _build_extreme_desc_vi(dream_cells, row_specs, col_ranges)
-    night_desc = _build_extreme_desc_vi(night_cells, row_specs, col_ranges)
-
-    # Splits & Shark Money Pick
-    teaser = match.get("teaser_data") or {}
-    vip = match.get("vip_data") or {}
-    spd_bets = None if is_soccer else parse_pct_number(summary.get("spd_bets_home_pct") if summary.get("spd_bets_home_pct") is not None else vip.get("spd_bets_home"))
-    spd_money = None if is_soccer else parse_pct_number(summary.get("spd_money_home_pct") if summary.get("spd_money_home_pct") is not None else vip.get("spd_money_home"))
-    tot_bets = None if is_soccer else parse_pct_number(summary.get("tot_bets_over_pct") if summary.get("tot_bets_over_pct") is not None else vip.get("tot_bets_over"))
-    tot_money = None if is_soccer else parse_pct_number(summary.get("tot_money_over_pct") if summary.get("tot_money_over_pct") is not None else vip.get("tot_money_over"))
-    has_spd_split = spd_bets is not None or spd_money is not None
-    has_tot_split = tot_bets is not None or tot_money is not None
-
-    spd_now = parse_line_num(teaser.get("spd_now"))
-    tot_now = parse_line_num(teaser.get("tot_now"))
-    if spd_now is None and isinstance(grid4, dict) and grid4.get("fav_spread") is not None:
-        fs = parse_line_num(grid4.get("fav_spread"))
-        if fs is not None:
-            spd_now = fs if str(grid4.get("fav_team") or "").upper() == home_raw.upper() else -fs
-    if tot_now is None and isinstance(grid4, dict):
-        tot_now = parse_line_num(grid4.get("total_line"))
-
-    house_needs_line = build_house_needs_line_vi(match, summary, sport)
-
-    # Guardrail Xung đột 2 chiều Tài/Xỉu (Bắt đáy Tài / Chặn đỉnh Xỉu) — đồng bộ 100% với lib/moneyFlowRules.ts
-    tot_open = parse_line_num(teaser.get("tot_open"))
-    tot_delta = round(tot_now - tot_open, 2) if (tot_open is not None and tot_now is not None) else None
-    tot_gap_over = round(tot_money - tot_bets, 2) if (tot_money is not None and tot_bets is not None) else None
-    tot_conflict_code = str((flow_direction or {}).get("total_conflict_code") or "").strip().upper()
-    if not is_soccer and not tot_conflict_code and tot_delta is not None:
-        if tot_delta <= -2.5 and ((tot_money is not None and tot_money >= 70) or (tot_gap_over is not None and tot_gap_over >= 20)):
-            tot_conflict_code = "BUY_DIP_OVER"
-        elif tot_delta >= 2.5 and ((tot_money is not None and tot_money <= 30) or (tot_gap_over is not None and tot_gap_over <= -20)):
-            tot_conflict_code = "FADE_TOP_UNDER"
-
-    shark_parts: List[str] = []
-    if not is_soccer and (flow_direction or tot_conflict_code):
-        if flow_direction and flow_direction.get("spread_side"):
-            st = home_short if flow_direction["spread_side"] == "HOME" else away_short
-            if spd_now is not None:
-                l_side = spd_now if flow_direction["spread_side"] == "HOME" else -spd_now
-                shark_parts.append(fmt_plain_margin_vi(st, l_side, compact=True))
-            else:
-                shark_parts.append(st)
-        elif flow_direction and flow_direction.get("spread_strength") == "CONFLICT":
-            shark_parts.append("Cách biệt: Dòng tiền trái chiều")
-
-        if tot_conflict_code == "BUY_DIP_OVER":
-            shark_parts.append("Xung đột: Có tiền bắt đáy Tài")
-        elif tot_conflict_code == "FADE_TOP_UNDER":
-            shark_parts.append("Xung đột: Có tiền chặn đỉnh Xỉu")
-        elif flow_direction and flow_direction.get("total_side"):
-            if tot_now is not None:
-                b = fmt_plain_total_bound("LOW" if flow_direction["total_side"] == "UNDER" else "HIGH", tot_now)
-                shark_parts.append(f"Tổng {b}")
-            else:
-                shark_parts.append("Tổng Trên" if flow_direction["total_side"] == "OVER" else "Tổng Dưới")
-        elif flow_direction and flow_direction.get("total_strength") == "CONFLICT":
-            shark_parts.append("Tổng điểm: Dòng tiền trái chiều")
-
-    # Optional brand-hidden Large Order peak (Mẫu A — ẩn hoàn toàn tên sàn, chỉ hiện đội + số tiền + Decimal odds)
+    # Optional bottom Section 3: Large Whale Order (ONLY when present >= $5,000)
     whale_team_raw = str(teaser.get("whale_team") or summary.get("whale_team") or "").strip()
     whale_usd_raw = teaser.get("whale_usd") if teaser.get("whale_usd") is not None else summary.get("whale_usd")
     whale_odds_raw = teaser.get("whale_odds") if teaser.get("whale_odds") is not None else summary.get("whale_odds")
@@ -756,80 +611,184 @@ def render_vip_card_vi(
     except (TypeError, ValueError):
         w_usd = 0.0
     if not is_soccer and whale_team_raw and w_usd >= 5000:
-        w_team_disp = whale_team_raw
+        w_disp = whale_team_raw
         wt_low = whale_team_raw.lower()
         if wt_low in home_full.lower() or wt_low == home_raw.lower() or home_short.lower() in wt_low:
-            w_team_disp = home_short
+            w_disp = home_short
         elif wt_low in away_full.lower() or wt_low == away_raw.lower() or away_short.lower() in wt_low:
-            w_team_disp = away_short
-        w_usd_str = fmt_money_unsigned(w_usd)
-        w_odds_str = ""
+            w_disp = away_short
+        w_od_s = ""
         try:
             w_od = float(whale_odds_raw) if whale_odds_raw is not None else 0.0
             if 1.01 <= w_od <= 50.0:
-                w_odds_str = f" @{w_od:.2f}"
+                w_od_s = f" @ {w_od:.2f}"
         except (TypeError, ValueError):
             pass
-        whale_order_line = f"{w_team_disp} thắng · {w_usd_str}{w_odds_str}"
+        whale_order_line = f"{w_disp} thắng (ML) · {fmt_money_unsigned(w_usd)}{w_od_s}"
 
-    has_whale_order = bool(whale_order_line)
-    has_shark_pick = (not is_soccer) and ((flow_direction is not None) or has_whale_order or bool(tot_conflict_code))
-    has_shark_active = len(shark_parts) > 0
-    shark_line = " · ".join(shark_parts) if has_shark_active else "Cân bằng — chưa có tín hiệu lệch"
+    has_whale_sec = bool(whale_order_line)
+    has_pb_splits = (not is_soccer) and any(x is not None for x in (pb_spd_bets, pb_spd_money, pb_tot_bets, pb_tot_money))
+    has_ex_bar = (not is_soccer) and (ex_spd_money is not None)
+    has_sec2 = has_pb_splits or has_ex_bar
 
-    has_house_box = bool(house_needs_line)
-    has_top_compare = has_house_box or has_shark_pick
-    has_extremes = (max_disp is not None) and (min_disp is not None) and (len(night_cells) > 0)
-    has_total_boxes = len(total_boxes) == 2
-    has_bottom_bars = len(bottom_bars) >= 2
-    has_splits_sec = (not is_soccer) and (has_spd_split or has_tot_split)
+    # Build top 2 boxes items (PHE CHỊ CÁI & PHE NGƯỜI CHƠI — NO parentheticals!)
+    sp_house_badge = str(v21.get("sp_house_badge") or "NONE")
+    sp_pick_side = v21.get("sp_pick_side")
+    sp_pick_label = v21.get("sp_label")
+    tot_signal_code = str(v21.get("tot_signal_code") or "NONE")
+    tot_pick_side = v21.get("tot_pick_side")
+    tot_pick_label = v21.get("tot_label")
+
+    # Color tokens (RED for negative warnings!)
+    PILL_GREEN = ((187, 247, 208), (13, 46, 32, 255), (34, 197, 94, 255))
+    PILL_RED = ((254, 202, 202), (69, 15, 22, 255), (239, 68, 68, 255))
+    PILL_SKY = ((186, 230, 253), (12, 45, 72, 255), (2, 132, 199, 255))
+
+    ROW_GREEN = ((16, 42, 32, 255), (30, 107, 71, 255))
+    ROW_RED = ((56, 16, 23, 255), (185, 28, 28, 255))
+    ROW_SKY = ((13, 36, 58, 255), (29, 94, 142, 255))
+
+    if sp_house_badge == "LOI_THE":
+        house_sp_item = {
+            "text": house_sp_text or "—", "fg": (254, 243, 199), "bold": True,
+            "pill": ("Lợi thế", *PILL_GREEN), "row_style": ROW_GREEN,
+        }
+    elif sp_house_badge == "CHIU_RUI_RO":
+        house_sp_item = {
+            "text": house_sp_text or "—", "fg": (254, 226, 226), "bold": True,
+            "pill": ("Chịu rủi ro", *PILL_RED), "row_style": ROW_RED,
+        }
+    else:
+        house_sp_item = {
+            "text": house_sp_text or "—", "fg": (203, 213, 225), "bold": False,
+            "pill": None, "row_style": None,
+        }
+
+    house_tot_item = {
+        "text": house_tot_text or "—", "fg": (148, 163, 184), "bold": False,
+        "pill": None, "row_style": None,
+    }
+
+    if sp_pick_side in ("HOME", "AWAY"):
+        st = home_short if sp_pick_side == "HOME" else away_short
+        if anchor_sp_home is not None:
+            l_s = anchor_sp_home if sp_pick_side == "HOME" else -anchor_sp_home
+            sp_txt = fmt_plain_margin_vi(st, l_s, compact=True)
+        else:
+            sp_txt = st
+        player_sp_item = {
+            "text": sp_txt, "fg": (224, 242, 254), "bold": True,
+            "pill": (sp_pick_label or "Dòng tiền", *PILL_SKY), "row_style": ROW_SKY,
+        }
+    else:
+        player_sp_item = {
+            "text": "Chưa rõ hướng", "fg": (100, 116, 139), "bold": False,
+            "pill": None, "row_style": None,
+        }
+
+    tot_line_s = f" {anchor_tot:g}" if anchor_tot is not None else ""
+    if tot_signal_code == "DO_DAY_TAI" or tot_pick_side == "AVOID_UNDER":
+        player_tot_item = {
+            "text": f"Tránh Xỉu{tot_line_s}", "fg": (254, 226, 226), "bold": True,
+            "pill": (tot_pick_label or "Tiền lớn đỡ đáy", *PILL_RED), "row_style": ROW_RED,
+        }
+    elif tot_signal_code == "CHAN_DINH_XIU" or tot_pick_side == "AVOID_OVER":
+        player_tot_item = {
+            "text": f"Tránh Tài{tot_line_s}", "fg": (254, 226, 226), "bold": True,
+            "pill": (tot_pick_label or "Tiền lớn chặn đỉnh", *PILL_RED), "row_style": ROW_RED,
+        }
+    elif tot_pick_side == "OVER":
+        player_tot_item = {
+            "text": f"Tài{tot_line_s}", "fg": (209, 250, 229), "bold": True,
+            "pill": (tot_pick_label or "Tiền đẩy kèo", *PILL_GREEN), "row_style": ROW_GREEN,
+        }
+    elif tot_pick_side == "UNDER":
+        player_tot_item = {
+            "text": f"Xỉu{tot_line_s}", "fg": (209, 250, 229), "bold": True,
+            "pill": (tot_pick_label or "Tiền đẩy kèo", *PILL_GREEN), "row_style": ROW_GREEN,
+        }
+    else:
+        player_tot_item = {
+            "text": "Cân bằng", "fg": (100, 116, 139), "bold": False,
+            "pill": None, "row_style": None,
+        }
+
+    # Explicit team move pill
+    mv_parts: List[str] = []
+    d_sp = round(anchor_sp_home - open_sp, 1) if (anchor_sp_home is not None and open_sp is not None) else 0.0
+    d_tot = round(anchor_tot - open_tot, 1) if (anchor_tot is not None and open_tot is not None) else 0.0
+    if anchor_sp_home is not None:
+        if open_sp is not None and abs(d_sp) >= 0.01:
+            flip_s = f" (Lật {abs(d_sp):g}đ)" if abs(d_sp) >= 3.0 else ""
+            mv_parts.append(f"{home_short} {fmt_signed_line(open_sp)} → {fmt_signed_line(anchor_sp_home)}{flip_s}")
+        else:
+            mv_parts.append(f"{home_short} đứng {fmt_signed_line(anchor_sp_home)}")
+    if anchor_tot is not None:
+        if open_tot is not None and abs(d_tot) >= 0.01:
+            mv_parts.append(f"Tổng {open_tot:g} → {anchor_tot:g}")
+        else:
+            mv_parts.append(f"Tổng đứng {anchor_tot:g}")
+    move_pill_txt = " · ".join(mv_parts)
+    if sp_house_badge == "LOI_THE":
+        move_pill_style = PILL_GREEN
+    elif sp_house_badge == "CHIU_RUI_RO" or abs(d_sp) >= 3.0 or tot_signal_code in ("DO_DAY_TAI", "CHAN_DINH_XIU"):
+        move_pill_style = PILL_RED
+    else:
+        move_pill_style = ((203, 213, 225), (30, 41, 59, 255), (71, 85, 105, 255))
+
+    # Stake liquidity progression string (T-120 -> T-20 -> Now)
+    vol_chain: List[str] = []
+    for sv in (summary.get("stake_t120_usd"), summary.get("stake_t20_usd"), total_stake):
+        try:
+            fv = float(sv) if sv is not None else 0.0
+        except (TypeError, ValueError):
+            fv = 0.0
+        if fv > 0:
+            s_it = fmt_money_chain_item(fv)
+            if not vol_chain or vol_chain[-1] != s_it:
+                vol_chain.append(s_it)
+    vol_label = (
+        ("Thanh khoản: " if len(vol_chain) > 1 else "Tổng tiền ghi nhận: ") + " → ".join(vol_chain)
+        if vol_chain
+        else ""
+    )
 
     # ==================== DYNAMIC LAYOUT CALCULATION ====================
     W = 1080
-    PAD = 44
+    PAD = 42
     CW = W - PAD * 2
     half_gap = 18
     half_w = (CW - half_gap) // 2
 
-    cur_y = 28
-    header_y = cur_y
-    header_h = 94
-    cur_y += header_h + 24
+    y = 26
+    header_y, header_h = y, 80
+    y += header_h + 20
 
-    title_y = cur_y
-    cur_y += 78
+    title_y = y
+    y += 70
 
-    compare_y = cur_y
-    compare_h = 122 if has_whale_order else 96
-    if has_top_compare:
-        cur_y += compare_h + 26
+    compare_y, compare_h = y, 134
+    y += compare_h + 22
 
-    sec1_y = cur_y
-    if has_extremes or has_matrix:
-        cur_y += 32
-
-    extreme_y = cur_y
-    extreme_h = 104
-    if has_extremes:
-        cur_y += extreme_h + 18
-
-    table_y = cur_y
+    sec1_y = y
+    table_y = sec1_y + 28
     in_pad = 18
-    top_pill_h = 54
-    has_col_headers = any(bool(r) for r in col_ranges)
-    cell_h = 92
-    row_gap = 14
-    bot_bar_h = 64
+    top_pill_h = 50
+    cell_h = 65
+    row_gap = 10
+    bot_bar_h = 54
+    has_total_boxes = len(total_boxes) == 2
+    has_bottom_bars = len(bottom_bars) >= 2
 
     t_in = in_pad
     top_pill_off = t_in
     if has_total_boxes:
-        t_in += top_pill_h + 16
+        t_in += top_pill_h + 14
     col_hdr_off = t_in
-    t_in += 36 if has_col_headers else 24
+    t_in += 30
     rows_off = t_in
     if has_matrix:
-        t_in += len(row_specs) * cell_h + max(0, len(row_specs) - 1) * row_gap + 18
+        t_in += len(row_specs) * cell_h + max(0, len(row_specs) - 1) * row_gap + 14
     bot_bar_off = t_in
     if has_bottom_bars:
         t_in += bot_bar_h + in_pad
@@ -837,361 +796,315 @@ def render_vip_card_vi(
         t_in += in_pad - 4
     table_h = t_in
     if has_matrix:
-        cur_y += table_h + 26
+        y = table_y + table_h + 24
 
-    sec2_y = cur_y
-    splits_y = sec2_y + 30
-    splits_h = 158
-    if has_splits_sec:
-        cur_y = splits_y + splits_h + 24
+    sec2_y = y
+    splits_a_y = sec2_y + 28
+    splits_a_h = 174 if has_pb_splits else 0
+    splits_b_y = splits_a_y + (splits_a_h + 12 if has_pb_splits else 0)
+    splits_b_h = 88 if has_ex_bar else 0
+    if has_sec2:
+        y = (splits_b_y + splits_b_h if has_ex_bar else splits_a_y + splits_a_h) + 20
 
-    leadin_y = cur_y
-    leadin_h = 46 if has_model_card else 0
-    footer_y = (leadin_y + leadin_h + 14) if has_model_card else (cur_y + 2)
-    H = footer_y + 58
+    sec3_y = y
+    whale_box_y = sec3_y + 26
+    whale_box_h = 62 if has_whale_sec else 0
+    if has_whale_sec:
+        y = whale_box_y + whale_box_h + 20
 
-    # Canvas & subtle gold ambient top glow
+    cta_y = y
+    cta_h = 48 if has_model_card else 0
+    footer_y = (cta_y + cta_h + 14) if has_model_card else (y + 2)
+    H = footer_y + 48
+
+    # Canvas & subtle gold ambient glow
     img = Image.new("RGBA", (W, H), (8, 12, 21, 255))
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow)
-    for y in range(min(280, H)):
-        alpha = int(20 * (1.0 - y / 280.0))
-        gdraw.line([(0, y), (W, y)], fill=(212, 175, 55, alpha))
+    for gy in range(min(220, H)):
+        alpha = int(16 * (1.0 - gy / 220.0))
+        gdraw.line([(0, gy), (W, gy)], fill=(212, 175, 55, alpha))
     img = Image.alpha_composite(img, glow)
     draw = ImageDraw.Draw(img)
 
     # ==================== 1. HEADER ====================
     draw.rounded_rectangle(
         [PAD, header_y, W - PAD, header_y + header_h],
-        radius=20,
+        radius=18,
         fill=(15, 22, 36, 255),
-        outline=(120, 100, 42, 255),
+        outline=(139, 115, 42, 255),
         width=2,
     )
-    _paste_rounded_logo(img, logo_path, (PAD + 18, header_y + 15), 64, 14)
-
-    brand_x = PAD + 98
-    draw_text(draw, (brand_x, header_y + 20), "SIR HANDICAP", 28, (238, 210, 120), bold=True)
-    sub_str = "Kịch bản lời/lỗ Chị cái & Dòng tiền"
-    draw_text(draw, (brand_x, header_y + 55), sub_str, 17, (148, 163, 184), bold=False)
-    sub_right = brand_x + text_width(draw, sub_str, 17, False)
+    _paste_rounded_logo(img, logo_path, (PAD + 16, header_y + 12), 56, 12)
+    draw_text(draw, (PAD + 88, header_y + 13), "SIR HANDICAP", 24, (238, 210, 120), bold=True)
+    draw_text(draw, (PAD + 88, header_y + 46), "Kịch bản lời/lỗ Chị cái & Dòng tiền", 14, (148, 163, 184), bold=False)
 
     sport_lbl = "Bóng đá" if is_soccer else sport
-    badge_parts = (
-        [sport_lbl, "Thẻ 1/2", stage_badge or "Trước trận"]
-        if has_model_card
-        else [sport_lbl, stage_badge or "Trước trận"]
-    )
+    badge_parts = [sport_lbl, "Thẻ 1/2", stage_badge or "Trước trận"] if has_model_card else [sport_lbl, stage_badge or "Trước trận"]
     if total_stake > 0:
         badge_parts.append(fmt_money_unsigned(total_stake))
-    badge_raw = " · ".join(badge_parts)
-    max_bw = max(200.0, (W - PAD - 18) - (sub_right + 20))
-    badge_txt, badge_sz = fit_text(draw, badge_raw, max_bw - 28, 16, 12, bold=True)
-    bw = int(text_width(draw, badge_txt, badge_sz, True)) + 28
-    bx = W - PAD - 18 - bw
-    by = header_y + 26
-    draw.rounded_rectangle(
-        [bx, by, bx + bw, by + 42],
-        radius=12,
-        fill=(38, 35, 22, 255),
-        outline=(180, 148, 52, 255),
-        width=2,
+    badge_txt, badge_sz = fit_text(draw, " · ".join(badge_parts), 420.0, 14, 11, bold=True)
+    draw_pill_right(
+        draw, W - PAD - 16, header_y + 20, badge_txt, badge_sz,
+        (238, 210, 120), (34, 28, 15, 255), (190, 155, 55, 255), px=14, h=40, r=11
     )
-    draw_text(draw, (bx + bw / 2, by + 21), badge_txt, badge_sz, (238, 210, 120), bold=True, anchor="mm")
 
-    # ==================== 2. MATCH TITLE & TIME ====================
+    # ==================== 2. TITLE + MOVE PILL ====================
     match_title = f"{home_full} vs {away_full}"
-    t_txt, t_sz = fit_text(draw, match_title, CW, 36, 24, bold=True)
+    t_txt, t_sz = fit_text(draw, match_title, CW, 30, 22, bold=True)
     draw_text(draw, (PAD + 2, title_y), t_txt, t_sz, (248, 250, 252), bold=True)
 
-    time_line = fmt_time_line_vi(sport_lbl, match.get("kickoff_at"), updated_iso, sport_code=sport)
-    tm_txt, tm_sz = fit_text(draw, time_line, CW, 18, 14, bold=False)
-    draw_text(draw, (PAD + 2, title_y + 46), tm_txt, tm_sz, (148, 163, 184), bold=False)
+    time_line = fmt_time_line_compact_vi(sport_lbl, match.get("kickoff_at"), updated_iso)
+    draw_text(draw, (PAD + 2, title_y + 42), time_line, 14, (148, 163, 184), bold=False)
+    tw_time = text_width(draw, time_line, 14, False)
+    if move_pill_txt:
+        mp_max = max(140.0, CW - tw_time - 24)
+        mp_t, mp_sz = fit_text(draw, move_pill_txt, mp_max - 20, 12, 10, bold=True)
+        draw_pill_left(
+            draw, PAD + 14 + tw_time, title_y + 37, mp_t, mp_sz,
+            move_pill_style[0], move_pill_style[1], move_pill_style[2], px=10, h=24, r=7
+        )
 
-    # ==================== 3. TOP 2-SIDE COMPARISON ====================
-    if has_top_compare:
-        def _draw_side_card(
-            x: int,
-            w: int,
-            title: str,
-            sub: str,
-            body: str,
-            theme: str,
-            whale_sub: str = "",
-            footer_note: str = "",
-        ) -> None:
-            fill_c = (28, 25, 16, 255) if theme == "gold" else ((14, 28, 46, 255) if theme == "sky" else (20, 26, 41, 255))
-            bd_c = (190, 155, 55, 255) if theme == "gold" else ((56, 189, 248, 255) if theme == "sky" else (51, 65, 85, 255))
-            ttl_c = (238, 210, 120) if theme == "gold" else ((125, 211, 252) if theme == "sky" else (148, 163, 184))
-            body_c = (254, 243, 199) if theme == "gold" else ((224, 242, 254) if theme == "sky" else (148, 163, 184))
-            draw.rounded_rectangle([x, compare_y, x + w, compare_y + compare_h], radius=16, fill=fill_c, outline=bd_c, width=2)
-            draw_text(draw, (x + 20, compare_y + 16), title, 14, ttl_c, bold=True)
-            tw = text_width(draw, title, 14, True)
-            rem_w = w - 40 - tw - 10
-            if rem_w > 60:
-                s_t, s_sz = fit_text(draw, sub, rem_w, 13, 11, bold=False)
-                draw_text(draw, (x + 20 + tw + 8, compare_y + 16), s_t, s_sz, (148, 163, 184), bold=False)
-            body_y = compare_y + (44 if (whale_sub or footer_note) else 48)
-            b_t, b_sz = fit_text(draw, body, w - 40, 21 if whale_sub else 23, 14, bold=True)
-            draw_text(draw, (x + 20, body_y), b_t, b_sz, body_c, bold=True)
+    # ==================== 3. TOP 2 BOXES: PHE CHỊ CÁI vs PHE NGƯỜI CHƠI ====================
+    def _draw_force_box(
+        x: int,
+        title: str,
+        bg: Tuple[int, int, int, int],
+        border: Tuple[int, int, int, int],
+        title_col: Tuple[int, int, int],
+        row_sp: Dict[str, Any],
+        row_tot: Dict[str, Any],
+    ) -> None:
+        draw.rounded_rectangle([x, compare_y, x + half_w, compare_y + compare_h], radius=16, fill=bg, outline=border, width=2)
+        draw_text(draw, (x + 18, compare_y + 12), title, 13, title_col, bold=True)
+        draw.line([(x + 18, compare_y + 36), (x + half_w - 18, compare_y + 36)], fill=(36, 48, 68, 255), width=1)
 
-            if whale_sub:
-                div_y = compare_y + 78
-                draw.line([(x + 20, div_y), (x + w - 20, div_y)], fill=(56, 189, 248, 70), width=1)
-                pill_txt = "LỆNH LỚN"
-                pw = int(text_width(draw, pill_txt, 11, True)) + 18
-                py = compare_y + 87
-                draw.rounded_rectangle([x + 20, py, x + 20 + pw, py + 23], radius=6, fill=(120, 53, 15, 235), outline=(245, 158, 11, 255), width=1)
-                draw_text(draw, (x + 20 + pw / 2, py + 11.5), pill_txt, 11, (253, 230, 138), bold=True, anchor="mm")
-                wt, wsz = fit_text(draw, whale_sub, w - 40 - pw - 10, 15, 11, bold=True)
-                draw_text(draw, (x + 20 + pw + 10, py + 2), wt, wsz, (253, 230, 138), bold=True)
-            elif footer_note:
-                ft, fsz = fit_text(draw, footer_note, w - 40, 13, 11, bold=False)
-                draw_text(draw, (x + 20, compare_y + 86), ft, fsz, (217, 194, 130), bold=False)
+        def _draw_row(ry: int, lbl: str, item: Dict[str, Any]) -> None:
+            if item.get("row_style"):
+                r_bg, r_bd = item["row_style"]
+                draw.rounded_rectangle([x + 12, ry - 4, x + half_w - 12, ry + 32], radius=8, fill=r_bg, outline=r_bd, width=1)
+            draw_text(draw, (x + 20, ry + 7), lbl, 12, (148, 163, 184), bold=True)
+            lbl_col_w = 56
+            pill_w = 0.0
+            if item.get("pill"):
+                ptxt, pfg, pbg, pbd = item["pill"]
+                pill_w = draw_pill_right(draw, x + half_w - 18, ry + 2, ptxt, 11, pfg, pbg, pbd, px=9, h=23, r=6) + 10
+            max_tw = max(80.0, half_w - 20 - lbl_col_w - 18 - pill_w)
+            t_s, t_sz_r = fit_text(draw, item["text"], max_tw, 16, 12, bold=bool(item.get("bold", True)))
+            draw_text(draw, (x + 20 + lbl_col_w, ry + 5), t_s, t_sz_r, item["fg"], bold=bool(item.get("bold", True)))
 
-        house_footer = f"Tổng tiền ghi nhận: {fmt_money_unsigned(total_stake)}" if (has_whale_order and total_stake and total_stake > 0) else ""
-        shark_theme = "sky" if (has_shark_active or has_whale_order) else "muted"
+        _draw_row(compare_y + 48, "Chấp", row_sp)
+        _draw_row(compare_y + 91, "Tổng", row_tot)
 
-        if has_house_box and has_shark_pick:
-            _draw_side_card(PAD, half_w, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold", footer_note=house_footer)
-            _draw_side_card(
-                PAD + half_w + half_gap,
-                half_w,
-                "DÒNG TIỀN CÁ MẬP CHỌN",
-                "(phe người chơi)",
-                shark_line,
-                shark_theme,
-                whale_sub=whale_order_line,
-            )
-        elif has_house_box:
-            _draw_side_card(PAD, CW, "PHE CHỊ CÁI MUỐN", "(để nhà cái có lời)", house_needs_line, "gold", footer_note=house_footer)
-        elif has_shark_pick:
-            _draw_side_card(
-                PAD,
-                CW,
-                "DÒNG TIỀN CÁ MẬP CHỌN",
-                "(phe người chơi)",
-                shark_line,
-                shark_theme,
-                whale_sub=whale_order_line,
-            )
+    _draw_force_box(
+        PAD, "PHE CHỊ CÁI",
+        (23, 21, 15, 255), (190, 155, 55, 255), (238, 210, 120),
+        house_sp_item, house_tot_item
+    )
+    _draw_force_box(
+        PAD + half_w + half_gap, "PHE NGƯỜI CHƠI",
+        (14, 25, 41, 255), (56, 189, 248, 255), (125, 211, 252),
+        player_sp_item, player_tot_item
+    )
 
-    # ==================== 4. SECTION 1 HEADER + INLINE LEGEND ====================
-    if has_extremes or has_matrix:
-        leg_g = "Xanh (+) Chị cái lời"
-        leg_r = "Đỏ (-) Chị cái lỗ"
-        wg = text_width(draw, leg_g, 15, False)
-        wr = text_width(draw, leg_r, 15, False)
-        leg_total_w = 10 + 7 + wg + 24 + 10 + 7 + wr
-        s1_t, s1_sz = fit_text(draw, "1. KỊCH BẢN LỜI / LỖ CỦA CHỊ CÁI", max(240.0, CW - leg_total_w - 16), 16, 13, bold=True)
-        draw_text(draw, (PAD + 2, sec1_y), s1_t, s1_sz, (226, 232, 240), bold=True)
-
-        lx = W - PAD - 2 - leg_total_w
-        draw.ellipse([lx, sec1_y + 4, lx + 10, sec1_y + 14], fill=(34, 197, 94, 255))
-        draw_text(draw, (lx + 17, sec1_y), leg_g, 15, (203, 213, 225), bold=False)
-        lx += 17 + wg + 24
-        draw.ellipse([lx, sec1_y + 4, lx + 10, sec1_y + 14], fill=(239, 68, 68, 255))
-        draw_text(draw, (lx + 17, sec1_y), leg_r, 15, (203, 213, 225), bold=False)
-
-    # ==================== 5. EXTREME BOXES ====================
-    if has_extremes and max_disp is not None and min_disp is not None:
-        def _draw_extreme(x: int, title: str, val: int, desc: str) -> None:
-            bg, bd, nc, _ = _box_palette(val)
-            draw.rounded_rectangle([x, extreme_y, x + half_w, extreme_y + extreme_h], radius=14, fill=bg, outline=bd, width=2)
-            draw_text(draw, (x + 20, extreme_y + 14), title, 15, (148, 163, 184), bold=True)
-            num_s = fmt_money_signed(val)
-            draw_text(draw, (x + 20, extreme_y + 38), num_s, 30, nc, bold=True)
-            nw = text_width(draw, num_s, 30, True)
-            inline_space = half_w - 40 - nw - 16
-            if text_width(draw, desc, 16, False) <= inline_space:
-                draw_text(draw, (x + 20 + nw + 16, extreme_y + 48), desc, 16, (203, 213, 225), bold=False)
-            else:
-                lines = wrap_two_lines(draw, desc, half_w - 40, 15, bold=False)
-                draw_text(draw, (x + 20, extreme_y + 74), lines[0], 15, (203, 213, 225), bold=False)
-                if len(lines) > 1:
-                    draw_text(draw, (x + 20, extreme_y + 92), lines[1], 14, (203, 213, 225), bold=False)
-
-        _draw_extreme(PAD, "Chị cái thích nhất", max_disp, dream_desc)
-        _draw_extreme(PAD + half_w + half_gap, "Chị cái sợ nhất", min_disp, night_desc)
-
-    # ==================== 6. FRAMED HEATMAP TABLE CARD ====================
+    # ==================== 4. SECTION 1: 4x4 HEATMAP DIRECTLY ====================
     if has_matrix:
+        draw_text(draw, (PAD + 2, sec1_y + 3), "1. KỊCH BẢN LỜI / LỖ CỦA CHỊ CÁI", 15, (226, 232, 240), bold=True)
+        leg_g, leg_r = "Xanh (+) Chị cái lời", "Đỏ (-) Chị cái lỗ"
+        wg, wr = text_width(draw, leg_g, 13, False), text_width(draw, leg_r, 13, False)
+        lx = W - PAD - wg - wr - 54
+        draw.ellipse([lx, sec1_y + 7, lx + 10, sec1_y + 17], fill=(34, 197, 94, 255))
+        draw_text(draw, (lx + 16, sec1_y + 4), leg_g, 13, (203, 213, 225), bold=False)
+        lx2 = lx + 16 + wg + 22
+        draw.ellipse([lx2, sec1_y + 7, lx2 + 10, sec1_y + 17], fill=(239, 68, 68, 255))
+        draw_text(draw, (lx2 + 16, sec1_y + 4), leg_r, 13, (203, 213, 225), bold=False)
+
         draw.rounded_rectangle([PAD, table_y, W - PAD, table_y + table_h], radius=18, fill=(12, 18, 30, 255), outline=(30, 41, 59, 255), width=2)
         gx0 = PAD + in_pad
         iw = CW - in_pad * 2
         lbl_w = 216
-        grid_x = gx0 + lbl_w + 12
-        grid_w = iw - lbl_w - 12
+        grid_x = gx0 + lbl_w + 14
+        grid_w = iw - lbl_w - 14
         col_gap = 10
         col_count = len(col_ranges)
         col_w = (grid_w - col_gap * (col_count - 1)) / col_count
 
-        # 6A. Top 2 Total Summary Pills
         if has_total_boxes:
             tp_y = table_y + top_pill_off
-            tp_w = (grid_w - 10) / 2
-            unit_word = "bàn" if is_soccer else "điểm"
+            tp_w = (grid_w - 12) / 2
             for idx, (rng_s, tv) in enumerate(total_boxes):
-                px = grid_x + idx * (tp_w + 10)
+                px = grid_x + idx * (tp_w + 12)
                 bg, bd, nc, tc = _box_palette(tv)
-                draw.rounded_rectangle([px, tp_y, px + tp_w, tp_y + top_pill_h], radius=10, fill=bg, outline=bd, width=2)
-                c_txt, c_sz = fit_text(draw, f"Nếu tổng {rng_s} {unit_word}", tp_w - 20, 13, 11, bold=False)
-                draw_text(draw, (px + tp_w / 2, tp_y + 15), c_txt, c_sz, tc, bold=False, anchor="mm")
-                p_txt, p_sz = fit_text(draw, fmt_house_pl_phrase(tv), tp_w - 20, 19, 14, bold=True)
-                draw_text(draw, (px + tp_w / 2, tp_y + 38), p_txt, p_sz, nc, bold=True, anchor="mm")
+                draw.rounded_rectangle([px, tp_y, px + tp_w, tp_y + top_pill_h], radius=10, fill=bg, outline=bd, width=1)
+                draw_text(draw, (px + tp_w / 2, tp_y + 15), f"Nếu tổng {rng_s} điểm", 12, tc, bold=False, anchor="mm")
+                draw_text(draw, (px + tp_w / 2, tp_y + 35), fmt_house_pl_phrase(tv), 16, nc, bold=True, anchor="mm")
 
-        # 6B. Column Header Row
         ch_y = table_y + col_hdr_off
-        draw_text(draw, (gx0 + 10, ch_y + 4), "KẾT QUẢ TRẬN", 13, (148, 163, 184), bold=True)
-        if has_col_headers:
-            for j, rng_s in enumerate(col_ranges):
-                cx_m = grid_x + j * (col_w + col_gap) + col_w / 2
-                r_txt, r_sz = fit_text(draw, rng_s, col_w - 8, 20, 15, bold=True)
-                draw_text(draw, (cx_m, ch_y), r_txt, r_sz, (241, 245, 249), bold=True, anchor="ma")
+        draw_text(draw, (gx0 + 10, ch_y + 3), "KẾT QUẢ (CHỦ → KHÁCH)", 11, (148, 163, 184), bold=True)
+        for j, cr in enumerate(col_ranges):
+            draw_text(draw, (grid_x + j * (col_w + col_gap) + col_w / 2, ch_y + 10), cr, 17, (241, 245, 249), bold=True, anchor="mm")
 
-        # 6C. Matrix Rows & Cells
-        dset = set(dream_cells)
-        nset = set(night_cells)
         start_y = table_y + rows_off
         for i, rspec in enumerate(row_specs):
-            y = start_y + i * (cell_h + row_gap)
-            draw.rounded_rectangle([gx0, y, gx0 + lbl_w, y + cell_h], radius=12, fill=(21, 31, 51, 255))
+            ry = start_y + i * (cell_h + row_gap)
+            draw.rounded_rectangle([gx0, ry, gx0 + lbl_w, ry + cell_h], radius=10, fill=(21, 31, 51, 255))
+            l1, s1 = fit_text(draw, rspec["line1"], lbl_w - 24, 15, 12, bold=True)
             if rspec.get("line2"):
-                l1, s1 = fit_text(draw, rspec["line1"], lbl_w - 28, 19, 14, bold=True)
-                draw_text(draw, (gx0 + 16, y + (28 if rspec.get("line2_muted") else 26)), l1, s1, (241, 245, 249), bold=True)
-                muted = bool(rspec.get("line2_muted"))
-                l2, s2 = fit_text(draw, rspec["line2"], lbl_w - 28, 14 if muted else 18, 12, bold=not muted)
-                draw_text(draw, (gx0 + 16, y + 54), l2, s2, (148, 163, 184) if muted else (226, 232, 240), bold=not muted)
+                draw_text(draw, (gx0 + 14, ry + 13), l1, s1, (241, 245, 249), bold=True)
+                draw_text(draw, (gx0 + 14, ry + 38), rspec["line2"], 11, (148, 163, 184), bold=False)
             else:
-                l1, s1 = fit_text(draw, rspec["line1"], lbl_w - 28, 19, 14, bold=True)
-                draw_text(draw, (gx0 + 16, y + cell_h / 2), l1, s1, (241, 245, 249), bold=True, anchor="lm")
+                draw_text(draw, (gx0 + 14, ry + cell_h / 2), l1, s1, (241, 245, 249), bold=True, anchor="lm")
 
             for j in range(col_count):
                 cell = norm_cells[i][j]
-                x = grid_x + j * (col_w + col_gap)
-                is_d = (i, j) in dset
-                is_n = (i, j) in nset
+                cx = grid_x + j * (col_w + col_gap)
+                is_d = (i, j) in dream_set
+                is_n = (i, j) in night_set
                 if not cell["valid"] or cell["disp"] is None:
-                    draw.rounded_rectangle([x, y, x + col_w, y + cell_h], radius=12, fill=(19, 24, 36, 255))
+                    draw.rounded_rectangle([cx, ry, cx + col_w, ry + cell_h], radius=10, fill=(19, 24, 36, 255))
                 else:
-                    oc = (250, 204, 21, 255) if (is_d or is_n) else (255, 255, 255, 16)
+                    oc = (250, 204, 21, 255) if (is_d or is_n) else None
                     draw.rounded_rectangle(
-                        [x, y, x + col_w, y + cell_h],
-                        radius=12,
+                        [cx, ry, cx + col_w, ry + cell_h],
+                        radius=10,
                         fill=_heat_fill(cell["disp"], max_abs),
                         outline=oc,
                         width=3 if (is_d or is_n) else 1,
                     )
                     if is_d or is_n:
-                        b_raw = "CHỊ CÁI THÍCH" if is_d else "CHỊ CÁI SỢ"
-                        b_txt, b_sz = fit_text(draw, b_raw, col_w - 16, 12, 9, bold=True)
-                        tbw = min(col_w - 6, text_width(draw, b_txt, b_sz, True) + 16)
-                        tbx = x + (col_w - tbw) / 2
-                        draw.rounded_rectangle([tbx, y - 11, tbx + tbw, y + 11], radius=8, fill=(250, 204, 21, 255))
-                        draw_text(draw, (x + col_w / 2, y), b_txt, b_sz, (8, 12, 21), bold=True, anchor="mm")
-                    n_txt, n_sz = fit_text(draw, cell["txt"], col_w - 14, 26, 19, bold=True)
-                    draw_text(
-                        draw,
-                        (x + col_w / 2, y + cell_h / 2 + (4 if (is_d or is_n) else 0)),
-                        n_txt,
-                        n_sz,
-                        (255, 255, 255),
-                        bold=True,
-                        anchor="mm",
-                    )
+                        btxt = "CHỊ CÁI THÍCH" if is_d else "CHỊ CÁI SỢ"
+                        bw_tag = text_width(draw, btxt, 10, True) + 14
+                        tx0 = cx + (col_w - bw_tag) / 2
+                        draw.rounded_rectangle([tx0, ry - 9, tx0 + bw_tag, ry + 9], radius=6, fill=(250, 204, 21, 255))
+                        draw_text(draw, (cx + col_w / 2, ry), btxt, 10, (8, 12, 21), bold=True, anchor="mm")
+                    n_txt, n_sz = fit_text(draw, cell["txt"], col_w - 14, 19, 15, bold=True)
+                    draw_text(draw, (cx + col_w / 2, ry + cell_h / 2 + (4 if (is_d or is_n) else 0)), n_txt, n_sz, (255, 255, 255), bold=True, anchor="mm")
 
-        # 6D. Bottom Margin Summary Bars
         if has_bottom_bars:
-            mb_y = table_y + bot_bar_off
-            mb_gap = 14
-            mb_w = (iw - mb_gap * (len(bottom_bars) - 1)) / len(bottom_bars)
-            for idx, (cond, bv) in enumerate(bottom_bars):
-                px = gx0 + idx * (mb_w + mb_gap)
+            by = table_y + bot_bar_off
+            bw2 = (iw - 14) / 2
+            for idx, (cond, bv) in enumerate(bottom_bars[:2]):
+                bx_c = gx0 + idx * (bw2 + 14)
                 bg, bd, nc, tc = _box_palette(bv)
-                draw.rounded_rectangle([px, mb_y, px + mb_w, mb_y + bot_bar_h], radius=12, fill=bg, outline=bd, width=2)
-                l1, s1 = fit_text(draw, f"{cond}:", mb_w - 24, 15, 12, bold=False)
-                draw_text(draw, (px + mb_w / 2, mb_y + 20), l1, s1, tc, bold=False, anchor="mm")
-                l2, s2 = fit_text(draw, fmt_house_pl_phrase(bv), mb_w - 24, 20, 15, bold=True)
-                draw_text(draw, (px + mb_w / 2, mb_y + 45), l2, s2, nc, bold=True, anchor="mm")
+                draw.rounded_rectangle([bx_c, by, bx_c + bw2, by + bot_bar_h], radius=11, fill=bg, outline=bd, width=1)
+                c_t, c_sz = fit_text(draw, f"{cond}:", bw2 - 20, 13, 11, bold=False)
+                draw_text(draw, (bx_c + bw2 / 2, by + 16), c_t, c_sz, tc, bold=False, anchor="mm")
+                p_t, p_sz = fit_text(draw, fmt_house_pl_phrase(bv), bw2 - 20, 17, 14, bold=True)
+                draw_text(draw, (bx_c + bw2 / 2, by + 37), p_t, p_sz, nc, bold=True, anchor="mm")
 
-    # ==================== 7. SECTION 2: BETTORS SIDE ====================
-    if has_splits_sec:
-        s2_t, s2_sz = fit_text(draw, "2. GÓC NHÌN NGƯỜI CHƠI: SỐ NGƯỜI CHỌN vs LƯỢNG TIỀN", CW, 16, 13, bold=True)
-        draw_text(draw, (PAD + 2, sec2_y), s2_t, s2_sz, (125, 211, 252), bold=True)
+    # ==================== 5. SECTION 2: TỔNG QUAN THỊ TRƯỜNG LỆNH ====================
+    if has_sec2:
+        draw_text(draw, (PAD + 2, sec2_y + 3), "2. TỔNG QUAN THỊ TRƯỜNG LỆNH", 15, (125, 211, 252), bold=True)
+        l_t1, l_t2 = "Bên trái (Chủ / Tài)", "Bên phải (Khách / Xỉu)"
+        wl1, wl2 = text_width(draw, l_t1, 12, False), text_width(draw, l_t2, 12, False)
+        llx = W - PAD - wl1 - wl2 - 50
+        draw.rounded_rectangle([llx, sec2_y + 6, llx + 12, sec2_y + 16], radius=3, fill=(56, 189, 248, 255))
+        draw_text(draw, (llx + 18, sec2_y + 4), l_t1, 12, (203, 213, 225), bold=False)
+        llx2 = llx + 18 + wl1 + 18
+        draw.rounded_rectangle([llx2, sec2_y + 6, llx2 + 12, sec2_y + 16], radius=3, fill=(245, 158, 11, 255))
+        draw_text(draw, (llx2 + 18, sec2_y + 4), l_t2, 12, (203, 213, 225), bold=False)
 
-        draw.rounded_rectangle([PAD, splits_y, W - PAD, splits_y + splits_h], radius=16, fill=(14, 22, 38, 255), outline=(36, 54, 82, 255), width=2)
-        sp_pad = 20
-        sp_x = PAD + sp_pad
-        sp_iw = CW - sp_pad * 2
-        sp_gap = 30
-        both = has_spd_split and has_tot_split
-        sp_col_w = (sp_iw - sp_gap) / 2 if both else sp_iw
+        if has_pb_splits:
+            draw.rounded_rectangle([PAD, splits_a_y, W - PAD, splits_a_y + splits_a_h], radius=16, fill=(14, 22, 38, 255), outline=(36, 54, 82, 255), width=2)
+            draw_text(draw, (PAD + 18, splits_a_y + 13), "THỊ TRƯỜNG CHUNG", 12, (148, 163, 184), bold=True)
+            sync_parts = []
+            if anchor_sp_home is not None:
+                sync_parts.append(f"{home_short} {fmt_signed_line(anchor_sp_home)}")
+            if anchor_tot is not None:
+                sync_parts.append(f"Tổng {anchor_tot:g}")
+            sync_lbl = f"Mốc: {' · '.join(sync_parts)}" if sync_parts else ""
+            if sync_lbl:
+                draw_text(draw, (W - PAD - 18 - text_width(draw, sync_lbl, 12, False), splits_a_y + 13), sync_lbl, 12, (100, 116, 139), bold=False)
 
-        def _draw_split_col(cx: float, col_title: str, l_lbl: str, r_lbl: str, b_pct: Optional[float], m_pct: Optional[float]) -> None:
-            cy = splits_y + 18
-            ct, csz = fit_text(draw, col_title, sp_col_w, 18, 14, bold=True)
-            draw_text(draw, (cx, cy), ct, csz, (241, 245, 249), bold=True)
-            cy += 32
-            for row_lbl, pct, fill_rgb in [
-                ("Số người", b_pct, (56, 189, 248, 255)),
-                ("Lượng tiền", m_pct, (234, 179, 8, 255)),
-            ]:
-                lp = int(round(pct)) if pct is not None else None
-                rp = (100 - lp) if lp is not None else None
-                lt = f"{row_lbl}: {l_lbl} ({lp}%)" if lp is not None else f"{row_lbl}: {l_lbl} —"
-                rt = f"{r_lbl} ({rp}%)" if rp is not None else f"{r_lbl} —"
-                draw_text(draw, (cx, cy), lt, 15, (203, 213, 225), bold=False)
-                rw = text_width(draw, rt, 15, False)
-                draw_text(draw, (cx + sp_col_w - rw, cy), rt, 15, (203, 213, 225), bold=False)
-                cy += 22
-                draw.rounded_rectangle([cx, cy, cx + sp_col_w, cy + 10], radius=5, fill=(30, 41, 59, 255))
-                ratio = max(0.02, min(1.0, lp / 100.0)) if lp is not None else 0.5
-                draw.rounded_rectangle([cx, cy, cx + max(10.0, sp_col_w * ratio), cy + 10], radius=5, fill=fill_rgb)
-                cy += 22
+            cols_a = [
+                {
+                    "title": f"Kèo chấp ({home_short} {fmt_signed_line(anchor_sp_home)})" if anchor_sp_home is not None else "Kèo chấp",
+                    "ll": home_short, "rl": away_short, "bets_l": pb_spd_bets, "money_l": pb_spd_money,
+                },
+                {
+                    "title": f"Tổng điểm ({anchor_tot:g})" if anchor_tot is not None else "Tổng điểm",
+                    "ll": "Tài", "rl": "Xỉu", "bets_l": pb_tot_bets, "money_l": pb_tot_money,
+                },
+            ]
+            if pb_ml_bets is not None or pb_ml_money is not None:
+                cols_a.append({
+                    "title": "Thắng / Thua (ML)",
+                    "ll": home_short, "rl": away_short, "bets_l": pb_ml_bets, "money_l": pb_ml_money,
+                })
 
-        nx = float(sp_x)
-        if has_spd_split:
-            sc = fmt_plain_margin_vi(home_short, spd_now, compact=True) if spd_now is not None else f"{home_short} vs {away_short}"
-            _draw_split_col(nx, f"Kèo cách biệt ({sc})", home_short, away_short, spd_bets, spd_money)
-            nx += sp_col_w + sp_gap
+            c_gap = 24
+            c_w = (CW - 36 - c_gap * (len(cols_a) - 1)) / len(cols_a)
+            c_y = splits_a_y + 41
+            for idx, col in enumerate(cols_a):
+                cx = PAD + 18 + idx * (c_w + c_gap)
+                ct, csz = fit_text(draw, col["title"], c_w, 14, 12, bold=True)
+                draw_text(draw, (cx, c_y), ct, csz, (241, 245, 249), bold=True)
 
-        if has_tot_split:
-            if tot_now is not None:
-                ts = f"{tot_now:g}"
-                _draw_split_col(nx, f"Tổng điểm (mốc {ts} điểm)", f"Trên {ts}", f"Dưới {ts}", tot_bets, tot_money)
-            else:
-                _draw_split_col(nx, "Tổng điểm", "Trên", "Dưới", tot_bets, tot_money)
+                by1 = c_y + 27
+                bp = int(round(col["bets_l"])) if col["bets_l"] is not None else None
+                ls1 = f"Vé · {col['ll']} {bp}%" if bp is not None else f"Vé · {col['ll']} —"
+                rs1 = f"{100 - bp}% {col['rl']}" if bp is not None else f"— {col['rl']}"
+                draw_text(draw, (cx, by1), ls1, 11, (186, 230, 253), bold=False)
+                draw_text(draw, (cx + c_w - text_width(draw, rs1, 11, False), by1), rs1, 11, (253, 230, 138), bold=False)
+                draw_dual_force_bar(draw, cx, by1 + 19, c_w, 10, bp, (96, 165, 250, 255), (251, 146, 60, 255))
 
-    # ==================== 7B. THẺ 2/2 LEAD-IN BAR (Cách B) ====================
+                by2 = by1 + 47
+                mpv = int(round(col["money_l"])) if col["money_l"] is not None else None
+                ls2 = f"Tiền · {col['ll']} {mpv}%" if mpv is not None else f"Tiền · {col['ll']} —"
+                rs2 = f"{100 - mpv}% {col['rl']}" if mpv is not None else f"— {col['rl']}"
+                draw_text(draw, (cx, by2), ls2, 11, (125, 211, 252), bold=True)
+                draw_text(draw, (cx + c_w - text_width(draw, rs2, 11, True), by2), rs2, 11, (252, 211, 77), bold=True)
+                draw_dual_force_bar(draw, cx, by2 + 19, c_w, 10, mpv, (56, 189, 248, 255), (245, 158, 11, 255))
+
+        if has_ex_bar and ex_spd_money is not None:
+            draw.rounded_rectangle([PAD, splits_b_y, W - PAD, splits_b_y + splits_b_h], radius=16, fill=(17, 23, 38, 255), outline=(51, 65, 85, 255), width=1)
+            draw_text(draw, (PAD + 18, splits_b_y + 12), "NHỊP TIỀN LỚN (CHẤP / ML)", 12, (238, 210, 120), bold=True)
+            if vol_label:
+                draw_text(draw, (W - PAD - 18 - text_width(draw, vol_label, 12, True), splits_b_y + 12), vol_label, 12, (203, 213, 225), bold=True)
+
+            bx0, bw_full, bar_y = PAD + 18, CW - 36, splits_b_y + 39
+            ex_l = int(round(ex_spd_money))
+            l_ex = f"{home_short} {ex_l}%"
+            r_ex = f"{100 - ex_l}% {away_short}"
+            draw_text(draw, (bx0, bar_y), l_ex, 13, (125, 211, 252), bold=True)
+            draw_text(draw, (bx0 + bw_full / 2, bar_y + 7), "Kèo chấp / Thắng-Thua (ML)", 11, (148, 163, 184), bold=False, anchor="mm")
+            draw_text(draw, (bx0 + bw_full - text_width(draw, r_ex, 13, True), bar_y), r_ex, 13, (252, 211, 77), bold=True)
+            draw_dual_force_bar(draw, bx0, bar_y + 23, bw_full, 13, ex_spd_money, (56, 189, 248, 255), (245, 158, 11, 255))
+
+    # ==================== 6. OPTIONAL SECTION 3: LỆNH LỚN (BOTTOM ONLY WHEN PRESENT) ====================
+    if has_whale_sec:
+        draw_text(draw, (PAD + 2, sec3_y + 2), "3. DẤU VẾT LỆNH LỚN", 14, (238, 210, 120), bold=True)
+        draw.rounded_rectangle([PAD, whale_box_y, W - PAD, whale_box_y + whale_box_h], radius=14, fill=(22, 29, 46, 255), outline=(180, 148, 52, 255), width=1)
+        pw_w = draw_pill_left(draw, PAD + 16, whale_box_y + 18, "LỆNH LỚN", 11, (253, 230, 138), (69, 35, 10, 255), (245, 158, 11, 255), px=10, h=26, r=6)
+        wt, wsz = fit_text(draw, whale_order_line, CW - pw_w - 50, 16, 13, bold=True)
+        draw_text(draw, (PAD + 28 + pw_w, whale_box_y + 31), wt, wsz, (254, 243, 199), bold=True, anchor="lm")
+
+    # ==================== 7. LEAD-IN CTA BAR & FOOTER ====================
     if has_model_card:
-        draw.rounded_rectangle(
-            [PAD, leadin_y, W - PAD, leadin_y + leadin_h],
-            radius=12,
-            fill=(30, 26, 14, 255),
-            outline=(196, 160, 56, 255),
-            width=2,
-        )
-        lead_str = "Xem tiếp Thẻ 2/2 bên dưới: Mô hình 10.000 kịch bản & Góc nhìn đối kháng →"
-        l_txt, l_sz = fit_text(draw, lead_str, CW - 36, 17, 13, bold=True)
-        draw_text(draw, (W / 2, leadin_y + leadin_h / 2), l_txt, l_sz, (238, 210, 120), bold=True, anchor="mm")
+        draw.rounded_rectangle([PAD, cta_y, W - PAD, cta_y + cta_h], radius=13, fill=(20, 19, 13, 255), outline=(139, 115, 42, 255), width=1)
+        draw_text(draw, (W / 2, cta_y + cta_h / 2), "Xem tiếp Thẻ 2/2 bên dưới: Mô hình 10.000 kịch bản & Góc nhìn đối kháng →", 14, (238, 210, 120), bold=True, anchor="mm")
 
-    # ==================== 8. FOOTER ====================
-    d_txt, d_sz = fit_text(draw, "Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.", CW, 14, 12, bold=False)
-    draw_text(draw, (PAD + 2, footer_y), d_txt, d_sz, (148, 163, 184), bold=False)
-    b_txt, b_sz = fit_text(draw, f"{DOMAIN_TEXT} · Sir Handicap · Kịch bản nhà cái", CW, 15, 12, bold=True)
-    draw_text(draw, (PAD + 2, footer_y + 24), b_txt, b_sz, (100, 116, 139), bold=True)
+    draw_text(draw, (PAD + 2, footer_y + 2), "Ước tính từ thị trường, không phải số liệu chính thức của nhà cái.", 12, (148, 163, 184), bold=False)
+    draw_text(draw, (PAD + 2, footer_y + 22), f"{DOMAIN_TEXT} · Sir Handicap · Kịch bản nhà cái", 12, (100, 116, 139), bold=True)
 
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
+
+    # Meta summary for Telegram caption
+    cap_shark_parts = []
+    if sp_pick_side in ("HOME", "AWAY"):
+        cap_shark_parts.append(f"{player_sp_item['text']} ({sp_pick_label})")
+    if tot_pick_side:
+        cap_shark_parts.append(f"{player_tot_item['text']} ({tot_pick_label})")
 
     meta = {
         "sport": sport,
         "sport_label": sport_lbl,
         "match_title": match_title,
         "league": str(match.get("league") or sport_lbl),
-        "kickoff_vn": fmt_time_line_vi(sport_lbl, match.get("kickoff_at"), None),
-        "house_needs": house_needs_line,
-        "shark_pick": shark_line if has_shark_active else "",
+        "kickoff_vn": fmt_time_line_compact_vi(sport_lbl, match.get("kickoff_at"), None),
+        "house_needs": " · ".join([x for x in (house_sp_text, house_tot_text) if x]),
+        "shark_pick": " · ".join(cap_shark_parts),
         "whale_order": whale_order_line,
         "total_stake_usd": total_stake,
     }
