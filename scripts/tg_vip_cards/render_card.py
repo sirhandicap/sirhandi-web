@@ -710,25 +710,40 @@ def render_vip_card_vi(
 
     house_needs_line = build_house_needs_line_vi(match, summary, sport)
 
+    # Guardrail Xung đột 2 chiều Tài/Xỉu (Bắt đáy Tài / Chặn đỉnh Xỉu) — đồng bộ 100% với lib/moneyFlowRules.ts
+    tot_open = parse_line_num(teaser.get("tot_open"))
+    tot_delta = round(tot_now - tot_open, 2) if (tot_open is not None and tot_now is not None) else None
+    tot_gap_over = round(tot_money - tot_bets, 2) if (tot_money is not None and tot_bets is not None) else None
+    tot_conflict_code = str((flow_direction or {}).get("total_conflict_code") or "").strip().upper()
+    if not is_soccer and not tot_conflict_code and tot_delta is not None:
+        if tot_delta <= -2.5 and ((tot_money is not None and tot_money >= 70) or (tot_gap_over is not None and tot_gap_over >= 20)):
+            tot_conflict_code = "BUY_DIP_OVER"
+        elif tot_delta >= 2.5 and ((tot_money is not None and tot_money <= 30) or (tot_gap_over is not None and tot_gap_over <= -20)):
+            tot_conflict_code = "FADE_TOP_UNDER"
+
     shark_parts: List[str] = []
-    if not is_soccer and flow_direction:
-        if flow_direction.get("spread_side"):
+    if not is_soccer and (flow_direction or tot_conflict_code):
+        if flow_direction and flow_direction.get("spread_side"):
             st = home_short if flow_direction["spread_side"] == "HOME" else away_short
             if spd_now is not None:
                 l_side = spd_now if flow_direction["spread_side"] == "HOME" else -spd_now
                 shark_parts.append(fmt_plain_margin_vi(st, l_side, compact=True))
             else:
                 shark_parts.append(st)
-        elif flow_direction.get("spread_strength") == "CONFLICT":
+        elif flow_direction and flow_direction.get("spread_strength") == "CONFLICT":
             shark_parts.append("Cách biệt: Dòng tiền trái chiều")
 
-        if flow_direction.get("total_side"):
+        if tot_conflict_code == "BUY_DIP_OVER":
+            shark_parts.append("Xung đột: Có tiền bắt đáy Tài")
+        elif tot_conflict_code == "FADE_TOP_UNDER":
+            shark_parts.append("Xung đột: Có tiền chặn đỉnh Xỉu")
+        elif flow_direction and flow_direction.get("total_side"):
             if tot_now is not None:
                 b = fmt_plain_total_bound("LOW" if flow_direction["total_side"] == "UNDER" else "HIGH", tot_now)
                 shark_parts.append(f"Tổng {b}")
             else:
                 shark_parts.append("Tổng Trên" if flow_direction["total_side"] == "OVER" else "Tổng Dưới")
-        elif flow_direction.get("total_strength") == "CONFLICT":
+        elif flow_direction and flow_direction.get("total_strength") == "CONFLICT":
             shark_parts.append("Tổng điểm: Dòng tiền trái chiều")
 
     # Optional brand-hidden Large Order peak (Mẫu A — ẩn hoàn toàn tên sàn, chỉ hiện đội + số tiền + Decimal odds)
@@ -758,7 +773,7 @@ def render_vip_card_vi(
         whale_order_line = f"{w_team_disp} thắng · {w_usd_str}{w_odds_str}"
 
     has_whale_order = bool(whale_order_line)
-    has_shark_pick = (not is_soccer) and ((flow_direction is not None) or has_whale_order)
+    has_shark_pick = (not is_soccer) and ((flow_direction is not None) or has_whale_order or bool(tot_conflict_code))
     has_shark_active = len(shark_parts) > 0
     shark_line = " · ".join(shark_parts) if has_shark_active else "Cân bằng — chưa có tín hiệu lệch"
 

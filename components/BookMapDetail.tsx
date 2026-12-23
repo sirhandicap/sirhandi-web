@@ -784,9 +784,29 @@ function SplitsDirectionBox({
     return hasSpdNum ? `${awayFull} ${formatSigned(-spdNum)}` : awayFull;
   })();
 
+  const totalConflictCode = String(
+    (direction as unknown as Record<string, unknown>).total_conflict_code || ''
+  ).toUpperCase();
+
   const totalLabel = (() => {
     if (direction.total_strength === 'CONFLICT') {
-      return `Total: ${tr(lang, 'flowDirConflict')}`;
+      if (totalConflictCode === 'BUY_DIP_OVER') {
+        return lang === 'vi'
+          ? 'Xung đột: Có tiền bắt đáy Tài'
+          : lang === 'zh'
+          ? '分歧：低位抄底大分'
+          : 'Conflict: Over buy-back';
+      }
+      if (totalConflictCode === 'FADE_TOP_UNDER') {
+        return lang === 'vi'
+          ? 'Xung đột: Có tiền chặn đỉnh Xỉu'
+          : lang === 'zh'
+          ? '分歧：高位压制小分'
+          : 'Conflict: Under fade-top';
+      }
+      return lang === 'vi'
+        ? `Tổng điểm: ${tr(lang, 'flowDirConflict')}`
+        : `Total: ${tr(lang, 'flowDirConflict')}`;
     }
     if (!direction.total_side) return null;
     const totStr = totNow !== null && totNow !== undefined && totNow !== '' ? ` ${totNow}` : '';
@@ -839,16 +859,27 @@ function SplitsDirectionBox({
             </span>
           )}
           {totalLabel && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
-              <span>{totalLabel}</span>
-              <span
-                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
-                  direction.total_strength
-                )}`}
-              >
-                {strengthText(direction.total_strength)}
+            direction.total_strength === 'CONFLICT' && totalConflictCode ? (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-amber-200 sm:text-sm">
+                <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-100">
+                  {lang === 'vi' ? 'Tài / Xỉu' : lang === 'zh' ? '总分' : 'Total'}
+                </span>
+                <span>{totalLabel}</span>
               </span>
-            </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
+                <span>{totalLabel}</span>
+                {direction.total_strength !== 'CONFLICT' && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
+                      direction.total_strength
+                    )}`}
+                  >
+                    {strengthText(direction.total_strength)}
+                  </span>
+                )}
+              </span>
+            )
           )}
         </div>
       ) : (

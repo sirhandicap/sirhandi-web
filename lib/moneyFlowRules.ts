@@ -263,13 +263,49 @@ export function evaluateMoneyFlowRules(
   // R5 Total (Ép giảm sâu <= -2.5đ): BẬT cho cả NBA (14-10, +11.2% ROI; Forward 7-5) & NFL (2-0)
   // - NBA: STRONG từ <= -2.5đ
   // - NFL: STRONG từ <= -3.5đ, LEAN từ -2.5đ đến -3.0đ
+  // - Guardrail Xung đột 2 chiều (Bắt đáy Tài / Chặn đỉnh Xỉu):
+  //   1) Line tụt sâu <= -2.5đ NHƯNG tiền thật dồn ngược mạnh vào Over (>= 70% tiền Over hoặc chênh >= +20%)
+  //      -> CONFLICT ('BUY_DIP_OVER'): "Xung đột: Có tiền bắt đáy Tài"
+  //   2) Line tăng sâu >= +2.5đ NHƯNG tiền thật dồn ngược mạnh vào Under (<= 30% tiền Over tức >= 70% tiền Under, hoặc chênh <= -20%)
+  //      -> CONFLICT ('FADE_TOP_UNDER'): "Xung đột: Có tiền chặn đỉnh Xỉu"
+  let totalConflictCode: 'BUY_DIP_OVER' | 'FADE_TOP_UNDER' | null = null;
+
   if (totDelta !== null && totDelta <= -2.5) {
-    const r5Weight = isNfl ? (totDelta <= -3.5 ? 2 : 1.5) : 2;
-    totVotes.push({
-      side: 'UNDER',
-      weight: r5Weight,
-      tag: `R5 Total Under (${totOpen}→${totNow}, ${totDelta})`,
-    });
+    const hasHeavyOverBuyDip =
+      (totMoneyOver !== null && totMoneyOver >= 70) ||
+      (totGapOver !== null && totGapOver >= 20);
+
+    if (hasHeavyOverBuyDip) {
+      totalConflictCode = 'BUY_DIP_OVER';
+      const mStr = totMoneyOver !== null ? `${Math.round(totMoneyOver)}% tiền Over` : '';
+      const gStr = totGapOver !== null ? `+${Math.round(totGapOver)}%` : '';
+      const detail = [mStr, gStr].filter(Boolean).join(', ');
+      adminSuppressed.push(
+        `R5 Total Under (${totOpen}→${totNow}, ${totDelta}) [Xung đột bắt đáy Tài: ${detail}]`
+      );
+    } else {
+      const r5Weight = isNfl ? (totDelta <= -3.5 ? 2 : 1.5) : 2;
+      totVotes.push({
+        side: 'UNDER',
+        weight: r5Weight,
+        tag: `R5 Total Under (${totOpen}→${totNow}, ${totDelta})`,
+      });
+    }
+  } else if (totDelta !== null && totDelta >= 2.5) {
+    const hasHeavyUnderFadeTop =
+      (totMoneyOver !== null && totMoneyOver <= 30) ||
+      (totGapOver !== null && totGapOver <= -20);
+
+    if (hasHeavyUnderFadeTop) {
+      totalConflictCode = 'FADE_TOP_UNDER';
+      const uMoney = totMoneyOver !== null ? Math.round(100 - totMoneyOver) : null;
+      const mStr = uMoney !== null ? `${uMoney}% tiền Under` : '';
+      const gStr = totGapOver !== null ? `${Math.round(totGapOver)}%` : '';
+      const detail = [mStr, gStr].filter(Boolean).join(', ');
+      adminSuppressed.push(
+        `Total Tăng sâu (${totOpen}→${totNow}, +${totDelta}) [Xung đột chặn đỉnh Xỉu: ${detail}]`
+      );
+    }
   }
 
   // T1-Total (Sổ thử nghiệm): TÁCH HẲN khỏi khách hàng, chỉ ghi log cho Admin theo dõi
@@ -286,19 +322,25 @@ export function evaluateMoneyFlowRules(
   }
 
   const spdRes = resolveOfficialVotes(spdVotes);
-  const totRes = resolveOfficialVotes(totVotes);
+  const totRes = totalConflictCode
+    ? { side: null, strength: 'CONFLICT' as FlowStrength, tags: totVotes.map((v) => v.tag) }
+    : resolveOfficialVotes(totVotes);
 
-  const summary: SplitsDirectionSummary = {
+  const summaryObj: Record<string, unknown> = {
     spread_side: spdRes.side,
     spread_strength: spdRes.strength,
     total_side: totRes.side,
     total_strength: totRes.strength,
   };
 
-  if (includeAdminRules) {
-    const allTags = [...spdRes.tags, ...totRes.tags, ...adminSuppressed];
-    if (allTags.length > 0) summary.admin_rules = allTags;
+  if (totalConflictCode) {
+    summaryObj.total_conflict_code = totalConflictCode;
   }
 
-  return summary;
+  if (includeAdminRules) {
+    const allTags = [...spdRes.tags, ...totRes.tags, ...adminSuppressed];
+    if (allTags.length > 0) summaryObj.admin_rules = allTags;
+  }
+
+  return summaryObj as unknown as SplitsDirectionSummary;
 }
