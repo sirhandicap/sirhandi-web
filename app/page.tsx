@@ -23,7 +23,8 @@ export const fetchCache = 'force-no-store';
 
 function sanitizeSummaryForCustomer(raw: BookMapSummary | null | undefined): BookMapSummary {
   if (!raw) return {};
-  return {
+  const r = raw as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {
     vegas_needs: raw.vegas_needs ? sanitizeBookmakerNames('vi', raw.vegas_needs) : undefined,
     spread_needs: raw.spread_needs ? sanitizeBookmakerNames('vi', raw.spread_needs) : undefined,
     total_needs: raw.total_needs ? sanitizeBookmakerNames('vi', raw.total_needs) : undefined,
@@ -32,6 +33,16 @@ function sanitizeSummaryForCustomer(raw: BookMapSummary | null | undefined): Boo
     tot_money_over_pct: raw.tot_money_over_pct ?? null,
     spd_bets_home_pct: raw.spd_bets_home_pct ?? null,
     tot_bets_over_pct: raw.tot_bets_over_pct ?? null,
+    ml_bets_home_pct: r.ml_bets_home_pct ?? null,
+    ml_money_home_pct: r.ml_money_home_pct ?? null,
+    ex_spd_money_home_pct: r.ex_spd_money_home_pct ?? null,
+    ex_house_sp_side: r.ex_house_sp_side ?? null,
+    stake_t120_usd: r.stake_t120_usd ?? null,
+    stake_t20_usd: r.stake_t20_usd ?? null,
+    pb_spd_open: r.pb_spd_open ?? null,
+    pb_spd_now: r.pb_spd_now ?? null,
+    pb_tot_open: r.pb_tot_open ?? null,
+    pb_tot_now: r.pb_tot_now ?? null,
     best_label: raw.best_label ? sanitizeBookmakerNames('vi', raw.best_label) : undefined,
     best_pl: raw.best_pl ?? null,
     worst_label: raw.worst_label ? sanitizeBookmakerNames('vi', raw.worst_label) : undefined,
@@ -44,6 +55,7 @@ function sanitizeSummaryForCustomer(raw: BookMapSummary | null | undefined): Boo
     ingame_stake_delta: raw.ingame_stake_delta ?? null,
     money_changed_at: raw.money_changed_at ?? null,
   };
+  return out as unknown as BookMapSummary;
 }
 
 function stripProbFromGrid4(
@@ -708,18 +720,66 @@ export default async function HomePage() {
           ? preGrid4.total_line
           : mTeaser.tot_now;
 
-      // Chấm định hướng Betting Splits hoàn toàn trên Server (không lộ rule/ngưỡng cho trình duyệt khách)
+      const rawSumRec = rawSum as unknown as Record<string, unknown>;
+      const preSumRec = (preSum || {}) as unknown as Record<string, unknown>;
+      const pickSumField = (k: string) =>
+        (hasStarted ? preSumRec[k] : undefined) ?? rawSumRec[k];
+
+      // Xác định phía lời của bảng 4x4 (trục Kèo chấp) để khóa điều kiện Lợi thế / Chịu rủi ro
+      let exHouseSpSide: 'HOME' | 'AWAY' | 'EVEN' = 'EVEN';
+      const sumHouseSide = String(pickSumField('ex_house_sp_side') || '').toUpperCase();
+      if (sumHouseSide === 'HOME' || sumHouseSide === 'AWAY') {
+        exHouseSpSide = sumHouseSide;
+      } else {
+        const g4Ref = preGrid4 || rawM2dFull.grid_4x4 || null;
+        if (g4Ref?.marginals?.fav_cover && g4Ref?.marginals?.dog_cover) {
+          const fPl = g4Ref.marginals.fav_cover.ev_pl;
+          const dPl = g4Ref.marginals.dog_cover.ev_pl;
+          const favIsHome = String(g4Ref.fav_team || '').trim().toUpperCase() === homeTeamStr;
+          if (fPl !== null && dPl !== null) {
+            if (fPl > dPl) exHouseSpSide = favIsHome ? 'HOME' : 'AWAY';
+            else if (dPl > fPl) exHouseSpSide = favIsHome ? 'AWAY' : 'HOME';
+          }
+        }
+      }
+
+      // Chấm định hướng v2.1 Final hoàn toàn trên Server (Nguồn A thuần Playbook + Juice, tách Nguồn B)
+      const pbSpdOpen = (pickSumField('pb_spd_open') as number | string | null | undefined) ?? mTeaser.spd_open;
+      const pbSpdNow = (pickSumField('pb_spd_now') as number | string | null | undefined) ?? frozenSpdNow;
+      const pbTotOpen = (pickSumField('pb_tot_open') as number | string | null | undefined) ?? mTeaser.tot_open;
+      const pbTotNow = (pickSumField('pb_tot_now') as number | string | null | undefined) ?? frozenTotNow;
+
+      // Bảo vệ tương thích ngược: nếu bản ghi cũ chưa có ex_spd_money_home_pct thì ưu tiên mVip (thuần Playbook) cho Rule Engine
+      const hasV21Separated = pickSumField('ex_spd_money_home_pct') !== undefined && pickSumField('ex_spd_money_home_pct') !== null;
+      const pbSpdMoney = hasV21Separated
+        ? (pickSumField('spd_money_home_pct') as number | string | null | undefined) ?? mVip.spd_money_home
+        : mVip.spd_money_home ?? (pickSumField('spd_money_home_pct') as number | string | null | undefined);
+      const pbTotMoney = hasV21Separated
+        ? (pickSumField('tot_money_over_pct') as number | string | null | undefined) ?? mVip.tot_money_over
+        : mVip.tot_money_over ?? (pickSumField('tot_money_over_pct') as number | string | null | undefined);
+
       const splitsDirection = evaluateMoneyFlowRules(
         {
           sport: row.sport as MatchRow['sport'],
-          spd_open: mTeaser.spd_open,
-          spd_now: frozenSpdNow,
-          tot_open: mTeaser.tot_open,
-          tot_now: frozenTotNow,
-          spd_bets_home: (hasStarted ? preSum?.spd_bets_home_pct : undefined) ?? rawSum.spd_bets_home_pct ?? mVip.spd_bets_home,
-          spd_money_home: (hasStarted ? preSum?.spd_money_home_pct : undefined) ?? rawSum.spd_money_home_pct ?? mVip.spd_money_home,
-          tot_bets_over: (hasStarted ? preSum?.tot_bets_over_pct : undefined) ?? rawSum.tot_bets_over_pct ?? mVip.tot_bets_over,
-          tot_money_over: (hasStarted ? preSum?.tot_money_over_pct : undefined) ?? rawSum.tot_money_over_pct ?? mVip.tot_money_over,
+          spd_open: pbSpdOpen,
+          spd_now: pbSpdNow,
+          tot_open: pbTotOpen,
+          tot_now: pbTotNow,
+          spd_bets_home: (pickSumField('spd_bets_home_pct') as number | string | null | undefined) ?? mVip.spd_bets_home,
+          spd_money_home: pbSpdMoney,
+          tot_bets_over: (pickSumField('tot_bets_over_pct') as number | string | null | undefined) ?? mVip.tot_bets_over,
+          tot_money_over: pbTotMoney,
+          spd_home_price: pickSumField('spd_home_price') as number | string | null | undefined,
+          spd_away_price: pickSumField('spd_away_price') as number | string | null | undefined,
+          over_price: pickSumField('over_price') as number | string | null | undefined,
+          under_price: pickSumField('under_price') as number | string | null | undefined,
+          ex_spd_money_home: hasV21Separated
+            ? (pickSumField('ex_spd_money_home_pct') as number | string | null | undefined)
+            : (pickSumField('spd_money_home_pct') as number | string | null | undefined),
+          ex_house_sp_side: exHouseSpSide,
+          flag_repricing: Boolean(pickSumField('flag_repricing')),
+          flag_news_flip: Boolean(pickSumField('flag_news_flip')),
+          splits_age_h: pickSumField('splits_age_h') as number | string | null | undefined,
           is_live_without_pregame: hasStarted && !preSnap,
         },
         isAdminUser
