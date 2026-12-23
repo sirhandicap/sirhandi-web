@@ -861,15 +861,44 @@ export async function downloadMatchBookMapCard(
     tData.spd_now !== null && tData.spd_now !== undefined && tData.spd_now !== ''
       ? Number(tData.spd_now)
       : NaN;
+  const totOpenNum =
+    tData.tot_open !== null && tData.tot_open !== undefined && tData.tot_open !== ''
+      ? Number(tData.tot_open)
+      : NaN;
   const totNowNum =
     tData.tot_now !== null && tData.tot_now !== undefined && tData.tot_now !== ''
       ? Number(tData.tot_now)
       : NaN;
 
+  // Đọc mã xung đột Tài/Xỉu 2 chiều từ Server (kèm fallback tính trực tiếp từ open/now + splits)
+  let totalConflictCode = String(
+    ((flowDir as unknown as Record<string, unknown>) || {}).total_conflict_code || ''
+  )
+    .trim()
+    .toUpperCase();
+  if (!isSoccer && !totalConflictCode && !Number.isNaN(totOpenNum) && !Number.isNaN(totNowNum)) {
+    const totDelta = Math.round((totNowNum - totOpenNum) * 100) / 100;
+    const totGapOver =
+      totMoneyPct !== null && totBetsPct !== null
+        ? Math.round((totMoneyPct - totBetsPct) * 100) / 100
+        : null;
+    if (
+      totDelta <= -2.5 &&
+      ((totMoneyPct !== null && totMoneyPct >= 70) || (totGapOver !== null && totGapOver >= 20))
+    ) {
+      totalConflictCode = 'BUY_DIP_OVER';
+    } else if (
+      totDelta >= 2.5 &&
+      ((totMoneyPct !== null && totMoneyPct <= 30) || (totGapOver !== null && totGapOver <= -20))
+    ) {
+      totalConflictCode = 'FADE_TOP_UNDER';
+    }
+  }
+
   const houseNeedsLine = buildHouseNeedsLine(match, bm, lang);
   const sharkParts: string[] = [];
-  if (flowDir) {
-    if (flowDir.spread_side) {
+  if (!isSoccer && (flowDir || totalConflictCode)) {
+    if (flowDir?.spread_side) {
       const sideTeam = flowDir.spread_side === 'HOME' ? homeShort : awayShort;
       if (!Number.isNaN(spdNowNum)) {
         const lineForSide = flowDir.spread_side === 'HOME' ? spdNowNum : -spdNowNum;
@@ -877,11 +906,27 @@ export async function downloadMatchBookMapCard(
       } else {
         sharkParts.push(sideTeam);
       }
-    } else if (flowDir.spread_strength === 'CONFLICT') {
+    } else if (flowDir?.spread_strength === 'CONFLICT') {
       sharkParts.push(`${ec.chipMargin}: ${ec.flowDirConflict}`);
     }
 
-    if (flowDir.total_side) {
+    if (totalConflictCode === 'BUY_DIP_OVER') {
+      sharkParts.push(
+        lang === 'vi'
+          ? 'Xung đột: Có tiền bắt đáy Tài'
+          : lang === 'zh'
+          ? '分歧：低位抄底大分'
+          : 'Conflict: Over buy-back'
+      );
+    } else if (totalConflictCode === 'FADE_TOP_UNDER') {
+      sharkParts.push(
+        lang === 'vi'
+          ? 'Xung đột: Có tiền chặn đỉnh Xỉu'
+          : lang === 'zh'
+          ? '分歧：高位压制小分'
+          : 'Conflict: Under fade-top'
+      );
+    } else if (flowDir?.total_side) {
       if (!Number.isNaN(totNowNum)) {
         const bound = formatPlainTotalBound(flowDir.total_side === 'UNDER' ? 'LOW' : 'HIGH', totNowNum);
         sharkParts.push(lang === 'zh' ? `${ec.totalPrefix}${bound}` : `${ec.totalPrefix} ${bound}`);
@@ -889,11 +934,11 @@ export async function downloadMatchBookMapCard(
         const sideWord = flowDir.total_side === 'OVER' ? ec.splitsHighWord : ec.splitsLowWord;
         sharkParts.push(lang === 'zh' ? `${ec.totalPrefix}${sideWord}` : `${ec.totalPrefix} ${sideWord}`);
       }
-    } else if (flowDir.total_strength === 'CONFLICT') {
+    } else if (flowDir?.total_strength === 'CONFLICT') {
       sharkParts.push(`${ec.chipTotal}: ${ec.flowDirConflict}`);
     }
   }
-  const hasSharkPick = !isSoccer && Boolean(flowDir);
+  const hasSharkPick = !isSoccer && Boolean(flowDir || totalConflictCode);
   const sharkLine = sharkParts.length > 0 ? sharkParts.join(' · ') : ec.flowDirNeutral;
   const hasSharkActive = sharkParts.length > 0;
 
