@@ -13,7 +13,7 @@ import {
   Radio,
   TrendingUp,
 } from 'lucide-react';
-import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow, SplitsDirectionSummary } from '@/lib/supabase';
+import type { BookMapMatrix2D, BookMapRow, BookMapSnapshot, MatchRow } from '@/lib/supabase';
 import {
   formatDecimal,
   formatSigned,
@@ -150,10 +150,127 @@ export function BookMapDetail({
           .replace(/\bTotal\s*:/gi, 'Tài / Xỉu:')
       : vegasNeedsRaw;
 
+  const sumRec = sum as unknown as Record<string, unknown>;
+  const hasV21ExField = sumRec.ex_spd_money_home_pct !== undefined && sumRec.ex_spd_money_home_pct !== null;
+  // Nguồn A (Thuần Playbook — dùng cho "Thị trường chung")
   const spdBets = parsePctNumber(sum.spd_bets_home_pct ?? v?.spd_bets_home);
-  const spdMoney = parsePctNumber(sum.spd_money_home_pct ?? v?.spd_money_home);
+  const spdMoney = parsePctNumber(
+    hasV21ExField ? (sum.spd_money_home_pct ?? v?.spd_money_home) : (v?.spd_money_home ?? sum.spd_money_home_pct)
+  );
   const totBets = parsePctNumber(sum.tot_bets_over_pct ?? v?.tot_bets_over);
-  const totMoney = parsePctNumber(sum.tot_money_over_pct ?? v?.tot_money_over);
+  const totMoney = parsePctNumber(
+    hasV21ExField ? (sum.tot_money_over_pct ?? v?.tot_money_over) : (v?.tot_money_over ?? sum.tot_money_over_pct)
+  );
+  const mlBets = parsePctNumber(sumRec.ml_bets_home_pct as number | string | null | undefined);
+  const mlMoney = parsePctNumber(sumRec.ml_money_home_pct as number | string | null | undefined);
+  // Nguồn B (Thuần Sàn đối ứng — chỉ Chấp/ML, bỏ hoàn toàn thanh Tổng điểm)
+  const exSpdMoney = parsePctNumber(
+    (hasV21ExField ? sumRec.ex_spd_money_home_pct : sum.spd_money_home_pct) as number | string | null | undefined
+  );
+
+  // Neo thống nhất 1 mốc kèo duy nhất toàn thẻ (ưu tiên grid_4x4)
+  const anchorHomeSpd: number | null = (() => {
+    if (grid4 && grid4.fav_spread != null && grid4.fav_team) {
+      const fIsHome = String(grid4.fav_team).trim().toUpperCase() === String(match.home_team || '').trim().toUpperCase();
+      return fIsHome ? Number(grid4.fav_spread) : -Number(grid4.fav_spread);
+    }
+    const raw = sumRec.pb_spd_now ?? t.spd_now;
+    const n = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : null;
+  })();
+
+  const anchorTotLine: number | null = (() => {
+    if (grid4 && grid4.total_line != null) return Number(grid4.total_line);
+    const raw = sumRec.pb_tot_now ?? t.tot_now;
+    const n = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : null;
+  })();
+
+  const openSpdNum = (() => {
+    const raw = sumRec.pb_spd_open ?? t.spd_open;
+    const n = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : null;
+  })();
+
+  const openTotNum = (() => {
+    const raw = sumRec.pb_tot_open ?? t.tot_open;
+    const n = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : null;
+  })();
+
+  const fmtPlainMarginWeb = (teamShort: string, line: number): string => {
+    if (Math.abs((Math.abs(line) % 1) - 0.5) < 0.01) {
+      if (line < 0) {
+        const n = Math.ceil(Math.abs(line));
+        return lang === 'vi' ? `${teamShort} thắng ${n}+` : `${teamShort} wins ${n}+`;
+      }
+      const n = Math.floor(Math.abs(line));
+      if (n === 0) return lang === 'vi' ? `${teamShort} thắng` : `${teamShort} wins`;
+      return lang === 'vi' ? `${teamShort} không thua quá ${n}` : `${teamShort} +${line}`;
+    }
+    return `${teamShort} ${formatSigned(line)}`;
+  };
+
+  const fmtPlainBoundWeb = (side: 'LOW' | 'HIGH', line: number): string => {
+    if (Math.abs((Math.abs(line) % 1) - 0.5) < 0.01) {
+      return side === 'LOW' ? `≤${Math.floor(line)}` : `≥${Math.ceil(line)}`;
+    }
+    return side === 'LOW' ? `≤${line}` : `≥${line}`;
+  };
+
+  // Xác định 2 dòng PHE CHỊ CÁI (Chấp / Tổng) từ grid_4x4.marginals
+  const houseSpText = (() => {
+    if (grid4?.marginals?.fav_cover && grid4?.marginals?.dog_cover && grid4.fav_spread != null) {
+      const fPl = grid4.marginals.fav_cover.ev_pl;
+      const dPl = grid4.marginals.dog_cover.ev_pl;
+      if (fPl !== null && dPl !== null) {
+        return fPl >= dPl
+          ? fmtPlainMarginWeb(favShort, Number(grid4.fav_spread))
+          : fmtPlainMarginWeb(dogShort, -Number(grid4.fav_spread));
+      }
+    }
+    return vegasNeedsDisplay;
+  })();
+
+  const houseTotText = (() => {
+    if (grid4?.marginals?.under && grid4?.marginals?.over && anchorTotLine !== null) {
+      const uPl = grid4.marginals.under.ev_pl;
+      const oPl = grid4.marginals.over.ev_pl;
+      if (uPl !== null && oPl !== null) {
+        const b = fmtPlainBoundWeb(uPl >= oPl ? 'LOW' : 'HIGH', anchorTotLine);
+        return lang === 'vi' ? `Tổng ${b}` : `Total ${b}`;
+      }
+    }
+    return '—';
+  })();
+
+  // Đọc kết quả v2.1 từ Server (không chạy rule ở Client)
+  const dirRec = (sum.splits_direction || null) as unknown as Record<string, unknown> | null;
+  const v21 = (dirRec?.v21 || null) as Record<string, unknown> | null;
+  const houseSpBadge = String(v21?.sp_house_badge || 'NONE'); // 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE'
+  const spPickSide = (v21?.sp_pick_side as 'HOME' | 'AWAY' | null) ?? sum.splits_direction?.spread_side ?? null;
+  const spPickLabel = (v21?.sp_label as string | null) ?? null;
+  const totSignalCode = String(v21?.tot_signal_code || 'NONE');
+  const totPickSide = (v21?.tot_pick_side as string | null) ?? sum.splits_direction?.total_side ?? null;
+  const totPickLabel = (v21?.tot_label as string | null) ?? null;
+
+  // Bước nhảy thanh khoản T-120 -> T-20 -> Hiện tại
+  const stakeFlowText = (() => {
+    const chain: string[] = [];
+    const pushVal = (x: unknown) => {
+      const n = typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0;
+      if (!n) return;
+      const s = formatUsd(n);
+      if (chain.length === 0 || chain[chain.length - 1] !== s) chain.push(s);
+    };
+    pushVal(sumRec.stake_t120_usd);
+    pushVal(sumRec.stake_t20_usd);
+    pushVal(activeStake);
+    if (chain.length === 0) return '';
+    return chain.length > 1
+      ? `${lang === 'vi' ? 'Thanh khoản' : 'Liquidity'}: ${chain.join(' → ')}`
+      : `${lang === 'vi' ? 'Tổng tiền ghi nhận' : 'Total recorded'}: ${chain[0]}`;
+  })();
 
   const refSoccerOdds =
     t.odds_1x ||
@@ -319,7 +436,7 @@ export function BookMapDetail({
         <span className="text-[11px] text-slate-400">{frozenTimeText}</span>
       </div>
 
-      {/* Row 1: Biến động kèo (tách lên trên để khung chụp điện thoại gom trọn Nhà cái muốn + P/L + Heatmap) */}
+      {/* Row 1: Biến động kèo đồng bộ 1 mốc */}
       <SummaryTile
         label={tr(lang, 'lineMovement')}
         value={
@@ -329,10 +446,23 @@ export function BookMapDetail({
               : isAdmin && refSoccerOdds
               ? `1X2: ${formatDecimal(refSoccerOdds.h)} - ${formatDecimal(refSoccerOdds.d)} - ${formatDecimal(refSoccerOdds.a)}`
               : '—'
-            : t.spd_now != null
-            ? lang === 'vi'
-              ? `Kèo chấp ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Tài / Xỉu ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
-              : `Spread ${t.spd_open != null ? `${t.spd_open}→` : ''}${t.spd_now} · Total ${t.tot_open != null ? `${t.tot_open}→` : ''}${t.tot_now ?? '—'}`
+            : anchorHomeSpd !== null
+            ? (() => {
+                const dSpVal = openSpdNum !== null ? Math.round((anchorHomeSpd - openSpdNum) * 10) / 10 : 0;
+                const spPart =
+                  openSpdNum !== null && Math.abs(dSpVal) >= 0.01
+                    ? `${homeShort} ${formatSigned(openSpdNum)} → ${formatSigned(anchorHomeSpd)}${
+                        Math.abs(dSpVal) >= 3 ? ` (${lang === 'vi' ? 'Lật' : 'Flip'} ${Math.abs(dSpVal)}đ)` : ''
+                      }`
+                    : `${homeShort} ${formatSigned(anchorHomeSpd)}`;
+                const totPart =
+                  anchorTotLine !== null
+                    ? openTotNum !== null && Math.abs(anchorTotLine - openTotNum) >= 0.01
+                      ? `${lang === 'vi' ? 'Tổng' : 'Total'} ${openTotNum} → ${anchorTotLine}`
+                      : `${lang === 'vi' ? 'Tổng' : 'Total'} ${anchorTotLine}`
+                    : '';
+                return [spPart, totPart].filter(Boolean).join(' · ');
+              })()
             : '—'
         }
         sub={
@@ -355,39 +485,203 @@ export function BookMapDetail({
         }
       />
 
-      {/* Row 2: Nhà cái muốn + Expected P/L nằm sát cụm Best/Worst & Heatmap */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
-        <div className="sm:col-span-2">
-          <SummaryTile
-            label={tr(lang, 'vegasNeeds')}
-            value={paywallEnabled && !v ? '🔒 VIP' : vegasNeedsDisplay}
-            accent="gold"
-            sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
-          />
-        </div>
-        <SummaryTile
-          label={tr(lang, 'expectedPl')}
-          value={expectedPl !== null ? formatSignedUsd(expectedPl) : '—'}
-          accent={expectedPl !== null && expectedPl < 0 ? 'rose' : 'emerald'}
-          sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
-        />
-      </div>
+      {/* Row 2 (NBA/NFL v2.1): 2 Thế lực đối kháng — PHE CHỊ CÁI vs PHE NGƯỜI CHƠI (tách 2 dòng Chấp / Tổng, bỏ 2 ô thích/sợ lặp) */}
+      {!isSoccer ? (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {/* Hộp trái: PHE CHỊ CÁI (bỏ phần mở ngoặc; Chịu rủi ro dùng tông ĐỎ; hàng Tổng luôn trống nhãn) */}
+          <div className="rounded-2xl border border-gold/45 bg-[#17150F] p-4">
+            <div className="border-b border-slate-800 pb-2 text-xs font-extrabold uppercase tracking-wider text-goldSoft">
+              {lang === 'vi' ? 'PHE CHỊ CÁI' : 'HOUSE POSITION'}
+            </div>
+            <div className="mt-2.5 space-y-2">
+              <div
+                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 ${
+                  houseSpBadge === 'LOI_THE'
+                    ? 'border border-emerald-500/45 bg-emerald-500/10'
+                    : houseSpBadge === 'CHIU_RUI_RO'
+                    ? 'border border-rose-500/55 bg-rose-500/15'
+                    : ''
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="w-11 shrink-0 text-xs font-bold text-slate-400">
+                    {lang === 'vi' ? 'Chấp' : 'Spd'}
+                  </span>
+                  <span
+                    className={`truncate text-sm font-bold sm:text-base ${
+                      houseSpBadge !== 'NONE' ? 'text-amber-100' : 'text-slate-300 font-medium'
+                    }`}
+                  >
+                    {paywallEnabled && !v ? '🔒 VIP' : houseSpText}
+                  </span>
+                </div>
+                {houseSpBadge === 'LOI_THE' && (
+                  <span className="shrink-0 rounded-md border border-emerald-500/55 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                    {lang === 'vi' ? 'Lợi thế' : 'Edge'}
+                  </span>
+                )}
+                {houseSpBadge === 'CHIU_RUI_RO' && (
+                  <span className="shrink-0 rounded-md border border-rose-500/60 bg-rose-500/25 px-2 py-0.5 text-[11px] font-bold text-rose-200">
+                    {lang === 'vi' ? 'Chịu rủi ro' : 'At Risk'}
+                  </span>
+                )}
+              </div>
 
-      {/* Row 3: Best Case & Worst Case side-by-side right above Heatmap */}
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-        <SummaryTile
-          label={tr(lang, 'bestCase')}
-          value={bestPl !== null ? formatSignedUsd(bestPl) : '—'}
-          accent="emerald"
-          sub={bestLabel || '—'}
-        />
-        <SummaryTile
-          label={tr(lang, 'worstCase')}
-          value={worstPl !== null ? formatSignedUsd(worstPl) : '—'}
-          accent="rose"
-          sub={worstLabel || '—'}
-        />
-      </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="w-11 shrink-0 text-xs font-bold text-slate-400">
+                    {lang === 'vi' ? 'Tổng' : 'Tot'}
+                  </span>
+                  <span className="truncate text-sm font-medium text-slate-400 sm:text-base">
+                    {paywallEnabled && !v ? '🔒 VIP' : houseTotText}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Hộp phải: PHE NGƯỜI CHƠI (bỏ phần mở ngoặc; Tránh Xỉu/Tài dùng tông ĐỎ cảnh báo) */}
+          <div className="rounded-2xl border border-sky-500/45 bg-[#0E1929] p-4">
+            <div className="border-b border-slate-800 pb-2 text-xs font-extrabold uppercase tracking-wider text-sky-300">
+              {lang === 'vi' ? 'PHE NGƯỜI CHƠI' : 'PLAYER FLOW'}
+            </div>
+            <div className="mt-2.5 space-y-2">
+              {/* Dòng Chấp */}
+              {(() => {
+                const hasSp = Boolean(spPickSide);
+                const spTeam = spPickSide === 'HOME' ? homeShort : awayShort;
+                const spLineVal =
+                  anchorHomeSpd !== null ? (spPickSide === 'HOME' ? anchorHomeSpd : -anchorHomeSpd) : null;
+                const spText = hasSp
+                  ? spLineVal !== null
+                    ? fmtPlainMarginWeb(spTeam, spLineVal)
+                    : spTeam
+                  : lang === 'vi'
+                  ? 'Chưa rõ hướng'
+                  : 'Neutral';
+                return (
+                  <div
+                    className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 ${
+                      hasSp ? 'border border-sky-500/45 bg-sky-500/10' : ''
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="w-11 shrink-0 text-xs font-bold text-slate-400">
+                        {lang === 'vi' ? 'Chấp' : 'Spd'}
+                      </span>
+                      <span
+                        className={`truncate text-sm sm:text-base ${
+                          hasSp ? 'font-bold text-sky-100' : 'font-medium text-slate-500'
+                        }`}
+                      >
+                        {spText}
+                      </span>
+                    </div>
+                    {hasSp && spPickLabel && (
+                      <span className="shrink-0 rounded-md border border-sky-500/50 bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                        {spPickLabel}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Dòng Tổng */}
+              {(() => {
+                const lineStr = anchorTotLine !== null ? ` ${anchorTotLine}` : '';
+                const isAvoidUnder = totSignalCode === 'DO_DAY_TAI' || totPickSide === 'AVOID_UNDER';
+                const isAvoidOver = totSignalCode === 'CHAN_DINH_XIU' || totPickSide === 'AVOID_OVER';
+                const isWarn = isAvoidUnder || isAvoidOver;
+                const isPush = totPickSide === 'OVER' || totPickSide === 'UNDER';
+
+                const totText = isAvoidUnder
+                  ? `${lang === 'vi' ? 'Tránh Xỉu' : 'Avoid Under'}${lineStr}`
+                  : isAvoidOver
+                  ? `${lang === 'vi' ? 'Tránh Tài' : 'Avoid Over'}${lineStr}`
+                  : totPickSide === 'OVER'
+                  ? `${lang === 'vi' ? 'Tài' : 'Over'}${lineStr}`
+                  : totPickSide === 'UNDER'
+                  ? `${lang === 'vi' ? 'Xỉu' : 'Under'}${lineStr}`
+                  : lang === 'vi'
+                  ? 'Cân bằng'
+                  : 'Balanced';
+
+                return (
+                  <div
+                    className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 ${
+                      isWarn
+                        ? 'border border-rose-500/55 bg-rose-500/15'
+                        : isPush
+                        ? 'border border-emerald-500/45 bg-emerald-500/10'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="w-11 shrink-0 text-xs font-bold text-slate-400">
+                        {lang === 'vi' ? 'Tổng' : 'Tot'}
+                      </span>
+                      <span
+                        className={`truncate text-sm sm:text-base ${
+                          isWarn
+                            ? 'font-bold text-rose-100'
+                            : isPush
+                            ? 'font-bold text-emerald-100'
+                            : 'font-medium text-slate-500'
+                        }`}
+                      >
+                        {totText}
+                      </span>
+                    </div>
+                    {isWarn && totPickLabel && (
+                      <span className="shrink-0 rounded-md border border-rose-500/60 bg-rose-500/25 px-2 py-0.5 text-[11px] font-bold text-rose-200">
+                        {totPickLabel}
+                      </span>
+                    )}
+                    {isPush && totPickLabel && (
+                      <span className="shrink-0 rounded-md border border-emerald-500/55 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                        {totPickLabel}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+            <div className="sm:col-span-2">
+              <SummaryTile
+                label={tr(lang, 'vegasNeeds')}
+                value={paywallEnabled && !v ? '🔒 VIP' : vegasNeedsDisplay}
+                accent="gold"
+                sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
+              />
+            </div>
+            <SummaryTile
+              label={tr(lang, 'expectedPl')}
+              value={expectedPl !== null ? formatSignedUsd(expectedPl) : '—'}
+              accent={expectedPl !== null && expectedPl < 0 ? 'rose' : 'emerald'}
+              sub={`${tr(lang, 'totalCounted')}: ${formatUsd(activeStake)}`}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+            <SummaryTile
+              label={tr(lang, 'bestCase')}
+              value={bestPl !== null ? formatSignedUsd(bestPl) : '—'}
+              accent="emerald"
+              sub={bestLabel || '—'}
+            />
+            <SummaryTile
+              label={tr(lang, 'worstCase')}
+              value={worstPl !== null ? formatSignedUsd(worstPl) : '—'}
+              accent="rose"
+              sub={worstLabel || '—'}
+            />
+          </div>
+        </>
+      )}
 
       {/* Soccer Diagnosis Banner */}
       {isSoccer && sum.diag_status && (
@@ -491,52 +785,108 @@ export function BookMapDetail({
         )}
 
         <div className="rounded-xl border border-slate-800 bg-obsidian/60 p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-bold text-silver">
-            <TrendingUp className="h-4 w-4 text-emerald-400" />
-            {isSoccer ? tr(lang, 'soccerFlowTitle') : tr(lang, 'bettingSplitsTitle')}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-silver">
+            <span className="inline-flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-sky-400" />
+              {isSoccer
+                ? tr(lang, 'soccerFlowTitle')
+                : lang === 'vi'
+                ? 'TỔNG QUAN THỊ TRƯỜNG LỆNH'
+                : 'MARKET ORDER OVERVIEW'}
+            </span>
+            {!isSoccer && (
+              <span className="inline-flex items-center gap-3 text-[11px] font-medium text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-sky-400" />
+                  {lang === 'vi' ? 'Trái (Chủ / Tài)' : 'Left (Home / Over)'}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" />
+                  {lang === 'vi' ? 'Phải (Khách / Xỉu)' : 'Right (Away / Under)'}
+                </span>
+              </span>
+            )}
           </div>
 
           {!isSoccer ? (
-            <div className="space-y-4">
-              <SplitsBar
-                title={`${tr(lang, 'splitsSpreadPrefix')} (${homeFull} ${formatSigned(t.spd_now)})`}
-                leftLabel={homeFull}
-                rightLabel={awayFull}
-                betsPct={spdBets}
-                moneyPct={spdMoney}
-                lang={lang}
-              />
-              <SplitsBar
-                title={
-                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
-                    ? `${tr(lang, 'splitsTotalPrefix')} (${tr(lang, 'splitsLineWord')} ${t.tot_now})`
-                    : tr(lang, 'splitsTotalPrefix')
-                }
-                leftLabel={
-                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
-                    ? `${tr(lang, 'splitsAboveWord')} ${t.tot_now}`
-                    : tr(lang, 'splitsAboveWord')
-                }
-                rightLabel={
-                  t.tot_now !== undefined && t.tot_now !== null && t.tot_now !== ''
-                    ? `${tr(lang, 'splitsBelowWord')} ${t.tot_now}`
-                    : tr(lang, 'splitsBelowWord')
-                }
-                betsPct={totBets}
-                moneyPct={totMoney}
-                lang={lang}
-              />
-              {sum.splits_direction && (
-                <SplitsDirectionBox
-                  direction={sum.splits_direction}
-                  homeFull={homeFull}
-                  awayFull={awayFull}
-                  spdNow={t.spd_now}
-                  totNow={t.tot_now}
-                  isAdmin={isAdmin}
-                  lang={lang}
-                />
+            <div className="space-y-3.5">
+              {/* Khung 1: THỊ TRƯỜNG CHUNG (100% Nguồn A, 2 lực đối kháng cân bằng, không gắn nhãn giá ăn) */}
+              <div className="rounded-xl border border-slate-800/90 bg-panel/70 p-3.5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                  <span>{lang === 'vi' ? 'Thị trường chung' : 'Broad Market'}</span>
+                  <span className="font-normal normal-case text-slate-500">
+                    {anchorHomeSpd !== null ? `${homeShort} ${formatSigned(anchorHomeSpd)}` : ''}
+                    {anchorHomeSpd !== null && anchorTotLine !== null ? ' · ' : ''}
+                    {anchorTotLine !== null ? `${lang === 'vi' ? 'Tổng' : 'Total'} ${anchorTotLine}` : ''}
+                  </span>
+                </div>
+                <div
+                  className={`grid grid-cols-1 gap-4 ${
+                    mlBets !== null || mlMoney !== null ? 'md:grid-cols-3' : 'md:grid-cols-2'
+                  }`}
+                >
+                  <DualForceSplitsBlock
+                    title={`${lang === 'vi' ? 'Kèo chấp' : 'Spread'}${
+                      anchorHomeSpd !== null ? ` (${homeShort} ${formatSigned(anchorHomeSpd)})` : ''
+                    }`}
+                    leftLabel={homeShort}
+                    rightLabel={awayShort}
+                    betsPct={spdBets}
+                    moneyPct={spdMoney}
+                    lang={lang}
+                  />
+                  <DualForceSplitsBlock
+                    title={
+                      anchorTotLine !== null
+                        ? `${lang === 'vi' ? 'Tổng điểm' : 'Total'} (${anchorTotLine})`
+                        : lang === 'vi'
+                        ? 'Tổng điểm'
+                        : 'Total'
+                    }
+                    leftLabel={lang === 'vi' ? 'Tài' : 'Over'}
+                    rightLabel={lang === 'vi' ? 'Xỉu' : 'Under'}
+                    betsPct={totBets}
+                    moneyPct={totMoney}
+                    lang={lang}
+                  />
+                  {(mlBets !== null || mlMoney !== null) && (
+                    <DualForceSplitsBlock
+                      title={lang === 'vi' ? 'Thắng / Thua (ML)' : 'Moneyline (ML)'}
+                      leftLabel={homeShort}
+                      rightLabel={awayShort}
+                      betsPct={mlBets}
+                      moneyPct={mlMoney}
+                      lang={lang}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Khung 2: NHỊP TIỀN LỚN (CHẤP / ML — Bỏ hẳn thanh Tổng điểm, ẩn hoàn toàn tên nguồn) */}
+              {exSpdMoney !== null && (
+                <div className="rounded-xl border border-slate-800/90 bg-panel/70 p-3.5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-goldSoft">
+                    <span>{lang === 'vi' ? 'Nhịp tiền lớn (Chấp / ML)' : 'Large Money Flow (Spread / ML)'}</span>
+                    {stakeFlowText && (
+                      <span className="font-semibold normal-case text-slate-300">{stakeFlowText}</span>
+                    )}
+                  </div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-bold">
+                    <span className="text-sky-300">
+                      {homeShort} {Math.round(exSpdMoney)}%
+                    </span>
+                    <span className="text-[11px] font-normal text-slate-400">
+                      {lang === 'vi' ? 'Kèo chấp / Thắng-Thua (ML)' : 'Spread / ML'}
+                    </span>
+                    <span className="text-amber-300">
+                      {100 - Math.round(exSpdMoney)}% {awayShort}
+                    </span>
+                  </div>
+                  <DualForceBar leftPct={exSpdMoney} />
+                </div>
               )}
+
+              {/* Dấu vết lệnh lớn (chỉ hiện khi có lệnh đột biến >= $5K, nằm dưới cùng) */}
               {(() => {
                 const rawT = t as Record<string, unknown>;
                 const wTeam = typeof rawT.whale_team === 'string' ? rawT.whale_team.trim() : '';
@@ -555,6 +905,13 @@ export function BookMapDetail({
                   </div>
                 );
               })()}
+
+              {/* Admin-only rule diagnostics */}
+              {isAdmin && sum.splits_direction?.admin_rules && sum.splits_direction.admin_rules.length > 0 && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-300/90">
+                  <strong>Admin Rules (v2.1):</strong> {sum.splits_direction.admin_rules.join(' · ')}
+                </div>
+              )}
               {isAdmin && t.poly_vol60 ? (
                 <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 sm:text-sm">
                   <strong>{tr(lang, 'soccerPolyFlow')}:</strong> {t.poly_side || '—'} ·{' '}
@@ -690,7 +1047,24 @@ function SummaryTile({
   );
 }
 
-function SplitsBar({
+function DualForceBar({ leftPct, muted = false }: { leftPct: number | null; muted?: boolean }) {
+  const pct = leftPct !== null ? Math.max(4, Math.min(96, Math.round(leftPct))) : 50;
+  return (
+    <div className="relative flex h-2.5 w-full items-center gap-1 overflow-visible">
+      <div
+        style={{ width: `${pct}%` }}
+        className={`h-full rounded-l-full ${muted ? 'bg-sky-400/85' : 'bg-sky-400'}`}
+      />
+      <div
+        style={{ width: `${100 - pct}%` }}
+        className={`h-full rounded-r-full ${muted ? 'bg-orange-400/85' : 'bg-amber-500'}`}
+      />
+      <span className="pointer-events-none absolute left-1/2 top-[-2px] bottom-[-2px] w-[1px] bg-slate-500/80" />
+    </div>
+  );
+}
+
+function DualForceSplitsBlock({
   title,
   leftLabel,
   rightLabel,
@@ -705,194 +1079,35 @@ function SplitsBar({
   moneyPct: number | null;
   lang: Lang;
 }) {
-  const gap =
-    betsPct !== null && moneyPct !== null ? Math.round(moneyPct - betsPct) : null;
-  const isSharp = gap !== null && Math.abs(gap) >= 10;
-
   return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-1 text-xs sm:text-sm">
-        <span className="font-semibold text-slate-200">{title}</span>
-        {isSharp && gap !== null && (
-          <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200">
-            Sharp {gap > 0 ? leftLabel : rightLabel} (+{Math.abs(gap)}%)
+    <div className="space-y-2">
+      <div className="truncate text-xs font-bold text-slate-100 sm:text-sm">{title}</div>
+
+      <div className="space-y-1">
+        <div className="flex justify-between gap-2 text-[11px]">
+          <span className="truncate text-sky-200">
+            {lang === 'vi' ? 'Vé' : 'Bets'} · {leftLabel}{' '}
+            {betsPct !== null ? `${Math.round(betsPct)}%` : '—'}
           </span>
-        )}
+          <span className="shrink-0 text-amber-200">
+            {betsPct !== null ? `${100 - Math.round(betsPct)}%` : '—'} {rightLabel}
+          </span>
+        </div>
+        <DualForceBar leftPct={betsPct} muted />
       </div>
 
       <div className="space-y-1">
-        <div className="flex justify-between gap-2 text-xs text-slate-400">
-          <span className="truncate">
-            {tr(lang, 'splitsPeopleLabel')}: {leftLabel}{' '}
-            {betsPct !== null ? `(${Math.round(betsPct)}%)` : '—'}
+        <div className="flex justify-between gap-2 text-[11px] font-semibold">
+          <span className="truncate text-sky-300">
+            {lang === 'vi' ? 'Tiền' : 'Money'} · {leftLabel}{' '}
+            {moneyPct !== null ? `${Math.round(moneyPct)}%` : '—'}
           </span>
-          <span className="shrink-0">
-            {rightLabel} {betsPct !== null ? `(${100 - Math.round(betsPct)}%)` : '—'}
+          <span className="shrink-0 text-amber-300">
+            {moneyPct !== null ? `${100 - Math.round(moneyPct)}%` : '—'} {rightLabel}
           </span>
         </div>
-        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-          <div style={{ width: `${betsPct ?? 50}%` }} className="h-full bg-sky-500/80" />
-        </div>
+        <DualForceBar leftPct={moneyPct} />
       </div>
-
-      <div className="space-y-1">
-        <div className="flex justify-between gap-2 text-xs text-slate-300">
-          <span className="truncate">
-            {tr(lang, 'splitsMoneyLabel')}: {leftLabel}{' '}
-            {moneyPct !== null ? `(${Math.round(moneyPct)}%)` : '—'}
-          </span>
-          <span className="shrink-0">
-            {rightLabel} {moneyPct !== null ? `(${100 - Math.round(moneyPct)}%)` : '—'}
-          </span>
-        </div>
-        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-          <div style={{ width: `${moneyPct ?? 50}%` }} className="h-full bg-gold" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SplitsDirectionBox({
-  direction,
-  homeFull,
-  awayFull,
-  spdNow,
-  totNow,
-  isAdmin,
-  lang,
-}: {
-  direction: SplitsDirectionSummary;
-  homeFull: string;
-  awayFull: string;
-  spdNow: number | string | null | undefined;
-  totNow: number | string | null | undefined;
-  isAdmin: boolean;
-  lang: Lang;
-}) {
-  const spdNum = spdNow !== null && spdNow !== undefined && spdNow !== '' ? Number(spdNow) : NaN;
-  const hasSpdNum = !Number.isNaN(spdNum);
-
-  const spreadLabel = (() => {
-    if (direction.spread_strength === 'CONFLICT') {
-      return `Spread: ${tr(lang, 'flowDirConflict')}`;
-    }
-    if (!direction.spread_side) return null;
-    if (direction.spread_side === 'HOME') {
-      return hasSpdNum ? `${homeFull} ${formatSigned(spdNum)}` : homeFull;
-    }
-    return hasSpdNum ? `${awayFull} ${formatSigned(-spdNum)}` : awayFull;
-  })();
-
-  const totalConflictCode = String(
-    (direction as unknown as Record<string, unknown>).total_conflict_code || ''
-  ).toUpperCase();
-
-  const totalLabel = (() => {
-    if (direction.total_strength === 'CONFLICT') {
-      if (totalConflictCode === 'BUY_DIP_OVER') {
-        return lang === 'vi'
-          ? 'Xung đột: Có tiền bắt đáy Tài'
-          : lang === 'zh'
-          ? '分歧：低位抄底大分'
-          : 'Conflict: Over buy-back';
-      }
-      if (totalConflictCode === 'FADE_TOP_UNDER') {
-        return lang === 'vi'
-          ? 'Xung đột: Có tiền chặn đỉnh Xỉu'
-          : lang === 'zh'
-          ? '分歧：高位压制小分'
-          : 'Conflict: Under fade-top';
-      }
-      return lang === 'vi'
-        ? `Tổng điểm: ${tr(lang, 'flowDirConflict')}`
-        : `Total: ${tr(lang, 'flowDirConflict')}`;
-    }
-    if (!direction.total_side) return null;
-    const totStr = totNow !== null && totNow !== undefined && totNow !== '' ? ` ${totNow}` : '';
-    if (direction.total_side === 'OVER') {
-      return `${tr(lang, 'splitsAboveWord')}${totStr}`;
-    }
-    return `${tr(lang, 'splitsBelowWord')}${totStr}`;
-  })();
-
-  const hasSignal = Boolean(spreadLabel || totalLabel);
-
-  const badgeCls = (st: SplitsDirectionSummary['spread_strength']) =>
-    st === 'STRONG'
-      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
-      : st === 'CONFLICT'
-      ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-      : 'border-gold/45 bg-gold/15 text-goldSoft';
-
-  const strengthText = (st: SplitsDirectionSummary['spread_strength']) =>
-    st === 'STRONG'
-      ? tr(lang, 'flowDirStrong')
-      : st === 'CONFLICT'
-      ? tr(lang, 'flowDirConflict')
-      : tr(lang, 'flowDirLean');
-
-  return (
-    <div
-      className={`rounded-xl border px-3.5 py-3 ${
-        hasSignal
-          ? 'border-sky-500/45 bg-sky-500/10'
-          : 'border-slate-700/80 bg-panelSoft/50'
-      }`}
-    >
-      <div className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
-        {tr(lang, 'flowDirTitle')}
-      </div>
-
-      {hasSignal ? (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {spreadLabel && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
-              <span>{spreadLabel}</span>
-              <span
-                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
-                  direction.spread_strength
-                )}`}
-              >
-                {strengthText(direction.spread_strength)}
-              </span>
-            </span>
-          )}
-          {totalLabel && (
-            direction.total_strength === 'CONFLICT' && totalConflictCode ? (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-amber-200 sm:text-sm">
-                <span className="rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-100">
-                  {lang === 'vi' ? 'Tài / Xỉu' : lang === 'zh' ? '总分' : 'Total'}
-                </span>
-                <span>{totalLabel}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-obsidian/90 px-2.5 py-1.5 text-xs font-bold text-white sm:text-sm">
-                <span>{totalLabel}</span>
-                {direction.total_strength !== 'CONFLICT' && (
-                  <span
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls(
-                      direction.total_strength
-                    )}`}
-                  >
-                    {strengthText(direction.total_strength)}
-                  </span>
-                )}
-              </span>
-            )
-          )}
-        </div>
-      ) : (
-        <div className="mt-1.5 text-xs font-medium text-slate-400 sm:text-sm">
-          {tr(lang, 'flowDirNeutral')}
-        </div>
-      )}
-
-      {isAdmin && direction.admin_rules && direction.admin_rules.length > 0 && (
-        <div className="mt-2 border-t border-slate-800/80 pt-1.5 text-[11px] text-amber-300/90">
-          <strong>Admin Rules:</strong> {direction.admin_rules.join(' · ')}
-        </div>
-      )}
     </div>
   );
 }
