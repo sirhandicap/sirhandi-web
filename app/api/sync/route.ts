@@ -380,17 +380,19 @@ export async function POST(req: NextRequest) {
   const incomingKeys = cleanMatches.map((m) => m.match_key);
   const existingPrevMap = new Map<
     string,
-    { vip: Record<string, unknown>; tier: string; kickoff_at: string | null }
+    { teaser: Record<string, unknown>; vip: Record<string, unknown>; tier: string; kickoff_at: string | null }
   >();
   for (let i = 0; i < incomingKeys.length; i += 100) {
     const keyChunk = incomingKeys.slice(i, i + 100);
     const { data: prevRows } = await supabase
       .from('matches')
-      .select('match_key, kickoff_at, vip_data, signal_tier')
+      .select('match_key, kickoff_at, teaser_data, vip_data, signal_tier')
       .in('match_key', keyChunk);
     for (const pr of prevRows || []) {
+      const pt = (pr.teaser_data || {}) as Record<string, unknown>;
       const pv = (pr.vip_data || {}) as Record<string, unknown>;
       existingPrevMap.set(pr.match_key, {
+        teaser: pt,
         vip: pv,
         tier: String(pr.signal_tier || 'NONE'),
         kickoff_at: pr.kickoff_at ? String(pr.kickoff_at) : null,
@@ -412,7 +414,23 @@ export async function POST(req: NextRequest) {
         ? 'LIVE_OR_DONE'
         : m.status;
 
+    const matchStarted = !Number.isNaN(koMs) && koMs <= nowMs;
+    const nextTeaser = { ...(m.teaser_data as Record<string, unknown>) };
+    if (matchStarted && (m.sport === 'NBA' || m.sport === 'NFL')) {
+      // Khóa cứng mốc kèo trước trận: tuyệt đối không cho kèo live ghi đè lên teaser_data sau giờ bóng lăn
+      if (prev.teaser.spd_open !== undefined && prev.teaser.spd_open !== null) nextTeaser.spd_open = prev.teaser.spd_open;
+      if (prev.teaser.spd_now !== undefined && prev.teaser.spd_now !== null) nextTeaser.spd_now = prev.teaser.spd_now;
+      if (prev.teaser.tot_open !== undefined && prev.teaser.tot_open !== null) nextTeaser.tot_open = prev.teaser.tot_open;
+      if (prev.teaser.tot_now !== undefined && prev.teaser.tot_now !== null) nextTeaser.tot_now = prev.teaser.tot_now;
+    }
+
     const nextVip = { ...(m.vip_data as Record<string, unknown>) };
+    if (matchStarted && (m.sport === 'NBA' || m.sport === 'NFL')) {
+      if (prev.vip.spd_bets_home !== undefined && prev.vip.spd_bets_home !== null) nextVip.spd_bets_home = prev.vip.spd_bets_home;
+      if (prev.vip.spd_money_home !== undefined && prev.vip.spd_money_home !== null) nextVip.spd_money_home = prev.vip.spd_money_home;
+      if (prev.vip.tot_bets_over !== undefined && prev.vip.tot_bets_over !== null) nextVip.tot_bets_over = prev.vip.tot_bets_over;
+      if (prev.vip.tot_money_over !== undefined && prev.vip.tot_money_over !== null) nextVip.tot_money_over = prev.vip.tot_money_over;
+    }
     if (prev.vip.soccer_eval) nextVip.soccer_eval = prev.vip.soccer_eval;
     if (prev.vip.soccer_eval_internal) nextVip.soccer_eval_internal = prev.vip.soccer_eval_internal;
     const rank = (t: string) => (t === 'SHARP' ? 3 : t === 'GOOD' ? 2 : t === 'WATCH' ? 1 : 0);
@@ -426,6 +444,7 @@ export async function POST(req: NextRequest) {
       ...m,
       kickoff_at: finalKickoff,
       status: finalStatus,
+      teaser_data: nextTeaser,
       vip_data: nextVip,
       signal_tier: bestTier,
     };
@@ -536,12 +555,37 @@ export async function POST(req: NextRequest) {
           ? nowIso
           : String(prevSummary?.money_changed_at || prevRow.updated_at || nowIso);
 
+        // Lưu vết bước nhảy thanh khoản T-120 & T-20 trước giờ bóng lăn (không lộ tên sàn)
+        let stakeT120: number | null =
+          prevSummary && typeof prevSummary.stake_t120_usd === 'number' && prevSummary.stake_t120_usd > 0
+            ? prevSummary.stake_t120_usd
+            : null;
+        let stakeT20: number | null =
+          prevSummary && typeof prevSummary.stake_t20_usd === 'number' && prevSummary.stake_t20_usd > 0
+            ? prevSummary.stake_t20_usd
+            : null;
+        if (koMs !== null && koMs !== undefined) {
+          const minsToKo = (koMs - nowMs) / 60000;
+          if (minsToKo >= 95 && minsToKo <= 155 && stakeT120 === null) {
+            stakeT120 = Math.round(incomingStake);
+          } else if (minsToKo >= 14 && minsToKo <= 35) {
+            stakeT20 = Math.round(incomingStake);
+          }
+        }
+
+        const enrichedSummary: Record<string, unknown> = {
+          ...incomingSummary,
+          money_changed_at: moneyChangedAt,
+          stake_t120_usd: stakeT120,
+          stake_t20_usd: stakeT20,
+        };
+
         const incomingSnap = makeFlatSnapshot(
           nowIso,
           incomingStake,
           incomingVenues,
           incomingMatrix,
-          { ...incomingSummary, money_changed_at: moneyChangedAt }
+          enrichedSummary
         );
 
         // Chế độ Pregame-only: không ghi ingame_current
@@ -551,13 +595,12 @@ export async function POST(req: NextRequest) {
           ingame_current: null,
         };
         const finalSummary: Record<string, unknown> = {
-          ...incomingSummary,
+          ...enrichedSummary,
           is_live: false,
           snapshot_status: 'PREGAME_ONLY',
           pregame_frozen_at: null,
           ingame_updated_at: null,
           ingame_stake_delta: 0,
-          money_changed_at: moneyChangedAt,
         };
 
         return {
