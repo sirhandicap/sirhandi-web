@@ -1,6 +1,6 @@
 """
 Server-side business logic for Telegram VIP Snapshot Cards (Vietnamese).
-Mirrors lib/teams.ts, lib/moneyFlowRules.ts (v3.0.6), and lib/i18n.ts sanitizer 1:1.
+Mirrors lib/teams.ts, lib/moneyFlowRules.ts (v2.1 Final), and lib/i18n.ts sanitizer 1:1.
 """
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ NBA_TEAMS: Dict[str, Tuple[str, str]] = {
     "BOS": ("Boston Celtics", "Celtics"),
     "BKN": ("Brooklyn Nets", "Nets"),
     "BRO": ("Brooklyn Nets", "Nets"),
+    "BRK": ("Brooklyn Nets", "Nets"),
     "CHA": ("Charlotte Hornets", "Hornets"),
+    "CHO": ("Charlotte Hornets", "Hornets"),
     "CHI": ("Chicago Bulls", "Bulls"),
     "CLE": ("Cleveland Cavaliers", "Cavaliers"),
     "DAL": ("Dallas Mavericks", "Mavericks"),
@@ -25,7 +27,7 @@ NBA_TEAMS: Dict[str, Tuple[str, str]] = {
     "GS": ("Golden State Warriors", "Warriors"),
     "HOU": ("Houston Rockets", "Rockets"),
     "IND": ("Indiana Pacers", "Pacers"),
-    "LAC": ("LA Clippers", "Clippers"),
+    "LAC": ("Los Angeles Clippers", "Clippers"),
     "LAL": ("Los Angeles Lakers", "Lakers"),
     "MEM": ("Memphis Grizzlies", "Grizzlies"),
     "MIA": ("Miami Heat", "Heat"),
@@ -48,6 +50,7 @@ NBA_TEAMS: Dict[str, Tuple[str, str]] = {
     "SA": ("San Antonio Spurs", "Spurs"),
     "TOR": ("Toronto Raptors", "Raptors"),
     "UTA": ("Utah Jazz", "Jazz"),
+    "UTAH": ("Utah Jazz", "Jazz"),
     "WAS": ("Washington Wizards", "Wizards"),
     "WSH": ("Washington Wizards", "Wizards"),
 }
@@ -135,12 +138,7 @@ def sanitize_bookmaker_names(raw: Optional[str]) -> str:
 
 def norm_soccer_team_key(raw: Optional[str]) -> str:
     s = str(raw or "").strip().lower()
-    s = (
-        s.replace("ł", "l")
-        .replace("đ", "d")
-        .replace("ø", "o")
-        .replace("ß", "ss")
-    )
+    s = s.replace("ł", "l").replace("đ", "d").replace("ø", "o").replace("ß", "ss")
     s = unicodedata.normalize("NFD", s)
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     s = re.sub(r"\b(?:fc|cf|sc|ac|afc|fk|sk|bk|ik|kks|mks|gks|rks|pfc|club|de|la|el)\b", " ", s)
@@ -186,14 +184,18 @@ def parse_line_num(v: Any) -> Optional[float]:
         return None
 
 
-def _resolve_votes(votes: List[Tuple[str, float]]) -> Tuple[Optional[str], str]:
-    if not votes:
-        return None, "NEUTRAL"
-    sides = list(dict.fromkeys(side for side, _ in votes))
-    if len(sides) > 1:
-        return None, "CONFLICT"
-    total_w = sum(w for _, w in votes)
-    return sides[0], ("STRONG" if total_w >= 2.0 else "LEAN")
+def imp_prob_us(ml: Optional[float]) -> Optional[float]:
+    if ml is None or not math.isfinite(ml) or ml == 0:
+        return None
+    return ((-ml) / (-ml + 100.0)) * 100.0 if ml < 0 else (100.0 / (ml + 100.0)) * 100.0
+
+
+def more_juice(price_a: Optional[float], price_b: Optional[float]) -> bool:
+    p_a = imp_prob_us(price_a)
+    p_b = imp_prob_us(price_b)
+    if p_a is None or p_b is None:
+        return False
+    return p_a > (p_b + 0.01)
 
 
 def evaluate_money_flow_rules(
@@ -207,14 +209,19 @@ def evaluate_money_flow_rules(
     tot_bets_over: Any = None,
     tot_money_over: Any = None,
     is_live_without_pregame: bool = False,
+    # v2.1 Final optional arguments (backward-compatible with legacy callers)
+    spd_home_price: Any = None,
+    spd_away_price: Any = None,
+    over_price: Any = None,
+    under_price: Any = None,
+    ex_spd_money_home: Any = None,
+    ex_house_sp_side: Optional[str] = None,
+    flag_repricing: bool = False,
+    flag_news_flip: bool = False,
+    splits_age_h: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Exact Python port of lib/moneyFlowRules.ts (v3.0.6):
-    - NBA (Bot 11-14 books): Official R1 Spread, R3 Spread, R3 Total, R5 Total.
-      Suppressed (negative/weak): R1 Total, R2 Spread, R2 Total, T1.
-    - NFL: Official R1 Spread, R1 Total, R2 Spread, R2 Total, R5 Total.
-      Suppressed (weak): R3 Spread, R3 Total, T1.
-    - Guardrail #1: Live without pre-game snapshot -> None.
+    Exact 1:1 Python port of lib/moneyFlowRules.ts (v2.1 Final).
     """
     if sport not in ("NBA", "NFL"):
         return None
@@ -230,93 +237,203 @@ def evaluate_money_flow_rules(
     s_mh = parse_pct_number(spd_money_home)
     t_bo = parse_pct_number(tot_bets_over)
     t_mo = parse_pct_number(tot_money_over)
+    ex_h = parse_pct_number(ex_spd_money_home)
 
-    has_any_split = any(x is not None for x in (s_bh, s_mh, t_bo, t_mo))
+    ov_p = parse_line_num(over_price)
+    un_p = parse_line_num(under_price)
+
+    has_any_split = any(x is not None for x in (s_bh, s_mh, t_bo, t_mo, ex_h))
     has_any_move = (so is not None and sn is not None) or (to is not None and tn is not None)
     if not has_any_split and not has_any_move:
         return None
 
     is_nba = sport == "NBA"
-    is_nfl = sport == "NFL"
+    d_sp = round(sn - so, 1) if (so is not None and sn is not None) else None
+    d_tot = round(tn - to, 1) if (to is not None and tn is not None) else None
 
-    spd_votes: List[Tuple[str, float]] = []
-    tot_votes: List[Tuple[str, float]] = []
+    age_h = parse_line_num(splits_age_h)
+    splits_fresh = (age_h is None) or (age_h <= 3.0)
+    house_raw = str(ex_house_sp_side or "EVEN").strip().upper()
+    house_sp_side = house_raw if house_raw in ("HOME", "AWAY") else "EVEN"
 
-    # ---- SPREAD (HOME PERSPECTIVE) ----
-    spd_delta = round(sn - so, 2) if (so is not None and sn is not None) else None
-    s_ba = round(100.0 - s_bh, 2) if s_bh is not None else None
-    s_gap_home = round(s_mh - s_bh, 2) if (s_mh is not None and s_bh is not None) else None
+    # ==================== 1. SPREAD ====================
+    sp_signal = "NONE"
+    sp_trigger = "NONE"
+    sp_pick: Optional[str] = None
+    sp_label: Optional[str] = None
+    sp_house_badge = "NONE"
+    sp_strength = "NEUTRAL"
 
-    # R1 Spread (NBA + NFL)
-    if s_bh is not None and s_ba is not None and spd_delta is not None:
-        if s_bh >= 70.0 and spd_delta > 0:
-            spd_votes.append(("AWAY", 2.0 if is_nba else 1.5))
-        elif s_ba >= 70.0 and spd_delta < 0:
-            spd_votes.append(("HOME", 2.0 if is_nba else 1.5))
+    pb_dir: Optional[str] = None
+    pb_dom = 0.0
+    pb_gap = 0.0
+    move_to_pb: Optional[float] = None
+    if s_mh is not None and s_bh is not None and d_sp is not None:
+        if s_mh >= 55.0:
+            pb_dir = "HOME"
+            pb_dom = s_mh
+            pb_gap = round(s_mh - s_bh, 2)
+            move_to_pb = round(-d_sp, 1)
+        elif (100.0 - s_mh) >= 55.0:
+            pb_dir = "AWAY"
+            pb_dom = round(100.0 - s_mh, 2)
+            pb_gap = round((100.0 - s_mh) - (100.0 - s_bh), 2)
+            move_to_pb = round(d_sp, 1)
 
-    # R2 Spread (NFL only; NBA suppressed)
-    if is_nfl and s_gap_home is not None:
-        if s_gap_home >= 20.0:
-            spd_votes.append(("HOME", 2.0 if s_gap_home >= 30.0 else 1.5))
-        elif s_gap_home <= -20.0:
-            spd_votes.append(("AWAY", 2.0 if abs(s_gap_home) >= 30.0 else 1.5))
+    ex_dir = ("HOME" if ex_h >= 65.0 else ("AWAY" if ex_h <= 35.0 else None)) if ex_h is not None else None
+    move_dir = ("HOME" if d_sp < 0 else ("AWAY" if d_sp > 0 else None)) if d_sp is not None else None
 
-    # R3 Spread (NBA only; NFL suppressed)
-    if (
-        is_nba
-        and s_bh is not None
-        and s_ba is not None
-        and spd_delta is not None
-        and abs(spd_delta) < 0.01
-    ):
-        if s_bh >= 70.0:
-            spd_votes.append(("AWAY", 1.5))
-        elif s_ba >= 70.0:
-            spd_votes.append(("HOME", 1.5))
+    if is_nba:
+        # Nhánh 1: KEO_NGUOC_TIEN (-2.5 <= move_to_money <= -1.0, !REPRICING, splits_fresh)
+        if (
+            splits_fresh
+            and not flag_repricing
+            and pb_dir is not None
+            and move_to_pb is not None
+            and -2.5 <= move_to_pb <= -1.0
+        ):
+            res_side = "AWAY" if pb_dir == "HOME" else "HOME"
+            sp_signal = "KEO_NGUOC_TIEN"
+            sp_trigger = "PLAYBOOK"
+            sp_pick = res_side
+            sp_label = "Kèo ngược tiền"
+            sp_strength = "STRONG"
+            if house_sp_side == res_side:
+                sp_house_badge = "LOI_THE"
+        # Nhánh 2a: TIEN_DAY_KEO_SP (vế Playbook)
+        elif (
+            splits_fresh
+            and pb_dir is not None
+            and move_to_pb is not None
+            and move_to_pb >= 2.5
+            and (pb_dom >= 65.0 or pb_gap >= 5.0)
+        ):
+            sp_signal = "TIEN_DAY_KEO_SP"
+            sp_trigger = "PLAYBOOK"
+            sp_pick = pb_dir
+            sp_label = "Tiền đẩy kèo"
+            sp_strength = "STRONG"
+            if house_sp_side != "EVEN" and house_sp_side != pb_dir:
+                sp_house_badge = "CHIU_RUI_RO"
+        # Nhánh 2b: TIEN_DAY_KEO_SP (ngoại lệ duy nhất EX_OVERRIDE khi |dSp| >= 4.0 + Nguồn B >= 65%)
+        elif (
+            d_sp is not None
+            and abs(d_sp) >= 4.0
+            and ex_dir is not None
+            and move_dir is not None
+            and ex_dir == move_dir
+        ):
+            sp_signal = "TIEN_DAY_KEO_SP"
+            sp_trigger = "EX_OVERRIDE"
+            sp_pick = move_dir
+            sp_label = "Tiền đẩy kèo"
+            sp_strength = "STRONG"
+            if house_sp_side != "EVEN" and house_sp_side != move_dir:
+                sp_house_badge = "CHIU_RUI_RO"
+    else:
+        # NFL Spread: R1 RLM + R2 Sharp Divergence
+        s_gap_h = round(s_mh - s_bh, 2) if (s_mh is not None and s_bh is not None) else None
+        if splits_fresh and s_bh is not None and d_sp is not None:
+            if s_bh >= 70.0 and d_sp >= 1.0:
+                sp_signal, sp_trigger, sp_pick, sp_label, sp_strength = (
+                    "NFL_RLM", "PLAYBOOK", "AWAY", "Kèo ngược tiền", "STRONG"
+                )
+                if house_sp_side == "AWAY":
+                    sp_house_badge = "LOI_THE"
+            elif (100.0 - s_bh) >= 70.0 and d_sp <= -1.0:
+                sp_signal, sp_trigger, sp_pick, sp_label, sp_strength = (
+                    "NFL_RLM", "PLAYBOOK", "HOME", "Kèo ngược tiền", "STRONG"
+                )
+                if house_sp_side == "HOME":
+                    sp_house_badge = "LOI_THE"
+        if sp_pick is None and splits_fresh and s_gap_h is not None and abs(s_gap_h) >= 20.0:
+            side = "HOME" if s_gap_h >= 20.0 else "AWAY"
+            sp_signal, sp_trigger, sp_pick, sp_label = ("NFL_SHARP", "PLAYBOOK", side, "Tiền đẩy kèo")
+            sp_strength = "STRONG" if abs(s_gap_h) >= 30.0 else "LEAN"
 
-    # ---- TOTAL ----
-    tot_delta = round(tn - to, 2) if (to is not None and tn is not None) else None
-    t_bu = round(100.0 - t_bo, 2) if t_bo is not None else None
-    t_gap_over = round(t_mo - t_bo, 2) if (t_mo is not None and t_bo is not None) else None
+    # ==================== 2. TOTAL ====================
+    tot_signal = "NONE"
+    tot_pick: Optional[str] = None
+    tot_label: Optional[str] = None
+    tot_side_legacy: Optional[str] = None
+    tot_strength = "NEUTRAL"
+    total_conflict_code: Optional[str] = None
 
-    # R1 Total (NFL only; NBA suppressed)
-    if is_nfl and t_bo is not None and t_bu is not None and tot_delta is not None:
-        if t_bo >= 70.0 and tot_delta < 0:
-            tot_votes.append(("UNDER", 1.5))
-        elif t_bu >= 70.0 and tot_delta > 0:
-            tot_votes.append(("OVER", 1.5))
+    ov_j = more_juice(ov_p, un_p)
+    un_j = more_juice(un_p, ov_p)
+    has_fresh_tot = splits_fresh and (t_mo is not None) and (t_bo is not None)
+    t_mu = round(100.0 - t_mo, 2) if t_mo is not None else None
 
-    # R2 Total (NFL only; NBA suppressed)
-    if is_nfl and t_gap_over is not None:
-        if t_gap_over >= 20.0:
-            tot_votes.append(("OVER", 2.0 if t_gap_over >= 30.0 else 1.5))
-        elif t_gap_over <= -20.0:
-            tot_votes.append(("UNDER", 2.0 if abs(t_gap_over) >= 30.0 else 1.5))
+    if is_nba:
+        if d_tot is not None:
+            if ((d_tot <= -2.5) or (has_fresh_tot and d_tot <= -1.0 and (t_mu or 0) >= 60.0)) and ov_j:
+                tot_signal = "DO_DAY_TAI"
+                tot_pick = "AVOID_UNDER"
+                tot_label = "Tiền lớn đỡ đáy"
+                tot_strength = "CONFLICT"
+                total_conflict_code = "BUY_DIP_OVER"
+            elif has_fresh_tot and ((d_tot >= 2.5) or (d_tot >= 1.0 and (t_mo or 0) >= 60.0)) and un_j:
+                tot_signal = "CHAN_DINH_XIU"
+                tot_pick = "AVOID_OVER"
+                tot_label = "Tiền lớn chặn đỉnh"
+                tot_strength = "CONFLICT"
+                total_conflict_code = "FADE_TOP_UNDER"
+            elif has_fresh_tot and ((d_tot >= 1.0 and (t_mo or 0) >= 60.0) or (d_tot >= 2.5 and (t_mo or 0) >= 55.0)) and not un_j:
+                tot_signal = "TIEN_DAY_TAI"
+                tot_pick = "OVER"
+                tot_label = "Tiền đẩy kèo"
+                tot_side_legacy = "OVER"
+                tot_strength = "STRONG"
+            elif ((d_tot <= -2.5) or (has_fresh_tot and d_tot <= -1.0 and (t_mu or 0) >= 60.0)) and not ov_j:
+                tot_signal = "TIEN_DAY_XIU"
+                tot_pick = "UNDER"
+                tot_label = "Tiền đẩy kèo"
+                tot_side_legacy = "UNDER"
+                tot_strength = "STRONG"
+    else:
+        t_gap_o = round(t_mo - t_bo, 2) if (t_mo is not None and t_bo is not None) else None
+        if d_tot is not None and d_tot <= -2.5:
+            if ov_j:
+                tot_signal, tot_pick, tot_label, tot_strength, total_conflict_code = (
+                    "DO_DAY_TAI", "AVOID_UNDER", "Tiền lớn đỡ đáy", "CONFLICT", "BUY_DIP_OVER"
+                )
+            else:
+                tot_signal, tot_pick, tot_label, tot_side_legacy = (
+                    "TIEN_DAY_XIU", "UNDER", "Tiền đẩy kèo", "UNDER"
+                )
+                tot_strength = "STRONG" if d_tot <= -3.5 else "LEAN"
+        elif has_fresh_tot and t_gap_o is not None and abs(t_gap_o) >= 20.0:
+            side = "OVER" if t_gap_o >= 20.0 else "UNDER"
+            tot_signal, tot_pick, tot_label, tot_side_legacy = ("NFL_TOTAL", side, "Tiền đẩy kèo", side)
+            tot_strength = "STRONG" if abs(t_gap_o) >= 30.0 else "LEAN"
 
-    # R3 Total (NBA only; NFL suppressed)
-    if (
-        is_nba
-        and t_bo is not None
-        and t_bu is not None
-        and tot_delta is not None
-        and abs(tot_delta) < 0.01
-    ):
-        if t_bo >= 70.0:
-            tot_votes.append(("UNDER", 1.0))
-        elif t_bu >= 70.0:
-            tot_votes.append(("OVER", 1.0))
+    div_ab_flag = False
+    div_ab_pick: Optional[str] = None
+    if s_mh is not None and ex_h is not None:
+        if s_mh >= 55.0 and ex_h <= 45.0:
+            div_ab_flag, div_ab_pick = True, "AWAY"
+        elif s_mh <= 45.0 and ex_h >= 55.0:
+            div_ab_flag, div_ab_pick = True, "HOME"
 
-    # R5 Total (NBA + NFL)
-    if tot_delta is not None and tot_delta <= -2.5:
-        r5_w = (2.0 if tot_delta <= -3.5 else 1.5) if is_nfl else 2.0
-        tot_votes.append(("UNDER", r5_w))
-
-    spd_side, spd_strength = _resolve_votes(spd_votes)
-    tot_side, tot_strength = _resolve_votes(tot_votes)
-
-    return {
-        "spread_side": spd_side,
-        "spread_strength": spd_strength,
-        "total_side": tot_side,
+    out: Dict[str, Any] = {
+        "spread_side": sp_pick,
+        "spread_strength": sp_strength,
+        "total_side": tot_side_legacy,
         "total_strength": tot_strength,
+        "v21": {
+            "rule_version": "v2.1",
+            "sp_signal_code": sp_signal,
+            "sp_trigger_source": sp_trigger,
+            "sp_pick_side": sp_pick,
+            "sp_label": sp_label,
+            "sp_house_badge": sp_house_badge,
+            "tot_signal_code": tot_signal,
+            "tot_pick_side": tot_pick,
+            "tot_label": tot_label,
+            "div_ab_flag": div_ab_flag,
+            "div_ab_pick_side": div_ab_pick,
+        },
     }
+    if total_conflict_code:
+        out["total_conflict_code"] = total_conflict_code
+    return out
