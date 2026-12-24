@@ -4,15 +4,27 @@ Can be used in TWO ways:
   1) Imported by `dispatch.py` to fire Thẻ 2/2 immediately right after Thẻ 1/2 for the SAME match (0.5s delay, silent).
   2) Executed standalone (`python3 scripts/tg_vip_cards/dispatch_model_cards.py --stage t60`) to send any newly-ready
      Thẻ 2/2 cards independently (e.g., after a 05:30 VN lineup/QUES re-sim) without re-sending Thẻ 1/2.
+v1.1: Strict game-date / kickoff_at verification on both exact match_key and (home, away) fallback
+      so rematches within 24-48 hours (e.g. Heat vs Bulls 22/12 vs 24/12) NEVER pull an older card.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from zoneinfo import ZoneInfo
+
+    ET_TZ = ZoneInfo("America/New_York")
+except Exception:
+    ET_TZ = timezone(timedelta(hours=-5))
+
+VN_TZ = timezone(timedelta(hours=7))
 
 import requests
 
@@ -29,6 +41,73 @@ def _supa_headers(secret_key: str) -> Dict[str, str]:
         "Authorization": f"Bearer {secret_key}",
         "Content-Type": "application/json",
     }
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _extract_key_date_vn(match_key: Optional[str]) -> Optional[date]:
+    if not match_key:
+        return None
+    m = re.search(r"_(\d{4})(\d{2})(\d{2})_", str(match_key))
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _row_matches_target_game(
+    row: Dict[str, Any],
+    target_kickoff_at: Optional[str] = None,
+    target_match_key: Optional[str] = None,
+) -> bool:
+    """
+    Verifies a `public.model_cards` row belongs to the exact target game date (not a rematch 24-48h earlier).
+    """
+    card_data = row.get("card_data") if isinstance(row.get("card_data"), dict) else {}
+    row_ko = _parse_iso_utc(row.get("kickoff_at") or card_data.get("kickoff_at"))
+    tgt_ko = _parse_iso_utc(target_kickoff_at)
+
+    # 1) Best check: both kickoff timestamps exist -> must be within 12 hours of each other
+    if tgt_ko is not None and row_ko is not None:
+        return abs((row_ko - tgt_ko).total_seconds()) <= 12 * 3600
+
+    # 2) Target kickoff exists, row only has slate_date (stored as US Eastern game date)
+    row_slate_raw = str(row.get("slate_date") or card_data.get("slate_date") or "")[:10]
+    row_slate: Optional[date] = None
+    if row_slate_raw:
+        try:
+            row_slate = date.fromisoformat(row_slate_raw)
+        except ValueError:
+            row_slate = None
+
+    if tgt_ko is not None and row_slate is not None:
+        tgt_et_date = tgt_ko.astimezone(ET_TZ).date()
+        return row_slate == tgt_et_date
+
+    # 3) Fallback using YYYYMMDD embedded in match_key (VN date) when kickoff_at wasn't supplied
+    tgt_vn_d = _extract_key_date_vn(target_match_key)
+    if tgt_vn_d is not None:
+        if row_ko is not None:
+            return row_ko.astimezone(VN_TZ).date() == tgt_vn_d
+        row_mk_d = _extract_key_date_vn(row.get("match_key"))
+        if row_mk_d is not None:
+            return row_mk_d == tgt_vn_d
+        if row_slate is not None:
+            # NBA games in VN morning (tgt_vn_d) correspond to US Eastern date (tgt_vn_d - 1 day)
+            return row_slate == (tgt_vn_d - timedelta(days=1))
+
+    # If caller provided neither kickoff_at nor a dated match_key, allow match
+    return tgt_ko is None and tgt_vn_d is None
 
 
 def send_telegram_photo_silent(
@@ -66,23 +145,27 @@ def fetch_model_card_for_match(
     home_team: str,
     away_team: str,
     match_key: Optional[str] = None,
+    kickoff_at: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     base = supa_url.rstrip("/") + "/rest/v1/model_cards"
     headers = _supa_headers(secret_key)
 
-    # 1) Try exact match_key first
+    # 1) Try exact match_key first (still verified against kickoff_at when available)
     if match_key:
         r = requests.get(
             base,
             headers=headers,
-            params={"select": "*", "match_key": f"eq.{match_key}", "order": "updated_at.desc", "limit": "1"},
+            params={"select": "*", "match_key": f"eq.{match_key}", "order": "updated_at.desc", "limit": "5"},
             timeout=15,
         )
         if r.status_code == 200 and r.json():
-            return r.json()[0]
+            for row in r.json():
+                if _row_matches_target_game(row, target_kickoff_at=kickoff_at, target_match_key=match_key):
+                    return row
 
-    # 2) Fallback: match by (sport=NBA, home_team, away_team) within recent 3 days
-    since_iso = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    # 2) Fallback: match by (sport=NBA, home_team, away_team) within recent 5 days,
+    #    STRICTLY filtered to the same game date (never returns an older rematch card)
+    since_iso = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
     r = requests.get(
         base,
         headers=headers,
@@ -93,12 +176,14 @@ def fetch_model_card_for_match(
             "away_team": f"eq.{str(away_team).strip().upper()}",
             "updated_at": f"gte.{since_iso}",
             "order": "updated_at.desc",
-            "limit": "1",
+            "limit": "5",
         },
         timeout=15,
     )
     if r.status_code == 200 and r.json():
-        return r.json()[0]
+        for row in r.json():
+            if _row_matches_target_game(row, target_kickoff_at=kickoff_at, target_match_key=match_key):
+                return row
     return None
 
 
@@ -157,6 +242,7 @@ def dispatch_single_model_card(
     out_dir: str = "out_cards",
     vip_thread_id: Optional[int] = None,
     archive_thread_id: Optional[int] = None,
+    kickoff_at: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """
     Sends Thẻ 2/2 (1080x1080) independently for a single NBA match.
@@ -174,7 +260,14 @@ def dispatch_single_model_card(
     if not dry_run and not force and is_model_card_sent(supa_url, supa_secret, match_key, lang_tag):
         return False, f"already_sent ({lang_tag})"
 
-    row = fetch_model_card_for_match(supa_url, supa_secret, home_team, away_team, match_key=match_key)
+    row = fetch_model_card_for_match(
+        supa_url,
+        supa_secret,
+        home_team,
+        away_team,
+        match_key=match_key,
+        kickoff_at=kickoff_at,
+    )
     if not row or not isinstance(row.get("card_data"), dict):
         return False, "no_model_card"
 
@@ -209,7 +302,7 @@ def dispatch_single_model_card(
             lang_tag=lang_tag,
             channel_id=tg_chat_id,
             message_id=msg_id,
-            kickoff_at=row.get("kickoff_at") or card_data.get("kickoff_at"),
+            kickoff_at=kickoff_at or row.get("kickoff_at") or card_data.get("kickoff_at"),
         )
 
     if tg_archive_chat_id and tg_archive_chat_id != tg_chat_id:
@@ -280,6 +373,7 @@ def main() -> int:
             disable_notification=True,
             dry_run=args.dry_run,
             force=args.force,
+            kickoff_at=c.get("kickoff_at"),
         )
         print(f"  - {mk}: ok={ok} ({info})")
         if ok:
