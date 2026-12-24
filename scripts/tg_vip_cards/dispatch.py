@@ -1,5 +1,5 @@
 """
-Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.6).
+Automated Supabase -> Python Pillow -> Telegram VIP Channel dispatcher (Vietnamese, v1.7).
 Optimized for NBA & NFL only (SOCCER excluded) with 2 report checkpoints per game:
   - Stage T120 (Báo cáo sớm ~2 giờ trước trận): window T-132..T-105m -> saved in tg_dispatches as lang='vi_t120'
   - Stage T25  (Chốt trước trận ~20p giờ Hub ≈ T-10p giờ lịch): window T-24..T-5m -> saved in tg_dispatches as lang='vi_t25'
@@ -312,8 +312,10 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
     has_started = bool((ko_dt and now_utc >= ko_dt) or summary_is_live or match_status == "LIVE_OR_DONE")
 
     pre_snap = raw_m2d.get("pregame_snapshot") if isinstance(raw_m2d, dict) else None
+    active_m2d = pre_snap if isinstance(pre_snap, dict) else raw_m2d
     pre_sum = (pre_snap.get("summary") or {}) if isinstance(pre_snap, dict) else {}
-    pre_g4 = (pre_snap.get("grid_4x4") or {}) if isinstance(pre_snap, dict) else None
+    summary = {**raw_sum, **pre_sum}
+    grid4 = active_m2d.get("grid_4x4") if isinstance(active_m2d, dict) else None
     home_up = str(match.get("home_team") or "").strip().upper()
 
     data_overwritten_live = bool(
@@ -325,34 +327,81 @@ def compute_flow_direction(match: Dict[str, Any], bm: Dict[str, Any], now_utc: d
         )
     )
 
-    frozen_spd_now = teaser.get("spd_now")
-    frozen_tot_now = teaser.get("tot_now")
-    if has_started and isinstance(pre_g4, dict):
-        fs = parse_line_num(pre_g4.get("fav_spread"))
-        ft = str(pre_g4.get("fav_team") or "").strip().upper()
-        if fs is not None and ft:
-            frozen_spd_now = fs if ft == home_up else -fs
-        tl = parse_line_num(pre_g4.get("total_line"))
-        if tl is not None:
-            frozen_tot_now = tl
+    anchor_sp_home: Optional[float] = None
+    anchor_tot: Optional[float] = None
+    house_want_sp_side = "EVEN"
 
-    def _pick(pre_k: str, raw_k: str, vip_k: str) -> Any:
-        if has_started and pre_sum.get(pre_k) is not None:
-            return pre_sum.get(pre_k)
-        if raw_sum.get(raw_k) is not None:
-            return raw_sum.get(raw_k)
-        return vip.get(vip_k)
+    if isinstance(grid4, dict):
+        fav_code = str(grid4.get("fav_team") or home_up).strip().upper()
+        fav_is_home = fav_code == home_up
+        f_spd = parse_line_num(grid4.get("fav_spread"))
+        t_line = parse_line_num(grid4.get("total_line"))
+        if f_spd is not None:
+            anchor_sp_home = f_spd if fav_is_home else -f_spd
+        if t_line is not None:
+            anchor_tot = t_line
+
+        margs = grid4.get("marginals") or {}
+        if isinstance(margs.get("fav_cover"), dict) and isinstance(margs.get("dog_cover"), dict):
+            f_ev = margs["fav_cover"].get("ev_pl")
+            d_ev = margs["dog_cover"].get("ev_pl")
+            if f_ev is not None and d_ev is not None:
+                if float(f_ev) >= float(d_ev):
+                    house_want_sp_side = "HOME" if fav_is_home else "AWAY"
+                else:
+                    house_want_sp_side = "AWAY" if fav_is_home else "HOME"
+
+    if anchor_sp_home is None:
+        anchor_sp_home = parse_line_num(
+            summary.get("pb_spd_now") if summary.get("pb_spd_now") is not None else teaser.get("spd_now")
+        )
+    if anchor_tot is None:
+        anchor_tot = parse_line_num(
+            summary.get("pb_tot_now") if summary.get("pb_tot_now") is not None else teaser.get("tot_now")
+        )
+
+    open_sp = parse_line_num(
+        summary.get("pb_spd_open") if summary.get("pb_spd_open") is not None else teaser.get("spd_open")
+    )
+    open_tot = parse_line_num(
+        summary.get("pb_tot_open") if summary.get("pb_tot_open") is not None else teaser.get("tot_open")
+    )
+
+    # Strictly separated Source A (Playbook) & Source B (Exchange Chấp/ML only) — mirrors render_card.py 1:1
+    has_v21_ex = summary.get("ex_spd_money_home_pct") is not None
+    pb_spd_bets = summary.get("spd_bets_home_pct") if summary.get("spd_bets_home_pct") is not None else vip.get("spd_bets_home")
+    pb_spd_money = (
+        (summary.get("spd_money_home_pct") if summary.get("spd_money_home_pct") is not None else vip.get("spd_money_home"))
+        if has_v21_ex
+        else (vip.get("spd_money_home") if vip.get("spd_money_home") is not None else summary.get("spd_money_home_pct"))
+    )
+    pb_tot_bets = summary.get("tot_bets_over_pct") if summary.get("tot_bets_over_pct") is not None else vip.get("tot_bets_over")
+    pb_tot_money = (
+        (summary.get("tot_money_over_pct") if summary.get("tot_money_over_pct") is not None else vip.get("tot_money_over"))
+        if has_v21_ex
+        else (vip.get("tot_money_over") if vip.get("tot_money_over") is not None else summary.get("tot_money_over_pct"))
+    )
+    ex_spd_money = summary.get("ex_spd_money_home_pct") if has_v21_ex else summary.get("spd_money_home_pct")
 
     return evaluate_money_flow_rules(
         sport=sport,
-        spd_open=teaser.get("spd_open"),
-        spd_now=frozen_spd_now,
-        tot_open=teaser.get("tot_open"),
-        tot_now=frozen_tot_now,
-        spd_bets_home=_pick("spd_bets_home_pct", "spd_bets_home_pct", "spd_bets_home"),
-        spd_money_home=_pick("spd_money_home_pct", "spd_money_home_pct", "spd_money_home"),
-        tot_bets_over=_pick("tot_bets_over_pct", "tot_bets_over_pct", "tot_bets_over"),
-        tot_money_over=_pick("tot_money_over_pct", "tot_money_over_pct", "tot_money_over"),
+        spd_open=open_sp,
+        spd_now=anchor_sp_home,
+        tot_open=open_tot,
+        tot_now=anchor_tot,
+        spd_bets_home=pb_spd_bets,
+        spd_money_home=pb_spd_money,
+        tot_bets_over=pb_tot_bets,
+        tot_money_over=pb_tot_money,
+        spd_home_price=summary.get("spd_home_price"),
+        spd_away_price=summary.get("spd_away_price"),
+        over_price=summary.get("over_price"),
+        under_price=summary.get("under_price"),
+        ex_spd_money_home=ex_spd_money,
+        ex_house_sp_side=summary.get("ex_house_sp_side") or house_want_sp_side,
+        flag_repricing=bool(summary.get("flag_repricing")),
+        flag_news_flip=bool(summary.get("flag_news_flip")),
+        splits_age_h=summary.get("splits_age_h"),
         is_live_without_pregame=data_overwritten_live,
     )
 
@@ -369,6 +418,7 @@ def _has_nba_model_card(supa_url: str, supa_secret: str, match: Dict[str, Any]) 
             str(match.get("home_team") or ""),
             str(match.get("away_team") or ""),
             match_key=str(match.get("match_key") or ""),
+            kickoff_at=match.get("kickoff_at"),
         )
         return bool(row and isinstance(row.get("card_data"), dict))
     except Exception as err:
@@ -377,7 +427,7 @@ def _has_nba_model_card(supa_url: str, supa_secret: str, match: Dict[str, Any]) 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-120 & T-25) to Telegram (VI v1.6).")
+    parser = argparse.ArgumentParser(description="Dispatch Sir Handicap NBA/NFL VIP Snapshot Cards (T-120 & T-25) to Telegram (VI v1.7).")
     parser.add_argument("--dry-run", action="store_true", help="Render cards to out_cards/ without sending to Telegram.")
     parser.add_argument("--stage", choices=["T120", "T20", "T25", "T60", "T5"], default=None, help="Force a specific stage when testing.")
     parser.add_argument("--force-match-key", default="", help="Render/send a specific match_key immediately.")
@@ -531,6 +581,7 @@ def main() -> int:
                     match_key=key,
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
+                    kickoff_at=m.get("kickoff_at"),
                     stage=stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
@@ -604,6 +655,7 @@ def main() -> int:
                     match_key=key,
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
+                    kickoff_at=m.get("kickoff_at"),
                     stage=stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
@@ -663,6 +715,7 @@ def main() -> int:
                     match_key=key,
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
+                    kickoff_at=m.get("kickoff_at"),
                     stage=catchup_stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
