@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Be_Vietnam_Pro } from 'next/font/google';
 import './globals.css';
+import { Analytics } from '@vercel/analytics/next';
 
 const beVietnam = Be_Vietnam_Pro({
   subsets: ['latin', 'vietnamese'],
@@ -30,6 +31,7 @@ export default function RootLayout({
     <html lang="vi" className={`dark ${beVietnam.variable}`}>
       <body className="font-sans selection:bg-gold/30 selection:text-goldSoft">
         {children}
+      <Analytics />
       </body>
     </html>
   );
