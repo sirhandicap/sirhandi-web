@@ -582,6 +582,9 @@ def main() -> int:
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
                     kickoff_at=m.get("kickoff_at"),
+                    match=m,
+                    book_map=bm,
+                    flow_direction=flow_dir,
                     stage=stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
@@ -656,6 +659,9 @@ def main() -> int:
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
                     kickoff_at=m.get("kickoff_at"),
+                    match=m,
+                    book_map=bm,
+                    flow_direction=flow_dir,
                     stage=stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
@@ -706,6 +712,8 @@ def main() -> int:
             thread_id = resolve_thread_id("NBA")
             archive_thread_id = resolve_thread_id("NBA", prefix="TELEGRAM_ARCHIVE_THREAD") if archive_enabled else None
             try:
+                bm_catch = bm_by_key.get(key)
+                flow_catch = compute_flow_direction(m, bm_catch, now_utc) if bm_catch else None
                 ok_m, info_m = dispatch_single_model_card(
                     supa_url=supa_url,
                     supa_secret=supa_secret,
@@ -716,6 +724,9 @@ def main() -> int:
                     home_team=str(m.get("home_team") or ""),
                     away_team=str(m.get("away_team") or ""),
                     kickoff_at=m.get("kickoff_at"),
+                    match=m,
+                    book_map=bm_catch,
+                    flow_direction=flow_catch,
                     stage=catchup_stage.lower(),
                     protect_content=protect_content,
                     disable_notification=True,
