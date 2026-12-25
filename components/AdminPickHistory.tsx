@@ -264,7 +264,7 @@ export function AdminPickHistory({ initialAuthorized }: { initialAuthorized: boo
       const res = await fetch('/api/admin/pick-history', { headers: authHeaders(sec), cache: 'no-store' });
       const data = (await res.json()) as { ok: boolean; picks?: PickHistoryRow[]; error?: string };
       if (!res.ok || !data.ok) {
-        setAuthorized(false);
+        if (res.status === 401) setAuthorized(false);
         setNotice({ type: 'err', text: data.error || 'Chưa xác thực quyền Admin.' });
         return;
       }
