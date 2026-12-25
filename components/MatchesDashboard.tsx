@@ -564,6 +564,26 @@ export function MatchesDashboard({
           {tr(lang, 'tabBookMap')} ({bookMaps.length})
         </button>
       </nav>
+    {/* Public Performance History Banner */}
+      <a
+        href="/history"
+        className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-gradient-to-r from-emerald-950/60 via-panel/90 to-gold/10 px-4 py-3 text-xs sm:text-sm transition hover:border-emerald-400/70"
+      >
+        <div className="flex items-center gap-2.5">
+          <TrendingUp className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span className="font-bold text-emerald-200">
+            {lang === 'en'
+              ? 'Public Performance Log (since Dec 22)'
+              : lang === 'zh'
+              ? '公开战绩与盈亏日历（12月22日起）'
+              : 'Nhật ký Hiệu suất Công khai (cập nhật từ 22/12)'}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 font-bold text-goldSoft">
+          {lang === 'en' ? 'View Calendar & Picks' : lang === 'zh' ? '查看日历与记录' : 'Xem lịch xanh/đỏ & chi tiết'}
+          <ArrowRight className="h-3.5 w-3.5" />
+        </span>
+      </a>
     {/* VIP Admin Contact Notice (shown to guests & Free users when VIP paywall is active) */}
       {paywallEnabled && !currentUser?.isAdmin && !currentUser?.isVip && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold/40 bg-gradient-to-r from-gold/10 via-panel/90 to-sky-950/35 px-4 py-3 text-xs sm:text-sm">
