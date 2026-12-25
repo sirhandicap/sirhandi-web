@@ -505,20 +505,28 @@ function SoccerVipBookMapCard({
 
           {/* Bottom Split Banner: Home AH vs Away AH */}
           <div className="grid grid-cols-2 gap-2 pt-1 min-w-[540px]">
-            <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.homeHousePl)}`}>
-              <div className="text-[11px] opacity-85">{bb.homeLabel}:</div>
-              <div className="mt-0.5 font-mono text-sm font-black">
-                {bb.homeHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                {fmtUsd(bb.homeHousePl, true)}
+            {bb.hasData ? (
+              <>
+                <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.homeHousePl)}`}>
+                  <div className="text-[11px] opacity-85">{bb.homeLabel}:</div>
+                  <div className="mt-0.5 font-mono text-sm font-black">
+                    {bb.homeHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                    {fmtUsd(bb.homeHousePl, true)}
+                  </div>
+                </div>
+                <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.awayHousePl)}`}>
+                  <div className="text-[11px] opacity-85">{bb.awayLabel}:</div>
+                  <div className="mt-0.5 font-mono text-sm font-black">
+                    {bb.awayHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                    {fmtUsd(bb.awayHousePl, true)}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="col-span-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-center text-xs text-slate-400">
+                Chưa đủ dữ liệu trục Kèo chấp trước trận
               </div>
-            </div>
-            <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.awayHousePl)}`}>
-              <div className="text-[11px] opacity-85">{bb.awayLabel}:</div>
-              <div className="mt-0.5 font-mono text-sm font-black">
-                {bb.awayHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                {fmtUsd(bb.awayHousePl, true)}
-              </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
@@ -1016,6 +1024,10 @@ export function AdminSoccerReplay() {
         totalOverPct: displayedBlend.flowBars.totalOverPct,
         hasSideCoverage: displayedBlend.hasSideCoverage,
         hasTotalCoverage: displayedBlend.hasTotalCoverage,
+      },
+      {
+        sidePlGrid10: displayedBlend.sidePlGrid10,
+        totalPlGrid10: displayedBlend.totalPlGrid10,
       }
     );
   }, [replay, displayedBlend, ahHome, ouLine]);
