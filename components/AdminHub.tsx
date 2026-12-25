@@ -330,6 +330,13 @@ export function AdminHub({ initialUser }: Props) {
 
         <div className="flex flex-wrap items-center gap-2">
           <a
+            href="/admin/history"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25 sm:text-sm"
+          >
+            <History className="h-4 w-4" />
+            Nhật ký kèo
+          </a>
+          <a
             href="/admin/sim"
             className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-2 text-xs font-bold text-sky-200 hover:bg-sky-500/25 sm:text-sm"
           >
