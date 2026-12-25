@@ -678,7 +678,7 @@ function AdminSourceInspector({
   adminSourceTab: AdminSourceTab;
   onSelectSourceTab: (t: AdminSourceTab) => void;
 }) {
-  const [expandedVenue, setExpandedVenue] = useState<'Polymarket' | 'Kalshi' | null>(null);
+  const [expandedVenue, setExpandedVenue] = useState<SoccerSourceName | null>(null);
   const weightSteps = [0, 0.5, 1, 2];
   const activeVenues: Array<{ key: SoccerSourceName; data: VenueReplaySummary }> = [
     { key: 'Polymarket', data: replay.polymarket },
