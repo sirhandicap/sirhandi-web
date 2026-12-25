@@ -425,7 +425,7 @@ async function fetchPolyTradesPregame(
   conditionId: string,
   kickoffMs: number,
   maxPages = 14,
-  deadlineMs = Date.now() + 28000
+  deadlineMs = Date.now() + 40000
 ): Promise<{
   pregameVolumeUsd: number;
   netYesShares: number;
@@ -441,35 +441,14 @@ async function fetchPolyTradesPregame(
   const seen = new Set<string>();
   const allRows: Array<Record<string, unknown>> = [];
 
-  let cursor = '';
-  let pages = 0;
   let reached = false;
   const stopMs = kickoffMs - 36 * 3600000;
 
-  while (pages < maxPages && Date.now() < deadlineMs) {
-    const url =
-      `${POLY_DATA}/v2/trades?condition=${encodeURIComponent(conditionId)}&limit=500` +
-      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
-    const j = (await fetchJsonSafe(url, 10000)) as {
-      data?: Array<Record<string, unknown>>;
-      pagination?: { next_cursor?: string };
-    } | null;
-
-    if (!j || !Array.isArray(j.data)) {
-      // Fallback to v1 /trades on first page if v2 fails
-      if (pages === 0) {
-        const fb = await fetchJsonSafe(`${POLY_DATA}/trades?market=${encodeURIComponent(conditionId)}&limit=500`, 10000);
-        if (Array.isArray(fb)) {
-          for (const t of fb as Array<Record<string, unknown>>) allRows.push(t);
-          reached = fb.length < 500;
-        }
-      }
-      break;
-    }
-
+  const ingestBatch = (rows: Array<Record<string, unknown>>) => {
     let fresh = 0;
     let oldest = Infinity;
-    for (const t of j.data) {
+    let hasPregameInBatch = false;
+    for (const t of rows) {
       const k = `${t.transaction_hash || t.transactionHash || ''}|${t.token_id || t.asset || ''}|${t.timestamp}|${t.size}|${t.price}|${t.side}`;
       if (seen.has(k)) continue;
       seen.add(k);
@@ -477,8 +456,34 @@ async function fetchPolyTradesPregame(
       allRows.push(t);
       let ts = Number(t.timestamp);
       if (ts && ts < 1e12) ts *= 1000;
-      if (ts) oldest = Math.min(oldest, ts);
+      if (ts) {
+        oldest = Math.min(oldest, ts);
+        if (ts < kickoffMs) hasPregameInBatch = true;
+      }
     }
+    return { fresh, oldest, hasPregameInBatch };
+  };
+
+  // Pass 1: Try cursor-based /v2/trades first; if unavailable, paginate v1 /trades with offset
+  let cursor = '';
+  let pages = 0;
+  let useV1Offset = false;
+
+  while (pages < maxPages && Date.now() < deadlineMs) {
+    const url =
+      `${POLY_DATA}/v2/trades?condition=${encodeURIComponent(conditionId)}&limit=500` +
+      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
+    const j = (await fetchJsonSafe(url, 9000)) as {
+      data?: Array<Record<string, unknown>>;
+      pagination?: { next_cursor?: string };
+    } | null;
+
+    if (!j || !Array.isArray(j.data)) {
+      if (pages === 0) useV1Offset = true;
+      break;
+    }
+
+    const { fresh, oldest } = ingestBatch(j.data);
     pages++;
     const next = j.pagination?.next_cursor;
     if (oldest < stopMs || !next || fresh === 0) {
@@ -486,6 +491,55 @@ async function fetchPolyTradesPregame(
       break;
     }
     cursor = next;
+  }
+
+  // Pass 1b: Multi-page v1 /trades offset pagination (up to offset 3000)
+  if (useV1Offset) {
+    const v1MaxPages = Math.min(maxPages, 7);
+    for (let p = 0; p < v1MaxPages && Date.now() < deadlineMs; p++) {
+      const offset = p * 500;
+      const url = `${POLY_DATA}/trades?market=${encodeURIComponent(conditionId)}&limit=500&offset=${offset}&takerOnly=true`;
+      const fb = await fetchJsonSafe(url, 9000);
+      if (!Array.isArray(fb) || fb.length === 0) {
+        if (p > 0) reached = true;
+        break;
+      }
+      const { fresh, oldest } = ingestBatch(fb as Array<Record<string, unknown>>);
+      if (oldest < stopMs || fb.length < 500 || fresh === 0) {
+        reached = true;
+        break;
+      }
+    }
+  }
+
+  // Pass 2 (FIX for 1X2 = 0% on big matches buried under tiny live trades):
+  // If Pass 1 only captured live trades (>= kickoffMs), bypass small live spam via CASH filter
+  const countPregameSoFar = () => {
+    let n = 0;
+    for (const t of allRows) {
+      let ts = Number(t.timestamp);
+      if (ts && ts < 1e12) ts *= 1000;
+      if (ts > 0 && ts < kickoffMs) n++;
+    }
+    return n;
+  };
+
+  if (countPregameSoFar() === 0 && Date.now() < deadlineMs) {
+    for (const minCash of [100, 500]) {
+      let foundPregame = false;
+      for (let p = 0; p < 5 && Date.now() < deadlineMs; p++) {
+        const offset = p * 500;
+        const url =
+          `${POLY_DATA}/trades?market=${encodeURIComponent(conditionId)}&limit=500&offset=${offset}` +
+          `&takerOnly=true&filterType=CASH&filterAmount=${minCash}`;
+        const fb = await fetchJsonSafe(url, 9000);
+        if (!Array.isArray(fb) || fb.length === 0) break;
+        const { fresh, oldest, hasPregameInBatch } = ingestBatch(fb as Array<Record<string, unknown>>);
+        if (hasPregameInBatch) foundPregame = true;
+        if (oldest < stopMs || fb.length < 500 || fresh === 0) break;
+      }
+      if (foundPregame) break;
+    }
   }
 
   let pregameVolumeUsd = 0;
@@ -550,7 +604,7 @@ async function fetchKalshiTradesPregame(
   ticker: string,
   kickoffMs: number,
   maxPages = 10,
-  deadlineMs = Date.now() + 28000
+  deadlineMs = Date.now() + 40000
 ): Promise<{
   pregameVolumeUsd: number;
   netYesShares: number;
@@ -566,6 +620,9 @@ async function fetchKalshiTradesPregame(
   let pages = 0;
   let reached = false;
   const stopMs = kickoffMs - 36 * 3600000;
+  // Pass max_ts & min_ts (Unix seconds) so Kalshi starts IMMEDIATELY before kickoff (0 wasted live pages!)
+  const maxTsSec = Math.max(0, Math.floor(kickoffMs / 1000) - 1);
+  const minTsSec = Math.max(0, Math.floor(stopMs / 1000));
 
   let pregameVolumeUsd = 0;
   let netYesShares = 0;
@@ -580,6 +637,7 @@ async function fetchKalshiTradesPregame(
   while (pages < maxPages && Date.now() < deadlineMs) {
     const url =
       `${KALSHI_BASE}/markets/trades?ticker=${encodeURIComponent(ticker)}&limit=1000` +
+      `&max_ts=${maxTsSec}&min_ts=${minTsSec}` +
       (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
     const j = (await fetchJsonSafe(url, 10000)) as {
       trades?: Array<Record<string, unknown>>;
@@ -753,9 +811,14 @@ export async function GET(req: NextRequest) {
         );
       });
 
-      // Keep top 12 highest-volume parsed Polymarket markets per match to stay fast
-      polyMarkets.sort((a, b) => b.volume - a.volume);
-      const topPoly = polyMarkets.slice(0, 12);
+      // Always keep all 1X2 markets first, then fill up to 12 with highest-volume AH / O/U / BTTS
+      const poly1x2 = polyMarkets
+        .filter((pm) => classifyPolyMarket(pm, homeTeam, awayTeam)?.kind === '1X2')
+        .sort((a, b) => b.volume - a.volume);
+      const polyOther = polyMarkets
+        .filter((pm) => classifyPolyMarket(pm, homeTeam, awayTeam)?.kind !== '1X2')
+        .sort((a, b) => b.volume - a.volume);
+      const topPoly = [...poly1x2, ...polyOther].slice(0, 12);
 
       matches.push({
         id: evId,
@@ -824,12 +887,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Giờ bóng lăn không hợp lệ.' }, { status: 400 });
   }
 
-  // 1) Replay Polymarket pregame trades in parallel (deep pagination past live trades for 1X2!)
-  const deadlineMs = Date.now() + 28000;
+  // 1) Replay Polymarket pregame trades in parallel (with CASH-filter bypass for 1X2 live spam)
+  const deadlineMs = Date.now() + 40000;
   const polyWalletTotals = new Map<string, number>();
   const polyParsed: ParsedMarketSpec[] = [];
   const polyResults = await Promise.all(
-    (m.polyMarkets || []).slice(0, 10).map(async (pm) => {
+    (m.polyMarkets || []).slice(0, 12).map(async (pm) => {
       const cls = classifyPolyMarket(pm, m.homeTeam, m.awayTeam);
       if (!cls) return null;
       const maxP = cls.kind === '1X2' ? 18 : 10;
@@ -871,7 +934,7 @@ export async function POST(req: NextRequest) {
   polyWalletTotals.forEach((v) => { if (v > maxPolyWalletUsd) maxPolyWalletUsd = v; });
   const polyConcPct = polyGrandVol > 0 && maxPolyWalletUsd > 0 ? (maxPolyWalletUsd / polyGrandVol) * 100 : null;
 
-  // 2) Replay Kalshi pregame trades in parallel (strictly separate source!)
+  // 2) Replay Kalshi pregame trades in parallel (max_ts skips all live trades!)
   const kalParsed: ParsedMarketSpec[] = [];
   let kalMaxSingleTrade = 0;
   let kalGrandVol = 0;
@@ -885,9 +948,13 @@ export async function POST(req: NextRequest) {
 
       if (km.kind === 'GAME') {
         kind = '1X2';
-        if (suffix === 'TIE' || /\btie\b|\bdraw\b/i.test(km.yesSubTitle)) target = 'X';
-        else if (sameTeam(km.yesSubTitle, m.homeTeam)) target = 'H';
-        else if (sameTeam(km.yesSubTitle, m.awayTeam)) target = 'A';
+        const sub = km.yesSubTitle || '';
+        const titleHint = `${sub} ${km.title || ''}`;
+        if (suffix === 'TIE' || /\btie\b|\bdraw\b/i.test(sub)) target = 'X';
+        else if (sameTeam(sub, m.homeTeam)) target = 'H';
+        else if (sameTeam(sub, m.awayTeam)) target = 'A';
+        else if (!sub && sameTeam(titleHint, m.homeTeam) && !sameTeam(titleHint, m.awayTeam)) target = 'H';
+        else if (!sub && sameTeam(titleHint, m.awayTeam) && !sameTeam(titleHint, m.homeTeam)) target = 'A';
         else return null;
       } else if (km.kind === 'TOTAL') {
         kind = 'OU';
