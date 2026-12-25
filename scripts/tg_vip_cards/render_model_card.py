@@ -381,7 +381,12 @@ def render_model_card_vi(
     return buf.getvalue()
 
 
-def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-120") -> str:
+def build_model_caption_vi(
+    card_data: Dict[str, Any],
+    stage_label: str = "T-120",
+    v281_verdict: Optional[Dict[str, Any]] = None,
+    mins_to_ko: Optional[int] = None,
+) -> str:
     home_full = str(card_data.get("home_full") or card_data.get("home_code") or "")
     away_full = str(card_data.get("away_full") or card_data.get("away_code") or "")
     proj_home = float(card_data.get("proj_home") or 0)
@@ -395,17 +400,33 @@ def build_model_caption_vi(card_data: Dict[str, Any], stage_label: str = "T-120"
         f"<b>{home_full} vs {away_full}</b> · {ko_txt}",
         f"📊 Tỉ số kỳ vọng: <b>{proj_home:.1f} – {proj_away:.1f}</b> (Tổng <b>{model_total:.1f}</b> · {margin_sent})",
     ]
-    if card_data.get("spread_lean_team") and card_data.get("spread_cover_prob") is not None:
-        lines.append(
-            f"• Kèo chấp: <b>{card_data['spread_lean_team']} có lợi thế (+{float(card_data.get('spread_edge_pts') or 0):.1f}đ)</b> · "
-            f"{card_data['spread_lean_team']} cover chấp <b>{float(card_data['spread_cover_prob']):.1f}%</b>"
-        )
-    if card_data.get("total_lean_side") and card_data.get("total_prob") is not None:
-        side = "Over" if str(card_data["total_lean_side"]).upper() == "OVER" else "Under"
-        lines.append(
-            f"• Tài / Xỉu: <b>{side} có lợi thế (+{float(card_data.get('total_edge_pts') or 0):.1f}đ)</b> · "
-            f"{side} <b>{float(card_data['total_prob']):.1f}%</b>"
-        )
-    lines.append("")
-    lines.append("🔒 Sir Handicap · sirhandi-web.vercel.app")
+
+    footer_lines: List[str] = []
+    if isinstance(v281_verdict, dict) and v281_verdict.get("valid"):
+        try:
+            from v281_filter import format_v281_card2_footer
+            footer_lines = format_v281_card2_footer(
+                v281_verdict,
+                stage_label=stage_label,
+                mins_to_ko=mins_to_ko,
+            )
+        except Exception:
+            footer_lines = []
+
+    if footer_lines:
+        lines.append("🔒 Sir Handicap · sirhandi-web.vercel.app")
+        lines.extend(footer_lines)
+    else:
+        if card_data.get("spread_lean_team") and card_data.get("spread_cover_prob") is not None:
+            lines.append(
+                f"• Kèo chấp: <b>{card_data['spread_lean_team']} có lợi thế (+{float(card_data.get('spread_edge_pts') or 0):.1f}đ)</b>"
+            )
+        if card_data.get("total_lean_side") and card_data.get("total_prob") is not None:
+            side = "Tài" if str(card_data["total_lean_side"]).upper() == "OVER" else "Xỉu"
+            lines.append(
+                f"• Tài / Xỉu: <b>{side} có lợi thế (+{float(card_data.get('total_edge_pts') or 0):.1f}đ)</b>"
+            )
+        lines.append("")
+        lines.append("🔒 Sir Handicap · sirhandi-web.vercel.app")
+
     return "\n".join(lines)[:1010]
