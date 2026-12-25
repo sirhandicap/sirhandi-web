@@ -4,7 +4,7 @@ Sir Handicap — Auto T-30 QUES Checker & Auto Re-Sim (0 usage Gemini)
 - Chỉ cần `requests` (dùng sẵn môi trường Python của GitHub Actions, không cần cài thêm bs4).
 - Đọc `sim_jobs` mới nhất trên Supabase (giữ trạng thái `ques_state` mới nhất mỗi trận để chống chạy trùng).
 - Kiểm tra các trận NBA sắp đá trong khung [T-50p .. T-18p] (ngay trước mốc bắn thẻ VIP T-20).
-- Cào trực tiếp `rotowire.com/basketball/nba-lineups.php`:
+- Cào trực tiếp `rotowire.com/basketball/nba-lineups.php` (kèm dự phòng tự động ESPN JSON API nếu RotoWire chặn IP):
     * OUT / DOUBT   -> gạt `ques_state` sang "OUT"
     * Confirmed IN  -> gạt `ques_state` sang "IN" (nếu trước đó là "OUT")
     * Còn GTD/QUES  -> giữ nguyên, không đoán bừa
@@ -28,6 +28,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 ROTOWIRE_URL = "https://www.rotowire.com/basketball/nba-lineups.php"
+ESPN_NBA_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+ESPN_NBA_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
+
+VOID_TAGS = {
+    "area", "base", "br", "col", "embed", "hr", "img",
+    "input", "link", "meta", "param", "source", "track", "wbr",
+}
 
 TEAM_ALIAS: Dict[str, str] = {
     "GS": "GSW", "GSW": "GSW",
@@ -99,7 +106,7 @@ def name_variants(raw: str) -> set:
 
 
 def same_player(full_name: str, candidate_name: str) -> bool:
-    """Khớp họ tên đầy đủ với tên trên RotoWire (hỗ trợ alias, lệch hậu tố Jr/III và viết tắt kiểu 'K. Towns')."""
+    """Khớp họ tên đầy đủ với tên trên RotoWire/ESPN (hỗ trợ alias, lệch hậu tố Jr/III và viết tắt kiểu 'K. Towns')."""
     if not full_name or not candidate_name:
         return False
     if name_variants(full_name) & name_variants(candidate_name):
@@ -134,7 +141,7 @@ def _supa_headers(secret_key: str) -> Dict[str, str]:
 
 
 class _RotoWireParser(HTMLParser):
-    """Lightweight stdlib HTML parser for `rotowire.com/basketball/nba-lineups.php`."""
+    """Lightweight stdlib HTML parser for `rotowire.com/basketball/nba-lineups.php` (bỏ qua thẻ void HTML5)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -159,46 +166,75 @@ class _RotoWireParser(HTMLParser):
         self._in_player_a = False
         self._in_player_inj = False
 
+    def flush_card(self) -> None:
+        if self._in_card and len(self._abbrs) >= 2:
+            aw, hm = self._abbrs[0], self._abbrs[1]
+            self.games[(aw, hm)] = {
+                "source": "ROTOWIRE",
+                "status": {aw: self._lists["visit"]["status"], hm: self._lists["home"]["status"]},
+                "players": {aw: self._lists["visit"]["players"], hm: self._lists["home"]["players"]},
+            }
+        self._in_card = False
+        self._card_depth = 0
+        self._cur_side = None
+        self._ul_depth = 0
+        self._in_inj_section = False
+        self._in_abbr = False
+        self._in_status = False
+        self._in_player = False
+        self._in_player_a = False
+        self._in_player_inj = False
+
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        tag_l = tag.lower()
         amap = dict(attrs)
         cls_set = set((amap.get("class") or "").split())
 
-        if not self._in_card:
-            if tag == "div" and {"lineup", "is-nba"}.issubset(cls_set):
-                self._in_card = True
-                self._card_depth = 1
-                self._abbrs = []
-                self._lists = {
-                    "visit": {"status": "EXPECTED", "players": []},
-                    "home": {"status": "EXPECTED", "players": []},
-                }
+        if tag_l == "div" and {"lineup", "is-nba"}.issubset(cls_set):
+            if self._in_card:
+                self.flush_card()
+            self._in_card = True
+            self._card_depth = 1
+            self._abbrs = []
+            self._lists = {
+                "visit": {"status": "EXPECTED", "players": []},
+                "home": {"status": "EXPECTED", "players": []},
+            }
             return
 
-        self._card_depth += 1
+        if not self._in_card:
+            return
+
+        is_void = tag_l in VOID_TAGS
+        if not is_void:
+            self._card_depth += 1
 
         if "lineup__abbr" in cls_set:
             self._in_abbr = True
-        elif tag == "ul" and "lineup__list" in cls_set:
+        elif tag_l == "ul" and "lineup__list" in cls_set:
             if "is-visit" in cls_set:
                 self._cur_side = "visit"
             elif "is-home" in cls_set:
                 self._cur_side = "home"
+            else:
+                self._cur_side = None
             if self._cur_side:
                 self._ul_depth = 1
                 self._in_inj_section = False
         elif self._cur_side:
-            self._ul_depth += 1
-            if tag == "li" and "lineup__status" in cls_set:
+            if not is_void:
+                self._ul_depth += 1
+            if tag_l == "li" and "lineup__status" in cls_set:
                 self._in_status = True
                 self._status_buf = []
-            elif tag == "li" and "lineup__title" in cls_set:
+            elif tag_l == "li" and "lineup__title" in cls_set:
                 self._in_inj_section = True
-            elif tag == "li" and "lineup__player" in cls_set:
+            elif tag_l == "li" and "lineup__player" in cls_set:
                 self._in_player = True
                 self._player_classes = (amap.get("class") or "").lower()
                 self._player_name = ""
                 self._player_inj_buf = []
-            elif self._in_player and tag == "a":
+            elif self._in_player and tag_l == "a":
                 self._in_player_a = True
                 if amap.get("title"):
                     self._player_name = str(amap.get("title") or "").strip()
@@ -210,7 +246,7 @@ class _RotoWireParser(HTMLParser):
             return
         if self._in_abbr:
             code = norm_team(data)
-            if code:
+            if code and code not in self._abbrs:
                 self._abbrs.append(code)
         elif self._in_status:
             self._status_buf.append(data)
@@ -224,21 +260,24 @@ class _RotoWireParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if not self._in_card:
             return
+        tag_l = tag.lower()
+        if tag_l in VOID_TAGS:
+            return
 
         if self._in_abbr:
             self._in_abbr = False
 
         if self._cur_side:
-            if self._in_player_a and tag == "a":
+            if self._in_player_a and tag_l == "a":
                 self._in_player_a = False
-            elif self._in_player_inj and tag == "span":
+            elif self._in_player_inj and tag_l == "span":
                 self._in_player_inj = False
-            elif self._in_status and tag == "li":
+            elif self._in_status and tag_l == "li":
                 st_txt = " ".join(self._status_buf).upper()
                 if "CONFIRMED" in st_txt:
                     self._lists[self._cur_side]["status"] = "CONFIRMED"
                 self._in_status = False
-            elif self._in_player and tag == "li":
+            elif self._in_player and tag_l == "li":
                 if self._player_name:
                     inj_txt = " ".join(self._player_inj_buf).strip().upper()
                     cls = self._player_classes
@@ -266,18 +305,13 @@ class _RotoWireParser(HTMLParser):
 
         self._card_depth -= 1
         if self._card_depth <= 0:
-            if len(self._abbrs) >= 2:
-                aw, hm = self._abbrs[0], self._abbrs[1]
-                self.games[(aw, hm)] = {
-                    "status": {aw: self._lists["visit"]["status"], hm: self._lists["home"]["status"]},
-                    "players": {aw: self._lists["visit"]["players"], hm: self._lists["home"]["players"]},
-                }
-            self._in_card = False
+            self.flush_card()
 
 
 def parse_rotowire_html(html: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
     parser = _RotoWireParser()
     parser.feed(html)
+    parser.flush_card()
     return parser.games
 
 
@@ -289,34 +323,120 @@ def fetch_rotowire_lineups() -> Dict[Tuple[str, str], Dict[str, Any]]:
         ),
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.rotowire.com/basketball/",
     }
-    r = requests.get(ROTOWIRE_URL, headers=headers, timeout=20)
-    r.raise_for_status()
-    return parse_rotowire_html(r.text)
+    try:
+        r = requests.get(ROTOWIRE_URL, headers=headers, timeout=20)
+        html = r.text or ""
+        n_markers = html.count("lineup is-nba")
+        print(f"[INFO] RotoWire HTTP {r.status_code} | HTML={len(html)} bytes | cards_marker={n_markers}")
+        if r.status_code != 200:
+            return {}
+        return parse_rotowire_html(html)
+    except Exception as exc:
+        print(f"[WARN] Lỗi tải RotoWire: {exc}", file=sys.stderr)
+        return {}
+
+
+def _map_espn_inj_status(raw_status: str) -> str:
+    s = str(raw_status or "").strip().upper()
+    if "OUT" in s or "INJURED RESERVE" in s or "SUSPENSION" in s:
+        return "OUT"
+    if "DOUBT" in s:
+        return "DOUBT"
+    if "PROB" in s:
+        return "PROB"
+    if "QUES" in s or "DAY-TO-DAY" in s or "GTD" in s:
+        return "QUES"
+    return "QUES"
+
+
+def fetch_espn_nba_injuries(needed_pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Nguồn dự phòng ESPN JSON API (không bị chặn IP trên GitHub Actions)."""
+    needed = set(needed_pairs)
+    now_utc = datetime.now(timezone.utc)
+    dates = sorted({
+        (now_utc + timedelta(days=d)).strftime("%Y%m%d")
+        for d in (-1, 0, 1)
+    })
+
+    event_ids: Dict[Tuple[str, str], str] = {}
+    for ymd in dates:
+        try:
+            r = requests.get(ESPN_NBA_SCOREBOARD, params={"dates": ymd}, timeout=15)
+            if r.status_code != 200:
+                continue
+            for ev in (r.json().get("events") or []):
+                ev_id = str(ev.get("id") or "")
+                comps = ev.get("competitions") or []
+                if not ev_id or not comps:
+                    continue
+                competitors = comps[0].get("competitors") or []
+                h_obj = next((c for c in competitors if c.get("homeAway") == "home"), None)
+                a_obj = next((c for c in competitors if c.get("homeAway") == "away"), None)
+                if not h_obj or not a_obj:
+                    continue
+                hm = norm_team((h_obj.get("team") or {}).get("abbreviation") or "")
+                aw = norm_team((a_obj.get("team") or {}).get("abbreviation") or "")
+                if (aw, hm) in needed and (aw, hm) not in event_ids:
+                    event_ids[(aw, hm)] = ev_id
+        except Exception:
+            continue
+
+    out: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for (aw, hm), ev_id in event_ids.items():
+        try:
+            r = requests.get(ESPN_NBA_SUMMARY, params={"event": ev_id}, timeout=15)
+            if r.status_code != 200:
+                continue
+            data = r.json() or {}
+            players_by_team: Dict[str, List[Dict[str, str]]] = {aw: [], hm: []}
+
+            for inj_block in (data.get("injuries") or []):
+                tm = norm_team((inj_block.get("team") or {}).get("abbreviation") or "")
+                if tm not in players_by_team:
+                    continue
+                for item in (inj_block.get("injuries") or []):
+                    ath = item.get("athlete") or {}
+                    nm = str(ath.get("displayName") or ath.get("shortName") or "").strip()
+                    st = _map_espn_inj_status(str(item.get("status") or ""))
+                    if nm:
+                        players_by_team[tm].append({"name": nm, "status": st})
+
+            out[(aw, hm)] = {
+                "source": "ESPN",
+                "status": {aw: "EXPECTED", hm: "EXPECTED"},
+                "players": players_by_team,
+            }
+        except Exception:
+            continue
+
+    return out
 
 
 def lookup_rw_player_status(
     rw_game: Dict[str, Any], team: str, player_name: str
 ) -> Tuple[str, str]:
     """Trả về (trạng thái: 'OUT'|'IN'|'QUES'|'UNKNOWN', chi tiết)."""
+    src = str(rw_game.get("source") or "ROTOWIRE")
     lineup_state = rw_game.get("status", {}).get(team, "EXPECTED")
     plist = rw_game.get("players", {}).get(team, [])
     matched = [p["status"] for p in plist if same_player(player_name, p["name"])]
 
     if "OUT" in matched:
-        return "OUT", "OUT"
+        return "OUT", f"OUT ({src})"
     if "DOUBT" in matched:
-        return "OUT", "DOUBT"
+        return "OUT", f"DOUBT ({src})"
     if "QUES" in matched:
-        return "QUES", "GTD/QUES"
+        return "QUES", f"GTD/QUES ({src})"
     if "STARTER" in matched:
         return ("IN", "Confirmed Starter" if lineup_state == "CONFIRMED" else "Expected Starter")
     if "PROB" in matched:
-        return "IN", "PROB"
+        return "IN", f"PROB ({src})"
 
-    if lineup_state == "CONFIRMED" and len(plist) >= 5:
+    if src == "ROTOWIRE" and lineup_state == "CONFIRMED" and len(plist) >= 5:
         return "IN", "Cleared (Confirmed)"
-    return "UNKNOWN", "Chưa thấy trên RotoWire"
+    return "UNKNOWN", f"Chưa thấy trên {src}"
 
 
 def load_latest_sim_games(
@@ -518,6 +638,14 @@ def main() -> int:
     rw_games = fetch_rotowire_lineups()
     print(f"[INFO] Đọc được {len(rw_games)} trận từ RotoWire.")
 
+    missing_pairs = [pair for pair, _ in target_pairs if pair not in rw_games]
+    if missing_pairs:
+        print(f"[INFO] Dự phòng ESPN cho {len(missing_pairs)} trận chưa có trên RotoWire...")
+        espn_games = fetch_espn_nba_injuries(missing_pairs)
+        print(f"[INFO] Đọc được {len(espn_games)} trận từ ESPN.")
+        for k, v in espn_games.items():
+            rw_games.setdefault(k, v)
+
     changed_games: List[Dict[str, Any]] = []
     flip_lines: List[str] = []
     surprise_lines: List[str] = []
@@ -526,12 +654,16 @@ def main() -> int:
         g = sim_games[(aw, hm)]
         rw = rw_games.get((aw, hm))
         if not rw:
-            print(f"  - {aw}@{hm}: chưa thấy trên RotoWire.")
+            print(f"  - {aw}@{hm}: chưa thấy trên RotoWire hay ESPN.")
             continue
 
+        src = rw.get("source", "ROTOWIRE")
         q_list = g.get("ques") or []
         q_state = dict(g.get("ques_state") or {})
         game_flips: List[str] = []
+
+        if not q_list:
+            print(f"  - {aw}@{hm} (T-{mins}p | {src}): không có ca QUES trong sim_jobs.")
 
         for q in q_list:
             tm = norm_team(str(q.get("team") or ""))
@@ -541,7 +673,7 @@ def main() -> int:
             q_key = f"{tm}:{pl}"
             cur_st = str(q_state.get(q_key) or q.get("status") or "IN").upper()
             rw_st, detail = lookup_rw_player_status(rw, tm, pl)
-            print(f"  - {aw}@{hm} (T-{mins}p) | QUES {pl} ({tm}): hiện tại={cur_st} -> RotoWire={rw_st} ({detail})")
+            print(f"  - {aw}@{hm} (T-{mins}p | {src}) | QUES {pl} ({tm}): hiện tại={cur_st} -> {rw_st} ({detail})")
 
             if rw_st in ("OUT", "IN") and rw_st != cur_st:
                 q_state[q_key] = rw_st
