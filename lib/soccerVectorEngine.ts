@@ -701,3 +701,655 @@ export function buildVenueReplaySummary(
     markets,
   };
 }
+
+// ============================================================================
+// v3: 4x4 NBA/NFL-STYLE SOCCER BOOK MAP + HIDDEN-SOURCE MARKET-WEIGHTED BLEND
+// ============================================================================
+
+export type SoccerSourceName = 'Betfair' | 'Polymarket' | 'Kalshi';
+
+export interface SoccerBlendWeights {
+  /** Trọng số điều chỉnh riêng cho trục Chấp / 1X2 theo từng nguồn (chỉ Admin thấy) */
+  side: Partial<Record<SoccerSourceName, number>>;
+  /** Trọng số điều chỉnh riêng cho trục Tổng bàn O/U theo từng nguồn (chỉ Admin thấy) */
+  total: Partial<Record<SoccerSourceName, number>>;
+}
+
+export const DEFAULT_SOCCER_BLEND_WEIGHTS: SoccerBlendWeights = {
+  side: { Betfair: 1.0, Polymarket: 1.0, Kalshi: 1.0 },
+  total: { Betfair: 1.0, Polymarket: 1.0, Kalshi: 1.0 },
+};
+
+export interface SoccerVenueContribution {
+  venue: string;
+  pregameVolumeUsd: number;
+  sideVolumeUsd: number;
+  totalVolumeUsd: number;
+  sideWeightPct: number;
+  totalWeightPct: number;
+  concentrationWarn: boolean;
+  hasSideData: boolean;
+  hasTotalData: boolean;
+}
+
+export interface ExactScoreScenario {
+  homeGoals: number;
+  awayGoals: number;
+  label: string;
+  /** Lời / lỗ Chị cái (USD): dương = Chị cái lời, âm = Chị cái lỗ */
+  housePl: number;
+  takerPl: number;
+  /** Xác suất ngầm để lọc bỏ tỷ số ảo (KHÔNG hiển thị lên thẻ VIP) */
+  probPct: number;
+  isActual: boolean;
+}
+
+export interface BlendedSoccerBookMap {
+  hasData: boolean;
+  hasSideCoverage: boolean;
+  hasTotalCoverage: boolean;
+  totalDisplayStakeUsd: number;
+  sideDisplayStakeUsd: number;
+  totalGoalsDisplayStakeUsd: number;
+  /** Lưới 10x10 Taker P/L đã trộn chuẩn hóa (Chị cái = -1 * takerPl) */
+  plGrid10: ScoreGrid10;
+  /** Thanh lực ẩn nguồn cho Mục 2 (0..100, trái = Chủ / Tài, phải = Khách / Xỉu) */
+  flowBars: {
+    sideHomePct: number;
+    totalOverPct: number;
+    bigMoneyHomePct: number;
+    consensusCode: 'ALIGNED' | 'MIXED' | 'SINGLE';
+    consensusLabelVi: string;
+  };
+  /** 3 tỷ số Chị cái thích nhất & sợ nhất (đã lọc ngầm bỏ tỷ số ảo < 2.5%) */
+  top3HouseBest: ExactScoreScenario[];
+  top3HousePain: ExactScoreScenario[];
+  actualHousePl: number | null;
+  expectedHousePl: number;
+  /** Bảng đối soát tỷ trọng từng nguồn (chỉ hiển thị ở chế độ Admin) */
+  contributions: SoccerVenueContribution[];
+}
+
+export interface SoccerGrid4x4RowSpec {
+  id: string;
+  line1: string;
+  line2: string | null;
+  isActual: boolean;
+}
+
+export interface SoccerGrid4x4ColSpec {
+  id: string;
+  label: string;
+  isActual: boolean;
+}
+
+export interface SoccerGrid4x4Cell {
+  rowId: string;
+  colId: string;
+  /** False nếu tổ hợp tỷ số bất khả thi (vd Hòa x 3 bàn) -> vẽ ô trống tối mờ */
+  valid: boolean;
+  housePl: number;
+  takerPl: number;
+  probPct: number;
+  isDream: boolean;
+  isNightmare: boolean;
+  isActual: boolean;
+}
+
+export interface SoccerGrid4x4Projection {
+  ahHome: number;
+  ouLine: number;
+  topBanner: {
+    underLabel: string;
+    underHousePl: number;
+    overLabel: string;
+    overHousePl: number;
+    houseFavTotalSide: 'UNDER' | 'OVER' | 'EVEN';
+    houseFavTotalText: string;
+  };
+  bottomBanner: {
+    homeLabel: string;
+    homeHousePl: number;
+    awayLabel: string;
+    awayHousePl: number;
+    houseFavAhSide: 'HOME' | 'AWAY' | 'EVEN';
+    houseFavAhText: string;
+  };
+  headerBoxes: {
+    houseAhText: string;
+    houseAhBadge: 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE';
+    houseTotText: string;
+    playerAhText: string;
+    playerAhBadge: 'TIEN_DAY_KEO' | 'NONE';
+    playerTotText: string;
+    playerTotBadge: 'TIEN_DAY_KEO' | 'NONE';
+  };
+  rows: SoccerGrid4x4RowSpec[];
+  cols: SoccerGrid4x4ColSpec[];
+  cells: SoccerGrid4x4Cell[][];
+  maxAbsHousePl: number;
+}
+
+function zeroGrid10(): ScoreGrid10 {
+  return Array.from({ length: 10 }, () => Array(10).fill(0));
+}
+
+function buildAxisGridsFromMarkets(markets: ParsedMarketSpec[]): {
+  sideGrid: ScoreGrid10;
+  totalGrid: ScoreGrid10;
+  sideVol: number;
+  totalVol: number;
+} {
+  const sideGrid = zeroGrid10();
+  const totalGrid = zeroGrid10();
+  let sideVol = 0;
+  let totalVol = 0;
+
+  for (const m of markets) {
+    if (m.pregameVolumeUsd <= 0 && m.pregameTrades === 0) continue;
+    const isTotalAxis = m.kind === 'OU' || m.kind === 'BTTS';
+    const targetGrid = isTotalAxis ? totalGrid : sideGrid;
+    if (isTotalAxis) totalVol += m.pregameVolumeUsd;
+    else sideVol += m.pregameVolumeUsd;
+
+    for (let h = 0; h < 10; h++) {
+      for (let a = 0; a < 10; a++) {
+        const w = evalMarketEventPayoff(m, h, a);
+        targetGrid[h][a] += m.netYesShares * w + m.netNoShares * (1 - w) + m.netCashUsd;
+      }
+    }
+  }
+
+  return { sideGrid, totalGrid, sideVol, totalVol };
+}
+
+function clampPct(v: number): number {
+  return Math.max(5, Math.min(95, Math.round(v)));
+}
+
+/**
+ * Trộn chuẩn hóa đa nguồn theo từng trục (ẩn hoàn toàn tên sàn với VIP):
+ * - Nguồn thiếu dữ liệu trục nào (vd 1X2 = 0%) tự động có trọng số 0% ở trục đó.
+ * - Nguồn có cảnh báo 1 ví > 30% tự giảm nửa trọng số (0.5x).
+ * - Hỗ trợ Admin tinh chỉnh trọng số riêng theo từng thị trường (Chấp/1X2 vs O/U).
+ */
+export function blendSoccerVenues(
+  venues: VenueReplaySummary[],
+  dc: { probGrid10: ScoreGrid10; fairAhHome: number; fairOuLine: number },
+  actualScore: { home: number; away: number } | null,
+  weights: SoccerBlendWeights = DEFAULT_SOCCER_BLEND_WEIGHTS
+): BlendedSoccerBookMap {
+  const active = venues.filter((v) => v && v.hasData && v.pregameVolumeUsd > 0);
+  const emptyGrid = zeroGrid10();
+
+  if (active.length === 0) {
+    return {
+      hasData: false,
+      hasSideCoverage: false,
+      hasTotalCoverage: false,
+      totalDisplayStakeUsd: 0,
+      sideDisplayStakeUsd: 0,
+      totalGoalsDisplayStakeUsd: 0,
+      plGrid10: emptyGrid,
+      flowBars: {
+        sideHomePct: 50,
+        totalOverPct: 50,
+        bigMoneyHomePct: 50,
+        consensusCode: 'SINGLE',
+        consensusLabelVi: 'Chưa đủ thanh khoản trước trận',
+      },
+      top3HouseBest: [],
+      top3HousePain: [],
+      actualHousePl: null,
+      expectedHousePl: 0,
+      contributions: [],
+    };
+  }
+
+  const perVenue = active.map((v) => {
+    const ax = buildAxisGridsFromMarkets(v.markets || []);
+    const srcKey = v.venue as SoccerSourceName;
+    const concFactor = v.concentrationWarn ? 0.5 : 1.0;
+    const wSideBase = Math.max(0, weights.side[srcKey] ?? 1.0);
+    const wTotBase = Math.max(0, weights.total[srcKey] ?? 1.0);
+
+    const sideEffW = ax.sideVol > 0 ? ax.sideVol * wSideBase * concFactor : 0;
+    const totEffW = ax.totalVol > 0 ? ax.totalVol * wTotBase * concFactor : 0;
+
+    let vAhH = 0, vAhHW = 0, vAhA = 0, vAhAW = 0;
+    let vOuO = 0, vOuOW = 0, vOuU = 0, vOuUW = 0;
+    for (let h = 0; h < 10; h++) {
+      for (let a = 0; a < 10; a++) {
+        const p = dc.probGrid10[h]?.[a] ?? 0;
+        if (p <= 0) continue;
+        if (ax.sideVol > 0) {
+          const wh = ahHomeReturn(h, a, dc.fairAhHome);
+          vAhHW += p * wh;
+          vAhH += p * wh * ax.sideGrid[h][a];
+          vAhAW += p * (1 - wh);
+          vAhA += p * (1 - wh) * ax.sideGrid[h][a];
+        }
+        if (ax.totalVol > 0) {
+          const wo = ouOverReturn(h, a, dc.fairOuLine);
+          vOuOW += p * wo;
+          vOuO += p * wo * ax.totalGrid[h][a];
+          vOuUW += p * (1 - wo);
+          vOuU += p * (1 - wo) * ax.totalGrid[h][a];
+        }
+      }
+    }
+    const sideDir =
+      ax.sideVol > 0 && vAhHW > 0 && vAhAW > 0
+        ? vAhH / vAhHW >= vAhA / vAhAW
+          ? 'HOME'
+          : 'AWAY'
+        : null;
+    const totDir =
+      ax.totalVol > 0 && vOuOW > 0 && vOuUW > 0
+        ? vOuO / vOuOW >= vOuU / vOuUW
+          ? 'OVER'
+          : 'UNDER'
+        : null;
+
+    return { v, ax, sideEffW, totEffW, sideDir, totDir };
+  });
+
+  const sumSideW = perVenue.reduce((s, x) => s + x.sideEffW, 0);
+  const sumTotW = perVenue.reduce((s, x) => s + x.totEffW, 0);
+  const sideDisplayStakeUsd = Math.round(perVenue.reduce((s, x) => s + x.ax.sideVol, 0));
+  const totalGoalsDisplayStakeUsd = Math.round(perVenue.reduce((s, x) => s + x.ax.totalVol, 0));
+  const totalDisplayStakeUsd = sideDisplayStakeUsd + totalGoalsDisplayStakeUsd;
+
+  const blendedGrid = zeroGrid10();
+  const blendedSideGrid = zeroGrid10();
+  const blendedTotGrid = zeroGrid10();
+
+  for (let h = 0; h < 10; h++) {
+    for (let a = 0; a < 10; a++) {
+      let sideUnit = 0;
+      if (sumSideW > 0) {
+        for (const item of perVenue) {
+          if (item.sideEffW > 0 && item.ax.sideVol > 0) {
+            sideUnit += (item.sideEffW / sumSideW) * (item.ax.sideGrid[h][a] / item.ax.sideVol);
+          }
+        }
+      }
+      let totUnit = 0;
+      if (sumTotW > 0) {
+        for (const item of perVenue) {
+          if (item.totEffW > 0 && item.ax.totalVol > 0) {
+            totUnit += (item.totEffW / sumTotW) * (item.ax.totalGrid[h][a] / item.ax.totalVol);
+          }
+        }
+      }
+      const sVal = sideUnit * sideDisplayStakeUsd;
+      const tVal = totUnit * totalGoalsDisplayStakeUsd;
+      blendedSideGrid[h][a] = sVal;
+      blendedTotGrid[h][a] = tVal;
+      blendedGrid[h][a] = Math.round(sVal + tVal);
+    }
+  }
+
+  let ahHW = 0, ahHPl = 0, ahAW = 0, ahAPl = 0;
+  let ouOW = 0, ouOPl = 0, ouUW = 0, ouUPl = 0;
+  let expectedTakerPl = 0;
+
+  const allScores: ExactScoreScenario[] = [];
+  const ahAct = actualScore ? Math.min(9, Math.max(0, actualScore.home)) : -1;
+  const aaAct = actualScore ? Math.min(9, Math.max(0, actualScore.away)) : -1;
+
+  for (let h = 0; h < 10; h++) {
+    for (let a = 0; a < 10; a++) {
+      const p = dc.probGrid10[h]?.[a] ?? 0;
+      const takerPl = blendedGrid[h][a];
+      expectedTakerPl += p * takerPl;
+
+      const wh = ahHomeReturn(h, a, dc.fairAhHome);
+      ahHW += p * wh;
+      ahHPl += p * wh * blendedSideGrid[h][a];
+      ahAW += p * (1 - wh);
+      ahAPl += p * (1 - wh) * blendedSideGrid[h][a];
+
+      const wo = ouOverReturn(h, a, dc.fairOuLine);
+      ouOW += p * wo;
+      ouOPl += p * wo * blendedTotGrid[h][a];
+      ouUW += p * (1 - wo);
+      ouUPl += p * (1 - wo) * blendedTotGrid[h][a];
+
+      if (p >= 0.008) {
+        allScores.push({
+          homeGoals: h,
+          awayGoals: a,
+          label: `${h}–${a}`,
+          housePl: -takerPl,
+          takerPl,
+          probPct: Number((p * 100).toFixed(1)),
+          isActual: actualScore !== null && h === ahAct && a === aaAct,
+        });
+      }
+    }
+  }
+
+  const avgSideH = ahHW > 0 ? ahHPl / ahHW : 0;
+  const avgSideA = ahAW > 0 ? ahAPl / ahAW : 0;
+  const sideImb = sideDisplayStakeUsd > 0 ? (avgSideH - avgSideA) / (2 * sideDisplayStakeUsd) : 0;
+  const sideHomePct = sumSideW > 0 ? clampPct(50 + sideImb * 45) : 50;
+
+  const avgTotO = ouOW > 0 ? ouOPl / ouOW : 0;
+  const avgTotU = ouUW > 0 ? ouUPl / ouUW : 0;
+  const totImb = totalGoalsDisplayStakeUsd > 0 ? (avgTotO - avgTotU) / (2 * totalGoalsDisplayStakeUsd) : 0;
+  const totalOverPct = sumTotW > 0 ? clampPct(50 + totImb * 45) : 50;
+  const bigMoneyHomePct = sumSideW > 0 ? clampPct(50 + sideImb * 52) : 50;
+
+  const sideDirs = perVenue.map((x) => x.sideDir).filter(Boolean) as string[];
+  const totDirs = perVenue.map((x) => x.totDir).filter(Boolean) as string[];
+  let consensusCode: 'ALIGNED' | 'MIXED' | 'SINGLE' = 'SINGLE';
+  let consensusLabelVi = 'Dữ liệu tập trung từ một nhóm dòng lệnh chính';
+  if (perVenue.length >= 2) {
+    const sideConflict = sideDirs.length >= 2 && new Set(sideDirs).size > 1;
+    const totConflict = totDirs.length >= 2 && new Set(totDirs).size > 1;
+    if (!sideConflict && !totConflict && (sideDirs.length >= 2 || totDirs.length >= 2)) {
+      consensusCode = 'ALIGNED';
+      consensusLabelVi = 'Đồng thuận đa dòng lệnh trước giờ bóng lăn';
+    } else if (sideConflict || totConflict) {
+      consensusCode = 'MIXED';
+      consensusLabelVi = 'Dòng lệnh có phân hóa giữa các nhóm sàn (đã cân trọng số)';
+    } else {
+      consensusCode = 'SINGLE';
+      consensusLabelVi = 'Các nhóm dòng lệnh bổ trợ chéo trục (Chấp & Tổng bàn)';
+    }
+  }
+
+  const realistic = allScores.filter((s) => s.probPct >= 2.5);
+  const pool = realistic.length >= 6 ? realistic : allScores.filter((s) => s.probPct >= 1.2);
+  const top3HouseBest = pool.slice().sort((a, b) => b.housePl - a.housePl).slice(0, 3);
+  const top3HousePain = pool.slice().sort((a, b) => a.housePl - b.housePl).slice(0, 3);
+
+  const actualHousePl = actualScore !== null ? -blendedGrid[ahAct][aaAct] : null;
+
+  const contributions: SoccerVenueContribution[] = perVenue.map((x) => ({
+    venue: x.v.venue,
+    pregameVolumeUsd: x.v.pregameVolumeUsd,
+    sideVolumeUsd: Math.round(x.ax.sideVol),
+    totalVolumeUsd: Math.round(x.ax.totalVol),
+    sideWeightPct: sumSideW > 0 ? Math.round((x.sideEffW / sumSideW) * 100) : 0,
+    totalWeightPct: sumTotW > 0 ? Math.round((x.totEffW / sumTotW) * 100) : 0,
+    concentrationWarn: x.v.concentrationWarn,
+    hasSideData: x.ax.sideVol > 0,
+    hasTotalData: x.ax.totalVol > 0,
+  }));
+
+  return {
+    hasData: totalDisplayStakeUsd > 0,
+    hasSideCoverage: sumSideW > 0,
+    hasTotalCoverage: sumTotW > 0,
+    totalDisplayStakeUsd,
+    sideDisplayStakeUsd,
+    totalGoalsDisplayStakeUsd,
+    plGrid10: blendedGrid,
+    flowBars: {
+      sideHomePct,
+      totalOverPct,
+      bigMoneyHomePct,
+      consensusCode,
+      consensusLabelVi,
+    },
+    top3HouseBest,
+    top3HousePain,
+    actualHousePl,
+    expectedHousePl: Math.round(-expectedTakerPl),
+    contributions,
+  };
+}
+
+/**
+ * Chiếu lưới 10x10 thành Ma trận 4x4 chuẩn NBA/NFL (sạch, không hiện xác suất, không hiện $0 ở ô bất khả thi).
+ */
+export function projectSoccerGrid4x4(
+  plGrid10: ScoreGrid10,
+  probGrid10: ScoreGrid10,
+  homeTeam: string,
+  awayTeam: string,
+  ahHome: number,
+  ouLine: number,
+  actualScore: { home: number; away: number } | null,
+  flowHint?: { sideHomePct: number; totalOverPct: number; hasSideCoverage: boolean; hasTotalCoverage: boolean }
+): SoccerGrid4x4Projection {
+  const ahAct = actualScore ? Math.min(9, Math.max(0, actualScore.home)) : -1;
+  const aaAct = actualScore ? Math.min(9, Math.max(0, actualScore.away)) : -1;
+
+  let ahHW = 0, ahHPl = 0, ahAW = 0, ahAPl = 0;
+  let ouUW = 0, ouUPl = 0, ouOW = 0, ouOPl = 0;
+
+  for (let h = 0; h < 10; h++) {
+    for (let a = 0; a < 10; a++) {
+      const p = probGrid10[h]?.[a] ?? 0;
+      const housePl = -(plGrid10[h]?.[a] ?? 0);
+      const wAhH = ahHomeReturn(h, a, ahHome);
+      const wAhA = 1 - wAhH;
+      ahHW += p * wAhH;
+      ahHPl += p * wAhH * housePl;
+      ahAW += p * wAhA;
+      ahAPl += p * wAhA * housePl;
+
+      const wOv = ouOverReturn(h, a, ouLine);
+      const wUn = 1 - wOv;
+      ouOW += p * wOv;
+      ouOPl += p * wOv * housePl;
+      ouUW += p * wUn;
+      ouUPl += p * wUn * housePl;
+    }
+  }
+
+  const homeHousePl = ahHW > 0 ? Math.round(ahHPl / ahHW) : 0;
+  const awayHousePl = ahAW > 0 ? Math.round(ahAPl / ahAW) : 0;
+  const underHousePl = ouUW > 0 ? Math.round(ouUPl / ouUW) : 0;
+  const overHousePl = ouOW > 0 ? Math.round(ouOPl / ouOW) : 0;
+
+  type RowDef = { id: string; line1: string; line2: string | null; test: (h: number, a: number) => boolean };
+  let rowDefs: RowDef[];
+  if (ahHome <= -1.75) {
+    rowDefs = [
+      { id: 'H_3P', line1: `${homeTeam} thắng 3+`, line2: 'Chủ · cách biệt sâu', test: (h, a) => h - a >= 3 },
+      { id: 'H_2', line1: `${homeTeam} thắng 2 bàn`, line2: null, test: (h, a) => h - a === 2 },
+      { id: 'H_1', line1: `${homeTeam} thắng 1 bàn`, line2: null, test: (h, a) => h - a === 1 },
+      { id: 'A_ND', line1: `${awayTeam} không thua`, line2: 'Khách · hòa hoặc thắng', test: (h, a) => a >= h },
+    ];
+  } else if (ahHome <= 0) {
+    rowDefs = [
+      { id: 'H_2P', line1: `${homeTeam} thắng 2+`, line2: 'Chủ · cách biệt sâu', test: (h, a) => h - a >= 2 },
+      { id: 'H_1', line1: `${homeTeam} thắng 1 bàn`, line2: null, test: (h, a) => h - a === 1 },
+      { id: 'DRAW', line1: 'Hòa', line2: null, test: (h, a) => h === a },
+      { id: 'A_WIN', line1: `${awayTeam} thắng`, line2: 'Khách · mọi cách biệt', test: (h, a) => a > h },
+    ];
+  } else if (ahHome < 1.75) {
+    rowDefs = [
+      { id: 'H_WIN', line1: `${homeTeam} thắng`, line2: 'Chủ · mọi cách biệt', test: (h, a) => h > a },
+      { id: 'DRAW', line1: 'Hòa', line2: null, test: (h, a) => h === a },
+      { id: 'A_1', line1: `${awayTeam} thắng 1 bàn`, line2: null, test: (h, a) => a - h === 1 },
+      { id: 'A_2P', line1: `${awayTeam} thắng 2+`, line2: 'Khách · cách biệt sâu', test: (h, a) => a - h >= 2 },
+    ];
+  } else {
+    rowDefs = [
+      { id: 'H_ND', line1: `${homeTeam} không thua`, line2: 'Chủ · hòa hoặc thắng', test: (h, a) => h >= a },
+      { id: 'A_1', line1: `${awayTeam} thắng 1 bàn`, line2: null, test: (h, a) => a - h === 1 },
+      { id: 'A_2', line1: `${awayTeam} thắng 2 bàn`, line2: null, test: (h, a) => a - h === 2 },
+      { id: 'A_3P', line1: `${awayTeam} thắng 3+`, line2: 'Khách · cách biệt sâu', test: (h, a) => a - h >= 3 },
+    ];
+  }
+
+  type ColDef = { id: string; label: string; test: (h: number, a: number) => boolean };
+  const colDefs: ColDef[] =
+    ouLine >= 3.5
+      ? [
+          { id: 'G_02', label: '≤2 bàn', test: (h, a) => h + a <= 2 },
+          { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
+          { id: 'G_4', label: '4 bàn', test: (h, a) => h + a === 4 },
+          { id: 'G_5P', label: '5+ bàn', test: (h, a) => h + a >= 5 },
+        ]
+      : [
+          { id: 'G_01', label: '0–1 bàn', test: (h, a) => h + a <= 1 },
+          { id: 'G_2', label: '2 bàn', test: (h, a) => h + a === 2 },
+          { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
+          { id: 'G_4P', label: '4+ bàn', test: (h, a) => h + a >= 4 },
+        ];
+
+  const rows: SoccerGrid4x4RowSpec[] = rowDefs.map((r) => ({
+    id: r.id,
+    line1: r.line1,
+    line2: r.line2,
+    isActual: actualScore !== null && r.test(ahAct, aaAct),
+  }));
+  const cols: SoccerGrid4x4ColSpec[] = colDefs.map((c) => ({
+    id: c.id,
+    label: c.label,
+    isActual: actualScore !== null && c.test(ahAct, aaAct),
+  }));
+
+  let maxAbsHousePl = 1;
+  const cells: SoccerGrid4x4Cell[][] = rowDefs.map((rd) =>
+    colDefs.map((cd) => {
+      let validCount = 0;
+      let pSum = 0;
+      let wHousePl = 0;
+      for (let h = 0; h < 10; h++) {
+        for (let a = 0; a < 10; a++) {
+          if (!rd.test(h, a) || !cd.test(h, a)) continue;
+          validCount++;
+          const p = probGrid10[h]?.[a] ?? 0;
+          const hPl = -(plGrid10[h]?.[a] ?? 0);
+          pSum += p;
+          wHousePl += p * hPl;
+        }
+      }
+      if (validCount === 0) {
+        return {
+          rowId: rd.id,
+          colId: cd.id,
+          valid: false,
+          housePl: 0,
+          takerPl: 0,
+          probPct: 0,
+          isDream: false,
+          isNightmare: false,
+          isActual: false,
+        };
+      }
+      const housePl = pSum > 0 ? Math.round(wHousePl / pSum) : 0;
+      if (Math.abs(housePl) > maxAbsHousePl) maxAbsHousePl = Math.abs(housePl);
+      return {
+        rowId: rd.id,
+        colId: cd.id,
+        valid: true,
+        housePl,
+        takerPl: -housePl,
+        probPct: Number((pSum * 100).toFixed(1)),
+        isDream: false,
+        isNightmare: false,
+        isActual: actualScore !== null && rd.test(ahAct, aaAct) && cd.test(ahAct, aaAct),
+      };
+    })
+  );
+
+  const allValid = cells.flat().filter((c) => c.valid);
+  const eligible = allValid.filter((c) => c.probPct >= 3.0);
+  const tagPool = eligible.length >= 2 ? eligible : allValid;
+  if (tagPool.length > 0) {
+    const maxPl = Math.max(...tagPool.map((c) => c.housePl));
+    const minPl = Math.min(...tagPool.map((c) => c.housePl));
+    if (maxPl > 0) {
+      const best = tagPool.find((c) => c.housePl === maxPl);
+      if (best) best.isDream = true;
+    }
+    if (minPl < 0) {
+      const worst = tagPool.find((c) => c.housePl === minPl);
+      if (worst) worst.isNightmare = true;
+    }
+  }
+
+  const underMaxGoals = Math.floor(ouLine - 0.01);
+  const overMinGoals = Math.ceil(ouLine + 0.01);
+  const underLabel = `Nếu tổng ≤ ${underMaxGoals} bàn (Xỉu ${ouLine})`;
+  const overLabel = `Nếu tổng ≥ ${overMinGoals} bàn (Tài ${ouLine})`;
+
+  const houseFavTotalSide: 'UNDER' | 'OVER' | 'EVEN' =
+    Math.abs(underHousePl - overHousePl) < 50 ? 'EVEN' : underHousePl >= overHousePl ? 'UNDER' : 'OVER';
+  const houseFavTotalText =
+    houseFavTotalSide === 'UNDER'
+      ? `Xỉu ${ouLine} (≤ ${underMaxGoals} bàn)`
+      : houseFavTotalSide === 'OVER'
+      ? `Tài ${ouLine} (≥ ${overMinGoals} bàn)`
+      : 'Cân bằng';
+
+  const homeLabel = `${homeTeam} ${fmtAhLine(ahHome)}`;
+  const awayLabel = `${awayTeam} ${fmtAhLine(-ahHome)}`;
+  const houseFavAhSide: 'HOME' | 'AWAY' | 'EVEN' =
+    Math.abs(homeHousePl - awayHousePl) < 50 ? 'EVEN' : homeHousePl >= awayHousePl ? 'HOME' : 'AWAY';
+  const houseFavAhText =
+    houseFavAhSide === 'HOME' ? homeLabel : houseFavAhSide === 'AWAY' ? awayLabel : 'Cân bằng';
+
+  const sideHomePct = flowHint?.hasSideCoverage ? flowHint.sideHomePct : 50;
+  const totalOverPct = flowHint?.hasTotalCoverage ? flowHint.totalOverPct : 50;
+
+  let playerAhText = 'Chưa rõ hướng';
+  let playerAhBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
+  let playerAhSide: 'HOME' | 'AWAY' | null = null;
+  if (flowHint?.hasSideCoverage && sideHomePct >= 58) {
+    playerAhText = homeLabel;
+    playerAhSide = 'HOME';
+    if (sideHomePct >= 63) playerAhBadge = 'TIEN_DAY_KEO';
+  } else if (flowHint?.hasSideCoverage && sideHomePct <= 42) {
+    playerAhText = awayLabel;
+    playerAhSide = 'AWAY';
+    if (sideHomePct <= 37) playerAhBadge = 'TIEN_DAY_KEO';
+  }
+
+  let playerTotText = 'Chưa rõ hướng';
+  let playerTotBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
+  if (flowHint?.hasTotalCoverage && totalOverPct >= 58) {
+    playerTotText = `Tài ${ouLine}`;
+    if (totalOverPct >= 63) playerTotBadge = 'TIEN_DAY_KEO';
+  } else if (flowHint?.hasTotalCoverage && totalOverPct <= 42) {
+    playerTotText = `Xỉu ${ouLine}`;
+    if (totalOverPct <= 37) playerTotBadge = 'TIEN_DAY_KEO';
+  }
+
+  let houseAhBadge: 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE' = 'NONE';
+  if (houseFavAhSide !== 'EVEN' && playerAhBadge === 'TIEN_DAY_KEO' && playerAhSide !== null) {
+    houseAhBadge = houseFavAhSide === playerAhSide ? 'LOI_THE' : 'CHIU_RUI_RO';
+  }
+
+  return {
+    ahHome,
+    ouLine,
+    topBanner: {
+      underLabel,
+      underHousePl,
+      overLabel,
+      overHousePl,
+      houseFavTotalSide,
+      houseFavTotalText,
+    },
+    bottomBanner: {
+      homeLabel,
+      homeHousePl,
+      awayLabel,
+      awayHousePl,
+      houseFavAhSide,
+      houseFavAhText,
+    },
+    headerBoxes: {
+      houseAhText: flowHint?.hasSideCoverage === false ? 'Chưa đủ dữ liệu Chấp' : houseFavAhText,
+      houseAhBadge: flowHint?.hasSideCoverage === false ? 'NONE' : houseAhBadge,
+      houseTotText: flowHint?.hasTotalCoverage === false ? 'Chưa đủ dữ liệu Tổng' : houseFavTotalText,
+      playerAhText,
+      playerAhBadge,
+      playerTotText,
+      playerTotBadge,
+    },
+    rows,
+    cols,
+    cells,
+    maxAbsHousePl,
+  };
+}
