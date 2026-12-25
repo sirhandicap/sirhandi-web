@@ -3,9 +3,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  blendSoccerVenues,
+  DEFAULT_SOCCER_BLEND_WEIGHTS,
   fmtAhLine,
-  projectAhOuBookMap,
+  projectSoccerGrid4x4,
+  type BlendedSoccerBookMap,
   type ScoreGrid10,
+  type SoccerBlendWeights,
+  type SoccerGrid4x4Projection,
+  type SoccerSourceName,
   type VenueReplaySummary,
 } from '@/lib/soccerVectorEngine';
 
@@ -53,9 +59,12 @@ interface ReplayResponse {
   kalshi: VenueReplaySummary;
 }
 
+type ViewTab = 'VIP' | 'ADMIN';
+type AdminSourceTab = 'BLENDED' | 'Polymarket' | 'Kalshi';
+
 function fmtUsd(v: number | null | undefined, signed = false): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
-  const sign = signed ? (v > 0 ? '+' : v < 0 ? '-' : '') : (v < 0 ? '-' : '');
+  const sign = signed ? (v > 0 ? '+' : v < 0 ? '-' : '') : v < 0 ? '-' : '';
   const a = Math.abs(v);
   if (a >= 1_000_000) return `${sign}$${(a / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
   if (a >= 1000) return `${sign}$${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}K`;
@@ -77,460 +86,791 @@ function fmtKoVn(iso: string): string {
   }
 }
 
-function cellBg(val: number, maxAbs: number): string {
-  if (!(maxAbs > 0) || Math.abs(val) < maxAbs * 0.04) {
+function cellBg(housePl: number, maxAbs: number): string {
+  if (!(maxAbs > 0) || Math.abs(housePl) < maxAbs * 0.04) {
     return 'bg-slate-900/90 border-slate-800 text-slate-200';
   }
-  const r = val / maxAbs;
-  if (r >= 0.45) return 'bg-emerald-900/65 border-emerald-500/60 text-emerald-100';
-  if (r > 0) return 'bg-emerald-950/70 border-emerald-700/50 text-emerald-200';
-  if (r <= -0.45) return 'bg-rose-900/65 border-rose-500/60 text-rose-100';
-  return 'bg-rose-950/70 border-rose-700/50 text-rose-200';
+  const r = housePl / maxAbs;
+  if (r >= 0.45) return 'bg-emerald-800/75 border-emerald-500/70 text-emerald-50';
+  if (r > 0) return 'bg-emerald-950/75 border-emerald-700/55 text-emerald-200';
+  if (r <= -0.45) return 'bg-rose-800/75 border-rose-500/70 text-rose-50';
+  return 'bg-rose-950/75 border-rose-700/55 text-rose-200';
 }
 
-function VenueBookMapCard({
-  venueData,
-  probGrid10,
-  homeTeam,
-  awayTeam,
+function bannerStyle(val: number): string {
+  if (val > 0) return 'border-emerald-500/55 bg-emerald-950/55 text-emerald-200';
+  if (val < 0) return 'border-rose-500/55 bg-rose-950/55 text-rose-200';
+  return 'border-slate-700 bg-slate-900/80 text-slate-300';
+}
+
+function DualForceBar({
+  title,
+  leftLabel,
+  rightLabel,
+  leftPct,
+}: {
+  title?: string;
+  leftLabel: string;
+  rightLabel: string;
+  leftPct: number;
+}) {
+  const lp = Math.max(5, Math.min(95, Math.round(leftPct)));
+  const rp = 100 - lp;
+  return (
+    <div className="space-y-1.5">
+      {title && <div className="text-xs font-bold text-slate-200">{title}</div>}
+      <div className="flex items-center justify-between text-[11px] font-semibold">
+        <span className="text-sky-300">
+          {leftLabel} {lp}%
+        </span>
+        <span className="text-amber-300">
+          {rp}% {rightLabel}
+        </span>
+      </div>
+      <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800 flex">
+        <div
+          className="h-full bg-gradient-to-r from-sky-500 to-sky-400 transition-all duration-300"
+          style={{ width: `${lp}%` }}
+        />
+        <div
+          className="h-full bg-gradient-to-r from-amber-500 to-amber-400 transition-all duration-300"
+          style={{ width: `${rp}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Thẻ Book Map 4x4 Bóng đá chuẩn NBA/NFL v2.1:
+ * - Góc nhìn VIP: Ẩn 100% tên nguồn & không hiện chữ xác suất gây nhiễu.
+ * - Gồm: 2 hộp PHE CHỊ CÁI / PHE NGƯỜI CHƠI, Ma trận 4x4 sạch, Khung 3 Tỷ số phù hợp kịch bản, Mục 2 ẩn nguồn.
+ */
+function SoccerVipBookMapCard({
+  match,
+  blended,
+  grid4,
   ahHome,
   ouLine,
-  actualScore,
-  perspective,
+  onStepAh,
+  onStepOu,
+  onResetLines,
+  fairAhHome,
+  fairOuLine,
+  hideActualBadge,
+  customTitleTag,
 }: {
-  venueData: VenueReplaySummary;
-  probGrid10: ScoreGrid10;
-  homeTeam: string;
-  awayTeam: string;
+  match: ReplayResponse['match'];
+  blended: BlendedSoccerBookMap;
+  grid4: SoccerGrid4x4Projection;
   ahHome: number;
   ouLine: number;
-  actualScore: { home: number; away: number } | null;
-  perspective: 'MAKER' | 'TAKER';
+  onStepAh: (delta: number) => void;
+  onStepOu: (delta: number) => void;
+  onResetLines: () => void;
+  fairAhHome: number;
+  fairOuLine: number;
+  hideActualBadge?: boolean;
+  customTitleTag?: string;
 }) {
-  const [showMarkets, setShowMarkets] = useState(false);
-  // MAKER (Nhà cái / Sổ sàn) = -1 * Taker P/L; TAKER (Tiền chủ động vào) = +1 * Taker P/L
-  const mult = perspective === 'MAKER' ? -1 : 1;
-  const roleLabel =
-    perspective === 'MAKER'
-      ? 'Nhà cái / Sổ sàn (Maker)'
-      : 'Tiền chủ động vào (Taker)';
-
-  const proj = useMemo(
-    () =>
-      projectAhOuBookMap(
-        venueData.plGrid10,
-        probGrid10,
-        homeTeam,
-        awayTeam,
-        ahHome,
-        ouLine,
-        actualScore
-      ),
-    [venueData.plGrid10, probGrid10, homeTeam, awayTeam, ahHome, ouLine, actualScore]
-  );
-
-  const maxCellAbs = useMemo(() => {
-    let mx = 0;
-    for (const row of proj.cells) {
-      for (const c of row) {
-        if (Math.abs(c.takerPl) > mx) mx = Math.abs(c.takerPl);
-      }
-    }
-    return mx;
-  }, [proj.cells]);
-
-  if (!venueData.hasData) {
-    return (
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 text-xs text-slate-400">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-200">{venueData.venue} (Nguồn riêng · USD)</h3>
-          <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px]">Không có lệnh trước trận</span>
-        </div>
-        <p className="mt-2">
-          Trận này không khớp hoặc chưa có thanh khoản trước giờ bóng lăn trên {venueData.venue}.
-        </p>
-      </section>
-    );
-  }
-
-  const evVal = venueData.expectedTakerPl * mult;
-  const evPct = venueData.expectedTakerEvPct * mult;
-  const actualVal = venueData.actualTakerPl !== null ? venueData.actualTakerPl * mult : null;
-
-  const ahHomePl = proj.ahHomeTakerPl * mult;
-  const ahAwayPl = proj.ahAwayTakerPl * mult;
-  const ouUnderPl = proj.ouUnderTakerPl * mult;
-  const ouOverPl = proj.ouOverTakerPl * mult;
-
-  const ahBestLabel =
-    Math.abs(ahHomePl - ahAwayPl) < venueData.pregameVolumeUsd * 0.02
-      ? 'Cân bằng'
-      : ahHomePl > ahAwayPl
-      ? `${homeTeam} ${fmtAhLine(ahHome)} (${fmtUsd(ahHomePl, true)})`
-      : `${awayTeam} ${fmtAhLine(-ahHome)} (${fmtUsd(ahAwayPl, true)})`;
-
-  const ouBestLabel =
-    Math.abs(ouUnderPl - ouOverPl) < venueData.pregameVolumeUsd * 0.02
-      ? 'Cân bằng'
-      : ouUnderPl > ouOverPl
-      ? `Under ${ouLine} (${fmtUsd(ouUnderPl, true)})`
-      : `Over ${ouLine} (${fmtUsd(ouOverPl, true)})`;
-
-  const topPain = perspective === 'MAKER' ? venueData.top3BestTaker : venueData.top3PainTaker;
-  const topBest = perspective === 'MAKER' ? venueData.top3PainTaker : venueData.top3BestTaker;
-
-  // Find best & worst cells in AH x O/U matrix (with prob >= 1%)
-  let bestCellKey = '';
-  let worstCellKey = '';
-  let bestCellVal = -Infinity;
-  let worstCellVal = Infinity;
-  for (const row of proj.cells) {
-    for (const c of row) {
-      if (c.probPct < 1.0) continue;
-      const v = c.takerPl * mult;
-      const k = `${c.rowId}|${c.colId}`;
-      if (v > bestCellVal) { bestCellVal = v; bestCellKey = k; }
-      if (v < worstCellVal) { worstCellVal = v; worstCellKey = k; }
-    }
-  }
-
-  const missing1x2Warn = venueData.mixPct.m1x2 === 0 && venueData.partial;
+  const hb = grid4.headerBoxes;
+  const tb = grid4.topBanner;
+  const bb = grid4.bottomBanner;
+  const fb = blended.flowBars;
 
   return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
-      {/* Venue Header */}
-      <div className="border-b border-slate-800 pb-3 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-base font-extrabold text-white">{venueData.venue}</h3>
-          <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-            Tiền trước trận: {fmtUsd(venueData.pregameVolumeUsd)}
-          </span>
-          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-            {venueData.pregameTrades.toLocaleString()} lệnh pregame
-            {venueData.liveTradesSkipped > 0 ? ` (đã lọc bỏ ${venueData.liveTradesSkipped.toLocaleString()} lệnh live)` : ''}
-          </span>
-          {venueData.partial && (
-            <span className="rounded-md border border-amber-500/50 bg-amber-950/60 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-              ⚠️ Đọc một phần (lệnh live quá dày)
+    <section className="rounded-2xl border border-amber-500/35 bg-[#0b1120] p-4 sm:p-5 shadow-2xl space-y-4">
+      {/* ==================== CARD TOP HEADER ==================== */}
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/90 pb-3.5">
+        <div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-amber-400">
+            <span>SIR HANDICAP · KỊCH BẢN LỜI/LỖ CHỊ CÁI &amp; DÒNG TIỀN</span>
+            {customTitleTag && (
+              <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-200">
+                {customTitleTag}
+              </span>
+            )}
+          </div>
+          <h2 className="mt-1 text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+            {match.homeTeam} vs {match.awayTeam}
+          </h2>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>{match.league}</span>
+            <span>·</span>
+            <span>{fmtKoVn(match.kickoffIso)} giờ VN</span>
+            <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-200">
+              {match.homeTeam} {fmtAhLine(ahHome)} · Tổng {ouLine}
             </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-3.5 py-1.5 text-right">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+              BÓNG ĐÁ · CHỐT TRƯỚC TRẬN
+            </div>
+            <div className="font-mono text-base font-black text-amber-200">
+              {fmtUsd(blended.totalDisplayStakeUsd)}
+            </div>
+          </div>
+
+          {!hideActualBadge && match.actualScore && (
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-3 py-1.5 text-right">
+              <div className="text-[10px] font-bold uppercase text-emerald-300">FT 90&apos;</div>
+              <div className="font-mono text-base font-black text-white">
+                {match.actualScore.home}–{match.actualScore.away}
+              </div>
+            </div>
           )}
         </div>
-
-        <p className="text-xs text-slate-400">
-          Góc nhìn: <strong className="text-amber-200">{roleLabel}</strong> · Tỷ trọng:{' '}
-          <strong className={venueData.mixPct.m1x2 === 0 ? 'text-rose-300' : 'text-slate-200'}>
-            1X2 {venueData.mixPct.m1x2}%
-          </strong>{' '}
-          · <strong>O/U {venueData.mixPct.ou}%</strong>
-          {venueData.mixPct.ah > 0 ? ` · AH ${venueData.mixPct.ah}%` : ''}
-          {venueData.mixPct.btts > 0 ? ` · BTTS ${venueData.mixPct.btts}%` : ''}
-          {venueData.maxConcentrationPct !== null && (
-            <>
-              {' '}·{' '}
-              <span className={venueData.concentrationWarn ? 'text-rose-300 font-bold' : 'text-slate-300'}>
-                {venueData.concentrationType === 'wallet' ? 'Ví lớn nhất' : 'Lệnh lớn nhất'}:{' '}
-                {venueData.maxConcentrationPct}%{venueData.concentrationWarn ? ' ⚠️ (>30%)' : ''}
-              </span>
-            </>
-          )}
-        </p>
-
-        {missing1x2Warn && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 text-[11px] text-amber-200">
-            ⚠️ Kèo 1X2 trận này có lượng giao dịch live quá lớn nên chạm trần kéo lùi — số liệu dưới đây chủ yếu phản ánh sổ O/U.
-          </div>
-        )}
       </div>
 
-      {/* Block 1: 3 Core Summary Cards (Exact focus on AH & O/U profit + Actual 90') */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {/* Card 1: Phe Nhà cái lời */}
-        <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 space-y-1.5">
-          <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
-            {perspective === 'MAKER' ? 'Phe Nhà cái lời nhiều nhất' : 'Phe Tiền vào lời nhiều nhất'}
-          </div>
-          <div className="text-xs text-slate-200">
-            <span className="text-slate-400">Kèo chấp:</span>{' '}
-            <strong className="text-amber-300">{ahBestLabel}</strong>
-          </div>
-          <div className="text-xs text-slate-200">
-            <span className="text-slate-400">Tài / Xỉu:</span>{' '}
-            <strong className="text-sky-300">{ouBestLabel}</strong>
-          </div>
+      {/* Coverage Warning (subtle, no venue names) */}
+      {(!blended.hasSideCoverage || !blended.hasTotalCoverage) && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 px-3.5 py-2 text-xs text-amber-200">
+          ⚠️{' '}
+          {!blended.hasSideCoverage
+            ? 'Trận này đang thiếu dữ liệu trục Chấp / 1X2 trước trận (chỉ có dữ liệu Tổng bàn).'
+            : 'Trận này đang thiếu dữ liệu trục Tổng bàn trước trận (chỉ có dữ liệu Chấp / 1X2).'}
         </div>
+      )}
 
-        {/* Card 2: Thực tế 90' & Kỳ vọng */}
-        <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-3.5">
-          <div className="text-[11px] font-bold uppercase tracking-wide text-amber-300">
-            Kết quả thực tế sau 90 phút
+      {/* ==================== 2 HEADER BOXES: PHE CHỊ CÁI vs PHE NGƯỜI CHƠI ==================== */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {/* Left: PHE CHỊ CÁI */}
+        <div className="rounded-xl border border-amber-500/40 bg-slate-900/80 p-3.5 space-y-2.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+            PHE CHỊ CÁI
           </div>
-          <div
-            className={`mt-1 text-xl font-extrabold font-mono ${
-              actualVal === null
-                ? 'text-slate-400'
-                : actualVal > 0
-                ? 'text-emerald-300'
-                : actualVal < 0
-                ? 'text-rose-300'
-                : 'text-slate-200'
-            }`}
-          >
-            {actualVal !== null ? fmtUsd(actualVal, true) : 'Chưa có tỷ số'}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-400 font-mono">
-            Kỳ vọng P/L:{' '}
-            <span className={evVal >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              {fmtUsd(evVal, true)} ({evPct >= 0 ? '+' : ''}{evPct.toFixed(2)}%)
-            </span>
-          </div>
-        </div>
-
-        {/* Card 3: Tổng hợp Kèo chấp, O/U & 1X2 */}
-        <div className="rounded-xl border border-slate-800 bg-slate-950/85 p-3.5 space-y-1">
-          <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-            Tổng hợp theo Kèo chấp · O/U · 1X2
-          </div>
-          <div className="text-xs font-mono text-slate-200">
-            Chấp ({fmtAhLine(ahHome)}): Chủ{' '}
-            <span className={ahHomePl >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
-              {fmtUsd(ahHomePl, true)}
-            </span>{' '}
-            · Khách{' '}
-            <span className={ahAwayPl >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
-              {fmtUsd(ahAwayPl, true)}
-            </span>
-          </div>
-          <div className="text-xs font-mono text-slate-200">
-            O/U {ouLine}: Under{' '}
-            <span className={ouUnderPl >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
-              {fmtUsd(ouUnderPl, true)}
-            </span>{' '}
-            · Over{' '}
-            <span className={ouOverPl >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
-              {fmtUsd(ouOverPl, true)}
-            </span>
-          </div>
-          <div className="text-[11px] font-mono text-slate-400">
-            1X2: Chủ{' '}
-            <span className={venueData.agg1x2.homePl * mult >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              {fmtUsd(venueData.agg1x2.homePl * mult, true)}
-            </span>{' '}
-            · Hòa{' '}
-            <span className={venueData.agg1x2.drawPl * mult >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              {fmtUsd(venueData.agg1x2.drawPl * mult, true)}
-            </span>{' '}
-            · Khách{' '}
-            <span className={venueData.agg1x2.awayPl * mult >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              {fmtUsd(venueData.agg1x2.awayPl * mult, true)}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Block 2: Compact Kèo chấp x Tài / Xỉu Book Map (Replaces 6x6 score clutter!) */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-slate-200">
-            Ma trận lời / lỗ theo Kèo chấp ({homeTeam} {fmtAhLine(ahHome)}) × Tài/Xỉu ({ouLine})
-          </span>
-          <span className="text-[11px] text-slate-400">
-            🟢 {perspective === 'MAKER' ? 'Nhà cái lời' : 'Taker lời'} · 🔴{' '}
-            {perspective === 'MAKER' ? 'Nhà cái lỗ' : 'Taker lỗ'} · Viền vàng = Thực tế 90&apos;
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full border-separate border-spacing-1.5 text-center text-xs">
-            <thead>
-              <tr>
-                <th className="w-44 rounded-xl bg-slate-950 px-3 py-2 text-left text-[11px] text-slate-400">
-                  Kèo chấp \ Tài Xỉu
-                </th>
-                {proj.cols.map((col) => {
-                  const colPl = col.takerPl * mult;
-                  return (
-                    <th
-                      key={col.id}
-                      className={`rounded-xl border px-3 py-2 ${
-                        colPl >= 0
-                          ? 'border-emerald-600/45 bg-emerald-950/35'
-                          : 'border-rose-600/45 bg-rose-950/35'
-                      }`}
-                    >
-                      <div className="text-xs font-bold text-white">
-                        {col.label} <span className="font-normal text-slate-400">({col.probPct}%)</span>
-                      </div>
-                      <div className="text-[10px] text-slate-400">{col.subLabel}</div>
-                      <div
-                        className={`mt-0.5 font-mono text-xs font-extrabold ${
-                          colPl >= 0 ? 'text-emerald-300' : 'text-rose-300'
-                        }`}
-                      >
-                        {fmtUsd(colPl, true)}
-                      </div>
-                    </th>
-                  );
-                })}
-                <th className="w-32 rounded-xl border border-slate-800 bg-slate-950 px-2.5 py-2 text-[11px] text-slate-400">
-                  Tổng hàng
-                  <div className="text-[10px] font-normal">(bất kể O/U)</div>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {proj.rows.map((row, ri) => {
-                const rowPl = row.takerPl * mult;
-                return (
-                  <tr key={row.id}>
-                    <td className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-left">
-                      <div className="font-bold text-white">
-                        {row.label}{' '}
-                        <span className="font-normal text-slate-400 text-[11px]">({row.probPct}%)</span>
-                      </div>
-                      <div className="text-[10px] text-slate-400">{row.subLabel}</div>
-                    </td>
-
-                    {proj.cells[ri].map((cell) => {
-                      const val = cell.takerPl * mult;
-                      const minV = Math.min(cell.minTakerPl * mult, cell.maxTakerPl * mult);
-                      const maxV = Math.max(cell.minTakerPl * mult, cell.maxTakerPl * mult);
-                      const key = `${cell.rowId}|${cell.colId}`;
-                      const isBest = key === bestCellKey;
-                      const isWorst = key === worstCellKey;
-
-                      return (
-                        <td
-                          key={key}
-                          className={`rounded-xl border px-3 py-2.5 transition ${cellBg(val, maxCellAbs)} ${
-                            cell.isActual
-                              ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-slate-950'
-                              : ''
-                          }`}
-                        >
-                          <div className="flex items-center justify-between text-[10px] opacity-80">
-                            <span>XS {cell.probPct}%</span>
-                            {isBest && (
-                              <span className="rounded bg-emerald-400/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
-                                {perspective === 'MAKER' ? 'LỜI NHẤT' : 'TỐT NHẤT'}
-                              </span>
-                            )}
-                            {isWorst && !isBest && (
-                              <span className="rounded bg-rose-400/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-200">
-                                {perspective === 'MAKER' ? 'SỢ NHẤT' : 'ĐAU NHẤT'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 font-mono text-base font-black">
-                            {fmtUsd(val, true)}
-                          </div>
-                          {Math.abs(maxV - minV) >= 2000 && (
-                            <div className="mt-0.5 font-mono text-[10px] opacity-75">
-                              {fmtUsd(minV, true)} → {fmtUsd(maxV, true)}
-                            </div>
-                          )}
-                          {cell.isActual && (
-                            <div className="mt-1 text-[10px] font-bold uppercase text-amber-300">
-                              ★ Thực tế 90&apos;
-                            </div>
-                          )}
-                        </td>
-                      );
-                    })}
-
-                    <td
-                      className={`rounded-xl border px-2.5 py-2.5 font-mono ${
-                        rowPl >= 0
-                          ? 'border-emerald-700/50 bg-emerald-950/40 text-emerald-200'
-                          : 'border-rose-700/50 bg-rose-950/40 text-rose-200'
-                      }`}
-                    >
-                      <div className="text-sm font-extrabold">{fmtUsd(rowPl, true)}</div>
-                      <div className="text-[10px] opacity-75">XS {row.probPct}%</div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Block 3: Top 3 Pain & Top 3 Best Exact Scores (Kept cleanly as requested) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        <div className="rounded-xl border border-rose-500/30 bg-rose-950/15 p-3 space-y-1.5">
-          <div className="font-bold text-rose-300">
-            3 kịch bản đau nhất ({perspective === 'MAKER' ? 'cho Nhà cái' : 'cho tiền đã vào'}) — xác suất ≥ 0.5%
-          </div>
-          {topPain.map((sc, idx) => (
-            <div key={idx} className="flex items-center justify-between rounded bg-slate-950/70 px-2.5 py-1.5">
-              <span>
-                <strong className="text-white">{sc.label}</strong>{' '}
-                <span className="text-slate-400">
-                  ({homeTeam} {sc.homeGoals} – {sc.awayGoals} {awayTeam})
-                </span>
-              </span>
-              <span className="font-mono">
-                <strong className="text-rose-300">{fmtUsd(sc.takerPl * mult, true)}</strong>{' '}
-                <span className="text-slate-400">({sc.probPct}%)</span>
-              </span>
+          <div className="flex items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs text-slate-400 w-10 shrink-0">Chấp</span>
+              <span className="font-bold text-white truncate">{hb.houseAhText}</span>
             </div>
-          ))}
-        </div>
-
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/15 p-3 space-y-1.5">
-          <div className="font-bold text-emerald-300">
-            3 kịch bản có lợi nhất ({perspective === 'MAKER' ? 'cho Nhà cái' : 'cho tiền đã vào'}) — xác suất ≥ 0.5%
+            {hb.houseAhBadge === 'LOI_THE' && (
+              <span className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                Lợi thế
+              </span>
+            )}
+            {hb.houseAhBadge === 'CHIU_RUI_RO' && (
+              <span className="shrink-0 rounded-md border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-300">
+                Chịu rủi ro
+              </span>
+            )}
           </div>
-          {topBest.map((sc, idx) => (
-            <div key={idx} className="flex items-center justify-between rounded bg-slate-950/70 px-2.5 py-1.5">
-              <span>
-                <strong className="text-white">{sc.label}</strong>{' '}
-                <span className="text-slate-400">
-                  ({homeTeam} {sc.homeGoals} – {sc.awayGoals} {awayTeam})
-                </span>
-              </span>
-              <span className="font-mono">
-                <strong className="text-emerald-300">{fmtUsd(sc.takerPl * mult, true)}</strong>{' '}
-                <span className="text-slate-400">({sc.probPct}%)</span>
-              </span>
+          <div className="flex items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs text-slate-400 w-10 shrink-0">Tổng</span>
+              <span className="font-bold text-slate-100 truncate">{hb.houseTotText}</span>
             </div>
-          ))}
+          </div>
         </div>
-      </div>
 
-      {/* Expandable Parsed Markets */}
-      <div className="border-t border-slate-800 pt-2.5">
-        <button
-          type="button"
-          onClick={() => setShowMarkets((v) => !v)}
-          className="text-xs font-semibold text-sky-300 hover:text-sky-200"
-        >
-          {showMarkets ? '▾ Ẩn' : '▸ Xem'} chi tiết {venueData.markets.length} thị trường con đã vector hóa
-        </button>
-        {showMarkets && (
-          <div className="mt-2 space-y-1.5 text-[11px]">
-            {venueData.markets.map((mk) => (
-              <div
-                key={mk.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2"
+        {/* Right: PHE NGƯỜI CHƠI */}
+        <div className="rounded-xl border border-sky-500/35 bg-slate-900/80 p-3.5 space-y-2.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+            PHE NGƯỜI CHƠI
+          </div>
+          <div className="flex items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs text-slate-400 w-10 shrink-0">Chấp</span>
+              <span
+                className={`font-bold truncate ${
+                  hb.playerAhText === 'Chưa rõ hướng' ? 'text-slate-400' : 'text-white'
+                }`}
               >
-                <div className="min-w-0">
-                  <span className="mr-1.5 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                    {mk.kind} {mk.target}
-                    {mk.line !== null ? ` ${mk.line}` : ''}
-                  </span>
-                  <span className="text-slate-200">{mk.title}</span>
+                {hb.playerAhText}
+              </span>
+            </div>
+            {hb.playerAhBadge === 'TIEN_DAY_KEO' && (
+              <span className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                Tiền đẩy kèo
+              </span>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs text-slate-400 w-10 shrink-0">Tổng</span>
+              <span
+                className={`font-bold truncate ${
+                  hb.playerTotText === 'Chưa rõ hướng' ? 'text-slate-400' : 'text-white'
+                }`}
+              >
+                {hb.playerTotText}
+              </span>
+            </div>
+            {hb.playerTotBadge === 'TIEN_DAY_KEO' && (
+              <span className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                Tiền đẩy kèo
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== 1. MA TRẬN 4x4 CHUẨN NBA/NFL ==================== */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-100">
+            1. Kịch bản lời / lỗ của Chị cái
+          </h3>
+          <div className="flex items-center gap-3 text-[11px] text-slate-300">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" /> Xanh (+) Chị cái lời
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-400" /> Đỏ (-) Chị cái lỗ
+            </span>
+          </div>
+        </div>
+
+        {/* Interactive AH / O/U Switcher for VIP */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 font-semibold">Kèo chấp ({match.homeTeam}):</span>
+            <button
+              type="button"
+              onClick={() => onStepAh(-0.25)}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-amber-400"
+            >
+              -0.25
+            </button>
+            <span className="min-w-[54px] text-center rounded bg-amber-500/15 border border-amber-400/45 px-2 py-0.5 font-mono font-extrabold text-amber-200">
+              {fmtAhLine(ahHome)}
+            </span>
+            <button
+              type="button"
+              onClick={() => onStepAh(0.25)}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-amber-400"
+            >
+              +0.25
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 font-semibold">Mốc Tài/Xỉu:</span>
+            <button
+              type="button"
+              onClick={() => onStepOu(-0.25)}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-sky-400"
+            >
+              -0.25
+            </button>
+            <span className="min-w-[46px] text-center rounded bg-sky-500/15 border border-sky-400/45 px-2 py-0.5 font-mono font-extrabold text-sky-200">
+              {ouLine}
+            </span>
+            <button
+              type="button"
+              onClick={() => onStepOu(0.25)}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-sky-400"
+            >
+              +0.25
+            </button>
+          </div>
+
+          {(ahHome !== fairAhHome || ouLine !== fairOuLine) && (
+            <button
+              type="button"
+              onClick={onResetLines}
+              className="text-[11px] font-semibold text-amber-300 hover:text-amber-200"
+            >
+              ↺ Về mốc chuẩn ({fmtAhLine(fairAhHome)} · {fairOuLine})
+            </button>
+          )}
+        </div>
+
+        {/* Matrix Container */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/65 p-3 sm:p-4 space-y-3 overflow-x-auto">
+          {/* Top Split Banner: Under vs Over */}
+          <div className="grid grid-cols-12 gap-2 min-w-[540px]">
+            <div className="col-span-3" />
+            <div className="col-span-9 grid grid-cols-2 gap-2">
+              <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.underHousePl)}`}>
+                <div className="text-[11px] opacity-85">{tb.underLabel}</div>
+                <div className="mt-0.5 font-mono text-sm font-black">
+                  {tb.underHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                  {fmtUsd(tb.underHousePl, true)}
                 </div>
-                <div className="font-mono text-slate-300">
-                  Vol {fmtUsd(mk.pregameVolumeUsd)} · {mk.pregameTrades} pre / {mk.liveTradesSkipped} live · Giá đóng{' '}
-                  {mk.closingProb !== null ? `${Math.round(mk.closingProb * 100)}%` : '—'}
+              </div>
+              <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.overHousePl)}`}>
+                <div className="text-[11px] opacity-85">{tb.overLabel}</div>
+                <div className="mt-0.5 font-mono text-sm font-black">
+                  {tb.overHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                  {fmtUsd(tb.overHousePl, true)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 4x4 Column Headers */}
+          <div className="grid grid-cols-12 gap-2 items-center min-w-[540px]">
+            <div className="col-span-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 pl-1">
+              KẾT QUẢ (CHỦ → KHÁCH)
+            </div>
+            <div className="col-span-9 grid grid-cols-4 gap-2">
+              {grid4.cols.map((col) => (
+                <div
+                  key={col.id}
+                  className={`text-center text-xs font-extrabold py-1 ${
+                    !hideActualBadge && col.isActual ? 'text-amber-300' : 'text-slate-200'
+                  }`}
+                >
+                  {col.label}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 4x4 Rows */}
+          <div className="space-y-2 min-w-[540px]">
+            {grid4.rows.map((row, rIdx) => (
+              <div key={row.id} className="grid grid-cols-12 gap-2 items-stretch">
+                {/* Row Label */}
+                <div className="col-span-3 flex flex-col justify-center pr-2 pl-1">
+                  <div
+                    className={`text-xs sm:text-sm font-bold leading-tight ${
+                      !hideActualBadge && row.isActual ? 'text-amber-300' : 'text-slate-100'
+                    }`}
+                  >
+                    {row.line1}
+                  </div>
+                  {row.line2 && (
+                    <div className="text-[10px] text-slate-400 mt-0.5">{row.line2}</div>
+                  )}
+                </div>
+
+                {/* 4 Cells */}
+                <div className="col-span-9 grid grid-cols-4 gap-2">
+                  {grid4.cells[rIdx].map((cell) => {
+                    if (!cell.valid) {
+                      return (
+                        <div
+                          key={`${cell.rowId}-${cell.colId}`}
+                          className="h-[64px] rounded-lg border border-slate-800/70 bg-slate-900/35 flex items-center justify-center text-slate-700 font-mono text-xs select-none"
+                        >
+                          —
+                        </div>
+                      );
+                    }
+                    const actualRing =
+                      !hideActualBadge && cell.isActual
+                        ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-slate-950'
+                        : '';
+                    const specialRing =
+                      cell.isDream || cell.isNightmare
+                        ? 'ring-1 ring-amber-300/80'
+                        : '';
+
+                    return (
+                      <div
+                        key={`${cell.rowId}-${cell.colId}`}
+                        className={`relative h-[64px] rounded-lg border flex flex-col items-center justify-center px-1.5 transition ${cellBg(
+                          cell.housePl,
+                          grid4.maxAbsHousePl
+                        )} ${actualRing || specialRing}`}
+                      >
+                        {cell.isDream && (
+                          <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-black uppercase tracking-wide text-slate-950 shadow">
+                            CHỊ CÁI THÍCH
+                          </span>
+                        )}
+                        {cell.isNightmare && (
+                          <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-2 py-0.5 text-[9px] font-black uppercase tracking-wide text-slate-950 shadow">
+                            CHỊ CÁI SỢ
+                          </span>
+                        )}
+                        <span className="font-mono text-sm sm:text-base font-black tracking-tight">
+                          {fmtUsd(cell.housePl, true)}
+                        </span>
+                        {!hideActualBadge && cell.isActual && (
+                          <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
+                            ★ Thực tế 90&apos;
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ))}
           </div>
-        )}
+
+          {/* Bottom Split Banner: Home AH vs Away AH */}
+          <div className="grid grid-cols-2 gap-2 pt-1 min-w-[540px]">
+            <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.homeHousePl)}`}>
+              <div className="text-[11px] opacity-85">{bb.homeLabel}:</div>
+              <div className="mt-0.5 font-mono text-sm font-black">
+                {bb.homeHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                {fmtUsd(bb.homeHousePl, true)}
+              </div>
+            </div>
+            <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(bb.awayHousePl)}`}>
+              <div className="text-[11px] opacity-85">{bb.awayLabel}:</div>
+              <div className="mt-0.5 font-mono text-sm font-black">
+                {bb.awayHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                {fmtUsd(bb.awayHousePl, true)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== 1B. KÈO TỶ SỐ PHÙ HỢP VỚI KỊCH BẢN (KHÔNG HIỆN XÁC SUẤT %) ==================== */}
+      {(blended.top3HouseBest.length > 0 || blended.top3HousePain.length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Top 3 House Best Exact Scores */}
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 space-y-2">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+              3 Tỷ số Chị cái thích nhất (phù hợp kịch bản)
+            </div>
+            <div className="space-y-1.5">
+              {blended.top3HouseBest.map((sc) => (
+                <div
+                  key={`best-${sc.label}`}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    !hideActualBadge && sc.isActual
+                      ? 'border-amber-400 bg-amber-500/15'
+                      : 'border-slate-800 bg-slate-950/75'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-sm font-black text-emerald-200">
+                      {sc.label}
+                    </span>
+                    <span className="text-slate-300 truncate">
+                      {match.homeTeam} {sc.homeGoals} – {sc.awayGoals} {match.awayTeam}
+                    </span>
+                    {!hideActualBadge && sc.isActual && (
+                      <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
+                        FT
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 font-mono text-sm font-black ${
+                      sc.housePl >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {fmtUsd(sc.housePl, true)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Top 3 House Pain Exact Scores */}
+          <div className="rounded-xl border border-rose-500/35 bg-rose-950/20 p-3.5 space-y-2">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-rose-300">
+              3 Tỷ số Chị cái sợ nhất (phù hợp kịch bản)
+            </div>
+            <div className="space-y-1.5">
+              {blended.top3HousePain.map((sc) => (
+                <div
+                  key={`pain-${sc.label}`}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    !hideActualBadge && sc.isActual
+                      ? 'border-amber-400 bg-amber-500/15'
+                      : 'border-slate-800 bg-slate-950/75'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="rounded bg-rose-500/20 px-2 py-0.5 font-mono text-sm font-black text-rose-200">
+                      {sc.label}
+                    </span>
+                    <span className="text-slate-300 truncate">
+                      {match.homeTeam} {sc.homeGoals} – {sc.awayGoals} {match.awayTeam}
+                    </span>
+                    {!hideActualBadge && sc.isActual && (
+                      <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
+                        FT
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 font-mono text-sm font-black ${
+                      sc.housePl >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {fmtUsd(sc.housePl, true)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 2. TỔNG QUAN THỊ TRƯỜNG LỆNH (ẨN 100% TÊN SÀN) ==================== */}
+      <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-100">
+            2. Tổng quan thị trường lệnh
+          </h3>
+          <div className="flex items-center gap-3 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-sky-400" /> Bên trái (Chủ / Tài)
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-400" /> Bên phải (Khách / Xỉu)
+            </span>
+          </div>
+        </div>
+
+        {/* Sub-block A: Thị trường chung */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <DualForceBar
+            title={`Kèo chấp (${match.homeTeam} ${fmtAhLine(ahHome)})`}
+            leftLabel={match.homeTeam}
+            rightLabel={match.awayTeam}
+            leftPct={blended.hasSideCoverage ? fb.sideHomePct : 50}
+          />
+          <DualForceBar
+            title={`Tổng bàn thắng (${ouLine})`}
+            leftLabel="Tài"
+            rightLabel="Xỉu"
+            leftPct={blended.hasTotalCoverage ? fb.totalOverPct : 50}
+          />
+        </div>
+
+        {/* Sub-block B: Nhịp tiền lớn */}
+        <div className="border-t border-slate-800/90 pt-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-extrabold uppercase tracking-wider text-slate-300">
+              NHỊP TIỀN LỚN (TRƯỚC TRẬN)
+            </span>
+            <span className="font-mono text-slate-300">
+              Thanh khoản: <strong className="text-amber-300">{fmtUsd(blended.totalDisplayStakeUsd)}</strong>
+            </span>
+          </div>
+          <DualForceBar
+            leftLabel={match.homeTeam}
+            rightLabel={match.awayTeam}
+            leftPct={blended.hasSideCoverage ? fb.bigMoneyHomePct : 50}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-400">
+            <span>{fb.consensusLabelVi}</span>
+            <span>Ước tính từ dữ liệu thị trường · Sir Handicap</span>
+          </div>
+        </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * Bảng kiểm soát riêng cho Admin: chỉnh trọng số trộn theo từng thị trường (Chấp/1X2 vs O/U)
+ * và soi trực tiếp từng sàn gốc (Polymarket / Kalshi) mà khách VIP tuyệt đối không thấy.
+ */
+function AdminSourceInspector({
+  replay,
+  blended,
+  weights,
+  onChangeWeight,
+  onResetWeights,
+  adminSourceTab,
+  onSelectSourceTab,
+}: {
+  replay: ReplayResponse;
+  blended: BlendedSoccerBookMap;
+  weights: SoccerBlendWeights;
+  onChangeWeight: (axis: 'side' | 'total', venue: SoccerSourceName, val: number) => void;
+  onResetWeights: () => void;
+  adminSourceTab: AdminSourceTab;
+  onSelectSourceTab: (t: AdminSourceTab) => void;
+}) {
+  const [expandedVenue, setExpandedVenue] = useState<'Polymarket' | 'Kalshi' | null>(null);
+  const weightSteps = [0, 0.5, 1, 2];
+  const activeVenues: Array<{ key: SoccerSourceName; data: VenueReplaySummary }> = [
+    { key: 'Polymarket', data: replay.polymarket },
+    { key: 'Kalshi', data: replay.kalshi },
+  ];
+
+  return (
+    <div className="rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+            BẢNG ĐIỀU KHIỂN NỘI BỘ (CHỈ ADMIN NHÌN THẤY — ẨN HOÀN TOÀN VỚI VIP)
+          </div>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Chỉnh hệ số trọng số theo từng thị trường (1X2/Chấp vs O/U) để kiểm tra cách trộn; hoặc bấm soi riêng từng sàn.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onResetWeights}
+          className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-indigo-400"
+        >
+          ↺ Trọng số mặc định (1x)
+        </button>
+      </div>
+
+      {/* Model & Actual FT Reference */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3.5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-300">
+          <span>
+            XS ngầm 1/X/2:{' '}
+            <strong className="text-white">
+              {replay.model.pH}% / {replay.model.pX}% / {replay.model.pA}%
+            </strong>
+          </span>
+          <span>
+            Over 2.5: <strong className="text-white">{replay.model.pO25}%</strong>
+          </span>
+          <span className="text-slate-400">{replay.model.sourceNote}</span>
+        </div>
+        {blended.actualHousePl !== null && (
+          <span className="font-mono font-bold text-amber-300">
+            P/L Nhà cái bản trộn (FT): {fmtUsd(blended.actualHousePl, true)}
+          </span>
+        )}
+      </div>
+
+      {/* Quick Source Switcher for Matrix Preview */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-slate-400 font-semibold">Ma trận đang chiếu:</span>
+        {(
+          [
+            { id: 'BLENDED', label: 'Bản trộn VIP (Ẩn nguồn)' },
+            { id: 'Polymarket', label: `Riêng Polymarket (${fmtUsd(replay.polymarket.pregameVolumeUsd)})` },
+            { id: 'Kalshi', label: `Riêng Kalshi (${fmtUsd(replay.kalshi.pregameVolumeUsd)})` },
+          ] as Array<{ id: AdminSourceTab; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => onSelectSourceTab(tab.id)}
+            className={`rounded-lg px-3 py-1.5 font-bold transition ${
+              adminSourceTab === tab.id
+                ? 'bg-indigo-500 text-white'
+                : 'border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Per-Venue Audit + Axis Weight Controls */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {activeVenues.map(({ key, data }) => {
+          const contrib = blended.contributions.find((c) => c.venue === key);
+          const curSideW = weights.side[key] ?? 1;
+          const curTotW = weights.total[key] ?? 1;
+          const isOpen = expandedVenue === key;
+
+          return (
+            <div key={key} className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-sm text-white">{key}</span>
+                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-amber-200">
+                    {fmtUsd(data.pregameVolumeUsd)}
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {data.pregameTrades.toLocaleString()} lệnh pre · lọc {data.liveTradesSkipped.toLocaleString()} live
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-300">
+                <span>1X2: <strong>{data.mixPct.m1x2}%</strong></span>
+                <span>O/U: <strong>{data.mixPct.ou}%</strong></span>
+                <span>AH: <strong>{data.mixPct.ah}%</strong></span>
+                <span>BTTS: <strong>{data.mixPct.btts}%</strong></span>
+                {data.maxConcentrationPct !== null && (
+                  <span className={data.concentrationWarn ? 'text-rose-300 font-bold' : 'text-slate-400'}>
+                    {data.concentrationType === 'wallet' ? 'Ví max' : 'Lệnh max'}: {data.maxConcentrationPct}%
+                    {data.concentrationWarn ? ' (giảm 0.5x)' : ''}
+                  </span>
+                )}
+              </div>
+
+              {/* Axis Weight Buttons */}
+              <div className="space-y-2 border-t border-slate-800 pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">
+                    Trọng số <strong className="text-slate-200">Chấp / 1X2</strong> (đóng góp{' '}
+                    <strong className="text-sky-300">{contrib?.sideWeightPct ?? 0}%</strong>):
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {weightSteps.map((w) => (
+                      <button
+                        key={`s-${key}-${w}`}
+                        type="button"
+                        onClick={() => onChangeWeight('side', key, w)}
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          curSideW === w
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'border border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400'
+                        }`}
+                      >
+                        {w}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">
+                    Trọng số <strong className="text-slate-200">Tài / Xỉu (O/U)</strong> (đóng góp{' '}
+                    <strong className="text-amber-300">{contrib?.totalWeightPct ?? 0}%</strong>):
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {weightSteps.map((w) => (
+                      <button
+                        key={`t-${key}-${w}`}
+                        type="button"
+                        onClick={() => onChangeWeight('total', key, w)}
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          curTotW === w
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'border border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400'
+                        }`}
+                      >
+                        {w}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Expandable Markets Breakdown */}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setExpandedVenue(isOpen ? null : key)}
+                  className="text-[11px] font-semibold text-indigo-300 hover:text-indigo-200"
+                >
+                  {isOpen ? '▾ Ẩn' : '▸ Xem'} chi tiết {data.markets.length} thị trường con đã vector hóa
+                </button>
+                {isOpen && (
+                  <div className="mt-2 max-h-48 overflow-y-auto space-y-1 pr-1">
+                    {data.markets.map((mk) => (
+                      <div
+                        key={mk.id}
+                        className="flex items-center justify-between gap-2 rounded border border-slate-800/90 bg-slate-900/70 px-2 py-1 text-[10px]"
+                      >
+                        <div className="truncate text-slate-300">
+                          <span className="mr-1.5 rounded bg-slate-800 px-1 py-0.5 font-mono font-bold text-amber-300">
+                            {mk.kind}
+                            {mk.line !== null ? ` ${mk.line}` : ` ${mk.target}`}
+                          </span>
+                          {mk.title}
+                        </div>
+                        <span className="shrink-0 font-mono text-slate-200">
+                          {fmtUsd(mk.pregameVolumeUsd)} ({mk.pregameTrades}L)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -546,8 +886,12 @@ export function AdminSoccerReplay() {
   const [loadingReplay, setLoadingReplay] = useState(false);
   const [replayError, setReplayError] = useState('');
 
-  // Default to MAKER (Nhà cái / Sổ sàn) as requested
-  const [perspective, setPerspective] = useState<'MAKER' | 'TAKER'>('MAKER');
+  // VIP Preview (Hidden Sources, No Probability) vs Admin Audit Mode
+  const [viewTab, setViewTab] = useState<ViewTab>('VIP');
+  const [adminSourceTab, setAdminSourceTab] = useState<AdminSourceTab>('BLENDED');
+  const [hideActualOnVip, setHideActualOnVip] = useState<boolean>(false);
+  const [weights, setWeights] = useState<SoccerBlendWeights>(DEFAULT_SOCCER_BLEND_WEIGHTS);
+
   const [ahHome, setAhHome] = useState<number>(-0.5);
   const [ouLine, setOuLine] = useState<number>(2.5);
 
@@ -577,6 +921,7 @@ export function AdminSoccerReplay() {
     setSelectedId(match.id);
     setLoadingReplay(true);
     setReplayError('');
+    setAdminSourceTab('BLENDED');
     try {
       const res = await fetch('/api/admin/soccer-replay', {
         method: 'POST',
@@ -606,6 +951,67 @@ export function AdminSoccerReplay() {
     setOuLine((prev) => Math.max(1.5, Math.min(4.5, Math.round((prev + delta) * 4) / 4)));
   };
 
+  const handleWeightChange = (axis: 'side' | 'total', venue: SoccerSourceName, val: number) => {
+    setWeights((prev) => ({
+      ...prev,
+      [axis]: {
+        ...prev[axis],
+        [venue]: val,
+      },
+    }));
+  };
+
+  // Full hidden-source blended model
+  const blendedAll = useMemo(() => {
+    if (!replay) return null;
+    return blendSoccerVenues(
+      [replay.polymarket, replay.kalshi],
+      {
+        probGrid10: replay.model.probGrid10,
+        fairAhHome: ahHome,
+        fairOuLine: ouLine,
+      },
+      replay.match.actualScore,
+      weights
+    );
+  }, [replay, ahHome, ouLine, weights]);
+
+  // Active dataset displayed in the 4x4 card (VIP always sees blendedAll; Admin can inspect individual venue)
+  const displayedBlend = useMemo(() => {
+    if (!replay || !blendedAll) return null;
+    if (viewTab === 'VIP' || adminSourceTab === 'BLENDED') return blendedAll;
+    const targetVenue = adminSourceTab === 'Polymarket' ? replay.polymarket : replay.kalshi;
+    return blendSoccerVenues(
+      [targetVenue],
+      {
+        probGrid10: replay.model.probGrid10,
+        fairAhHome: ahHome,
+        fairOuLine: ouLine,
+      },
+      replay.match.actualScore,
+      DEFAULT_SOCCER_BLEND_WEIGHTS
+    );
+  }, [replay, blendedAll, viewTab, adminSourceTab, ahHome, ouLine]);
+
+  const grid4 = useMemo(() => {
+    if (!replay || !displayedBlend) return null;
+    return projectSoccerGrid4x4(
+      displayedBlend.plGrid10,
+      replay.model.probGrid10,
+      replay.match.homeTeam,
+      replay.match.awayTeam,
+      ahHome,
+      ouLine,
+      replay.match.actualScore,
+      {
+        sideHomePct: displayedBlend.flowBars.sideHomePct,
+        totalOverPct: displayedBlend.flowBars.totalOverPct,
+        hasSideCoverage: displayedBlend.hasSideCoverage,
+        hasTotalCoverage: displayedBlend.hasTotalCoverage,
+      }
+    );
+  }, [replay, displayedBlend, ahHome, ouLine]);
+
   const leagues = useMemo(() => {
     const set = new Set<string>();
     candidates.forEach((c) => {
@@ -626,13 +1032,13 @@ export function AdminSoccerReplay() {
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <p className="text-[11px] uppercase tracking-wider font-semibold text-amber-400">
-              Sir Handicap · Phòng Lab Admin (Không ghi DB · 0 credit OddsPapi)
+              Sir Handicap · Phòng Lab Book Map Bóng Đá 4×4 (Không ghi DB · 0 credit OddsPapi)
             </p>
             <h1 className="text-xl sm:text-2xl font-extrabold text-white">
-              Replay Book Map Bóng Đá — Kèo Chấp (AH) &amp; Tài / Xỉu (O/U)
+              Thẻ Book Map Bóng Đá Chuẩn NBA/NFL — Trộn Ẩn Nguồn &amp; Kèo Tỷ Số
             </h1>
             <p className="mt-0.5 text-xs text-slate-400">
-              Chiếu vector tỷ số 10×10 trực tiếp lên mức chấp &amp; mốc Tài/Xỉu của trận · Tách riêng từng sàn (Polymarket | Kalshi)
+              1 Ma trận 4×4 duy nhất · Không hiện chữ xác suất · Khung 3 tỷ số phù hợp kịch bản · Chế độ Admin soi &amp; chỉnh trọng số riêng từng sàn
             </p>
           </div>
 
@@ -651,297 +1057,3 @@ export function AdminSoccerReplay() {
             </Link>
             <Link
               href="/admin"
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-slate-500"
-            >
-              Admin Hub
-            </Link>
-            <Link
-              href="/"
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-slate-500"
-            >
-              Trang chủ
-            </Link>
-          </div>
-        </header>
-
-        {/* Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-400 font-semibold">Quét quá khứ:</span>
-            {[3, 5, 7].map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setDays(d)}
-                className={`rounded-lg px-3 py-1.5 font-bold transition ${
-                  days === d
-                    ? 'bg-amber-400 text-slate-950'
-                    : 'border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {d} ngày
-              </button>
-            ))}
-
-            <select
-              value={leagueFilter}
-              onChange={(e) => setLeagueFilter(e.target.value)}
-              className="ml-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
-            >
-              {leagues.map((lg) => (
-                <option key={lg} value={lg}>
-                  {lg === 'ALL' ? `Tất cả giải (${candidates.length})` : lg}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={() => void loadCandidates(days)}
-              disabled={loadingList}
-              className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
-            >
-              {loadingList ? 'Đang tải...' : 'Tải lại'}
-            </button>
-          </div>
-
-          <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setPerspective('MAKER')}
-              className={`rounded-md px-3 py-1 font-bold transition ${
-                perspective === 'MAKER' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              Góc nhìn Nhà cái (Sổ sàn)
-            </button>
-            <button
-              type="button"
-              onClick={() => setPerspective('TAKER')}
-              className={`rounded-md px-3 py-1 font-bold transition ${
-                perspective === 'TAKER' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              Góc nhìn Tiền vào (Taker)
-            </button>
-          </div>
-        </div>
-
-        {listError && (
-          <div className="rounded-xl border border-rose-700/70 bg-rose-950/60 p-3 text-xs text-rose-200">
-            {listError}
-          </div>
-        )}
-
-        {/* Main 2-Column Desktop Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Weekend Match List */}
-          <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-3 space-y-2 max-h-[82vh] overflow-y-auto">
-            <div className="flex items-center justify-between px-1 pb-1 text-xs text-slate-400">
-              <span className="font-bold text-slate-200">Trận cuối tuần ({filteredCandidates.length})</span>
-              <span>Bấm chọn trận</span>
-            </div>
-
-            {loadingList ? (
-              <p className="py-10 text-center text-xs text-slate-400">
-                Đang quét trận từ Polymarket + Kalshi + ESPN...
-              </p>
-            ) : filteredCandidates.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
-                Không tìm thấy trận đã đá trong {days} ngày gần nhất.
-              </p>
-            ) : (
-              filteredCandidates.map((m) => {
-                const active = selectedId === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => void runReplay(m)}
-                    className={`w-full text-left rounded-xl border p-3 transition ${
-                      active
-                        ? 'border-amber-400 bg-amber-500/10'
-                        : 'border-slate-800 bg-slate-950/70 hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                      <span className="font-semibold text-slate-300">{m.league}</span>
-                      <span>{fmtKoVn(m.kickoffIso)} +07</span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-white">{m.title}</span>
-                      {m.actualScore && (
-                        <span className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-xs font-bold text-emerald-300">
-                          {m.actualScore.home}–{m.actualScore.away}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-mono">
-                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-200 border border-indigo-500/30">
-                        Poly {fmtUsd(m.polyVolumeUsd)} ({m.polyMarketCount} kèo)
-                      </span>
-                      {m.kalshiVolumeUsd > 0 && (
-                        <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-teal-200 border border-teal-500/30">
-                          Kalshi {fmtUsd(m.kalshiVolumeUsd)} ({m.kalshiMarketCount} kèo)
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </aside>
-
-          {/* Right: Clean AH & O/U Book Map Replay */}
-          <main className="lg:col-span-8 space-y-4">
-            {loadingReplay && (
-              <div className="rounded-2xl border border-amber-500/40 bg-slate-900/90 p-10 text-center space-y-2">
-                <p className="text-sm font-bold text-amber-300">
-                  Đang kéo sâu lệnh trước trận (lọc sạch lệnh live) &amp; tính Book Map Kèo chấp / O/U...
-                </p>
-                <p className="text-xs text-slate-400">
-                  Trận lớn có nhiều lệnh live có thể mất 8–15 giây để lùi qua toàn bộ lệnh in-play.
-                </p>
-              </div>
-            )}
-
-            {replayError && !loadingReplay && (
-              <div className="rounded-xl border border-rose-700/70 bg-rose-950/60 p-4 text-xs text-rose-200">
-                {replayError}
-              </div>
-            )}
-
-            {!loadingReplay && !replay && !replayError && (
-              <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center space-y-2">
-                <p className="text-base font-bold text-slate-200">
-                  Chọn một trận cuối tuần bên trái để xem Book Map Kèo chấp &amp; Tài/Xỉu
-                </p>
-                <p className="text-xs text-slate-400">
-                  Hệ thống tự suy ra mức chấp chính và mốc Tài/Xỉu chính từ giá đóng cửa, đồng thời cho phép bạn bấm +/- 0.25 để thử đúng kèo nhà cái của bạn.
-                </p>
-              </div>
-            )}
-
-            {!loadingReplay && replay && (
-              <>
-                {/* Match Header + Interactive AH / O/U Line Selector */}
-                <div className="rounded-2xl border border-amber-500/35 bg-slate-900/95 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs text-slate-400">
-                        {replay.match.league} · {fmtKoVn(replay.match.kickoffIso)} +07
-                      </div>
-                      <h2 className="text-lg sm:text-xl font-extrabold text-white">
-                        {replay.match.homeTeam} vs {replay.match.awayTeam}
-                      </h2>
-                    </div>
-                    {replay.match.actualScore && (
-                      <div className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 text-right">
-                        <div className="text-[10px] uppercase tracking-wider text-amber-300 font-bold">
-                          Kết quả thật ({replay.match.actualScore.status})
-                        </div>
-                        <div className="font-mono text-xl font-black text-white">
-                          {replay.match.actualScore.home} – {replay.match.actualScore.away}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Interactive Line Switcher (0ms recalculation) */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/85 px-3.5 py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-slate-300">Mức chấp ({replay.match.homeTeam}):</span>
-                      <button
-                        type="button"
-                        onClick={() => stepAh(-0.25)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-amber-400"
-                      >
-                        -0.25
-                      </button>
-                      <span className="min-w-[60px] text-center rounded-md bg-amber-500/20 border border-amber-400/45 px-2.5 py-0.5 font-mono font-extrabold text-amber-200">
-                        {fmtAhLine(ahHome)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => stepAh(0.25)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-amber-400"
-                      >
-                        +0.25
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-slate-300">Mốc Tài / Xỉu:</span>
-                      <button
-                        type="button"
-                        onClick={() => stepOu(-0.25)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-sky-400"
-                      >
-                        -0.25
-                      </button>
-                      <span className="min-w-[56px] text-center rounded-md bg-sky-500/20 border border-sky-400/45 px-2.5 py-0.5 font-mono font-extrabold text-sky-200">
-                        {ouLine}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => stepOu(0.25)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono font-bold text-slate-200 hover:border-sky-400"
-                      >
-                        +0.25
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAhHome(replay.model.fairAhHome);
-                        setOuLine(replay.model.fairOuLine);
-                      }}
-                      className="text-[11px] font-semibold text-slate-400 hover:text-amber-300"
-                    >
-                      ↺ Về kèo chuẩn ({fmtAhLine(replay.model.fairAhHome)} · {replay.model.fairOuLine})
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
-                    <span>
-                      XS đóng cửa 1/X/2: <strong className="text-slate-200">{replay.model.pH}% / {replay.model.pX}% / {replay.model.pA}%</strong>
-                    </span>
-                    <span>
-                      Over 2.5: <strong className="text-slate-200">{replay.model.pO25}%</strong>
-                    </span>
-                    <span>{replay.model.sourceNote}</span>
-                  </div>
-                </div>
-
-                {/* Source 1: Polymarket */}
-                <VenueBookMapCard
-                  venueData={replay.polymarket}
-                  probGrid10={replay.model.probGrid10}
-                  homeTeam={replay.match.homeTeam}
-                  awayTeam={replay.match.awayTeam}
-                  ahHome={ahHome}
-                  ouLine={ouLine}
-                  actualScore={replay.match.actualScore}
-                  perspective={perspective}
-                />
-
-                {/* Source 2: Kalshi */}
-                <VenueBookMapCard
-                  venueData={replay.kalshi}
-                  probGrid10={replay.model.probGrid10}
-                  homeTeam={replay.match.homeTeam}
-                  awayTeam={replay.match.awayTeam}
-                  ahHome={ahHome}
-                  ouLine={ouLine}
-                  actualScore={replay.match.actualScore}
-                  perspective={perspective}
-                />
-              </>
-            )}
-          </main>
-        </div>
-      </div>
-    </div>
-  );
-}
