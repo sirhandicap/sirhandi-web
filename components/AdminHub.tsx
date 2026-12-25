@@ -32,6 +32,19 @@ interface AdminMatchItem {
   status: string;
   signal_tier: string;
   is_public: boolean;
+  vip_data?: {
+    model_spread?: number | string | null;
+    model_total?: number | string | null;
+    nfl_t90?: {
+      model_total?: number | null;
+      total_lean?: string | null;
+      total_note?: string | null;
+      spread_note?: string | null;
+      weather?: string | null;
+      qb_matchup?: string | null;
+      updated_at?: string | null;
+    } | null;
+  } | null;
 }
 
 interface AdminUserItem {
@@ -46,7 +59,7 @@ interface Props {
   initialUser: SessionUser | null;
 }
 
-type AdminTab = 'VISIBILITY' | 'USERS';
+type AdminTab = 'VISIBILITY' | 'USERS' | 'NFL_T90';
 type SportScope = 'ALL' | Sport;
 
 export function AdminHub({ initialUser }: Props) {
@@ -65,6 +78,8 @@ export function AdminHub({ initialUser }: Props) {
   const [query, setQuery] = useState('');
   const [userQuery, setUserQuery] = useState('');
   const [customDays, setCustomDays] = useState<Record<string, string>>({});
+  const [nflJsonText, setNflJsonText] = useState('');
+  const [nflSaving, setNflSaving] = useState(false);
 
   const authHeaders = (sec?: string): Record<string, string> => {
     const s = (sec ?? secret).trim();
@@ -184,6 +199,78 @@ export function AdminHub({ initialUser }: Props) {
       setNotice({ type: 'err', text: `Lỗi kết nối: ${String(err)}` });
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const nflMatches = useMemo(() => matches.filter((m) => m.sport === 'NFL'), [matches]);
+
+  const saveNflT90Json = async () => {
+    const raw = nflJsonText.trim();
+    if (!raw) {
+      setNotice({ type: 'err', text: 'Hãy dán đoạn JSON từ Gemini phân tích NFL vào ô bên dưới.' });
+      return;
+    }
+    const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const cleaned = fenceMatch ? fenceMatch[1].trim() : raw;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (e) {
+      setNotice({ type: 'err', text: `JSON chưa đúng định dạng: ${String(e)}` });
+      return;
+    }
+    const items = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { games?: unknown[] }).games)
+      ? (parsed as { games: unknown[] }).games
+      : parsed && typeof parsed === 'object'
+      ? [parsed]
+      : [];
+
+    if (items.length === 0) {
+      setNotice({ type: 'err', text: 'Không tìm thấy dữ liệu trận NFL nào trong JSON.' });
+      return;
+    }
+
+    setNflSaving(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/matches', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          action: 'update_nfl_t90',
+          items,
+          ...(secret.trim() ? { secret: secret.trim() } : {}),
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        updated?: string[];
+        not_found?: string[];
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setNotice({ type: 'err', text: json.error || 'Lưu dữ liệu NFL T-90 thất bại.' });
+        return;
+      }
+      const okList = json.updated || [];
+      const missList = json.not_found || [];
+      setNotice({
+        type: okList.length > 0 ? 'ok' : 'err',
+        text:
+          okList.length > 0
+            ? `Đã cập nhật T-90 lên web cho ${okList.length} trận: ${okList.join(', ')}` +
+              (missList.length ? ` (không tìm thấy: ${missList.join(', ')})` : '')
+            : `Không khớp trận nào trên DB: ${missList.join(', ')}`,
+      });
+      if (okList.length > 0) {
+        await loadAll();
+      }
+    } catch (err) {
+      setNotice({ type: 'err', text: `Lỗi kết nối: ${String(err)}` });
+    } finally {
+      setNflSaving(false);
     }
   };
 
@@ -317,7 +404,7 @@ export function AdminHub({ initialUser }: Props) {
         <div className="space-y-4">
           {/* Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-xl border border-slate-800 bg-panel p-1 text-sm">
+            <div className="inline-flex flex-wrap rounded-xl border border-slate-800 bg-panel p-1 text-sm">
               <button
                 type="button"
                 onClick={() => setTab('VISIBILITY')}
@@ -341,6 +428,17 @@ export function AdminHub({ initialUser }: Props) {
               >
                 <Users className="h-4 w-4" />
                 Người dùng &amp; VIP ({users.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('NFL_T90')}
+                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 font-bold transition ${
+                  tab === 'NFL_T90'
+                    ? 'bg-gold/20 text-goldSoft'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                🏈 Nhập Tổng NFL T-90 ({nflMatches.length})
               </button>
             </div>
 
@@ -631,6 +729,88 @@ export function AdminHub({ initialUser }: Props) {
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB 3: NHẬP JSON PHÂN TÍCH NFL T-90 (TỔNG ĐIỂM & NHẬN ĐỊNH) */}
+          {tab === 'NFL_T90' && (
+            <div className="space-y-4 rounded-2xl border border-slate-800 bg-panel/90 p-4">
+              <div className="rounded-xl border border-gold/30 bg-gold/10 px-3.5 py-2.5 text-xs text-goldSoft leading-relaxed">
+                <strong>Cách dùng (3 giây ở mốc T-90):</strong> Copy khối JSON ở cuối bài phân tích NFL từ Gemini (1 trận hoặc nhiều trận cùng lúc) → dán vào ô bên dưới → bấm <strong>Lưu &amp; Cập nhật lên Web</strong>. Dữ liệu sẽ hiện ngay ở khung <em>Mô phỏng trận đấu 10.000 lần · Chênh lệch thực lực</em> và được giữ nguyên khi đồng bộ Hub.
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Dán đoạn JSON từ Gemini phân tích NFL:
+                </label>
+                <textarea
+                  rows={9}
+                  value={nflJsonText}
+                  onChange={(e) => setNflJsonText(e.target.value)}
+                  placeholder={'{\n  "match_key": "NFL_W16_HOU_PHI",\n  "away": "HOU",\n  "home": "PHI",\n  "model_total": 33.5,\n  "total_lean": "UNDER",\n  "total_note": "Mưa 100%, Eagles dùng QB dự bị Tanner McKee và Texans vắng 2 OG tuyến giữa khiến nhịp ghi điểm chậm lại.",\n  "spread_note": "Cách biệt sát mốc chủ chốt 7 điểm trong thế trận ít điểm.",\n  "qb_matchup": "C.J. Stroud vs Tanner McKee",\n  "weather": "Mưa 100%, gió 12 mph"\n}'}
+                  className="w-full rounded-xl border border-slate-700 bg-obsidian p-3 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-gold/60 focus:outline-none"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={nflSaving || !nflJsonText.trim()}
+                    onClick={() => void saveNflT90Json()}
+                    className="rounded-xl bg-gold px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-goldSoft disabled:opacity-50"
+                  >
+                    {nflSaving ? 'Đang lưu lên web...' : 'Lưu & Cập nhật lên Web'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNflJsonText('')}
+                    className="rounded-xl border border-slate-700 bg-obsidian px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:border-slate-500"
+                  >
+                    Xóa ô nhập
+                  </button>
+                </div>
+              </div>
+
+              {/* Danh sách nhanh các trận NFL hiện có trên DB + mã match_key */}
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Trận NFL đang có trên hệ thống ({nflMatches.length})
+                </div>
+                {nflMatches.length === 0 ? (
+                  <p className="text-xs text-slate-500">Chưa có trận NFL nào trong 24h gần đây.</p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {nflMatches.map((m) => {
+                      const t90 = m.vip_data?.nfl_t90;
+                      const hasTot = t90?.model_total != null || Boolean(t90?.total_lean) || Boolean(t90?.total_note);
+                      return (
+                        <div
+                          key={m.match_key}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-obsidian/70 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate">
+                              {formatTeamFull('NFL', m.away_team)} @ {formatTeamFull('NFL', m.home_team)}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400">
+                              {m.match_key} · {formatKickoffVN(m.kickoff_at)}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              hasTot
+                                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                : 'border border-slate-700 bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {hasTot
+                              ? `T-90: ${t90?.model_total ?? t90?.total_lean ?? 'Đã nhập'}`
+                              : 'Chờ T-90'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
