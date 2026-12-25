@@ -39,7 +39,7 @@ export interface ScoreScenarioItem {
 }
 
 export interface VenueReplaySummary {
-  venue: 'Polymarket' | 'Kalshi';
+  venue: 'Betfair' | 'Polymarket' | 'Kalshi';
   currency: 'USD';
   hasData: boolean;
   pregameVolumeUsd: number;
@@ -585,7 +585,7 @@ export function projectAhOuBookMap(
 }
 
 export function buildVenueReplaySummary(
-  venue: 'Polymarket' | 'Kalshi',
+  venue: 'Betfair' | 'Polymarket' | 'Kalshi',
   markets: ParsedMarketSpec[],
   dc: DixonColesFit,
   actualScore: { home: number; away: number } | null,
@@ -703,14 +703,41 @@ export function buildVenueReplaySummary(
 }
 
 // ============================================================================
-// v3.1: 4x4 NBA/NFL-STYLE SOCCER BOOK MAP + HIDDEN-SOURCE MARKET-WEIGHTED BLEND
-// Fixes:
-//   1. Axis-pure top/bottom banners (eliminates cross-axis Simpson's paradox & fake data on missing axis)
-//   2. Exact 4-column O/U alignment at 1.5..4.5 (including 3.0 & 3.25)
-//   3. Realistic exact-score tie-breaking (drops 0-6/1-5 outliers when normal scores tie)
+// ============================================================================
+// v3.2: 4x4 SOCCER BOOK MAP + 3-SOURCE BLEND (BETFAIR PHASE 1 + POLY + KALSHI)
+// - Vectorizes Betfair pregame delta_vol slices at each slice's exact bf_price.
+// - Separates Section 2: "Thị trường chung" (Betfair) vs "Nhịp tiền lớn" (Taker flow).
+// - Uses real Betfair/Pinnacle BACK_DRIVEN & LAY_DRIVEN price-move signals to power
+//   2-force header badges (Lợi thế / Chịu rủi ro / Tiền đẩy kèo / Kèo ngược tiền).
 // ============================================================================
 
 export type SoccerSourceName = 'Betfair' | 'Polymarket' | 'Kalshi';
+
+export interface BetfairSnapshotInput {
+  captured_at?: string;
+  mins_to_ko?: number;
+  market: string;      // '1X2' | 'OU'
+  line: number | null; // null cho 1X2; 2.5 / 3.5 cho OU
+  side: string;        // 'H' | 'X' | 'A' | 'O' | 'U'
+  bf_price: number | null;
+  pin_price: number | null;
+  cum_vol: number;
+  delta_vol: number;
+  delta_price: number | null;
+  flow_type: string;   // 'BACK_DRIVEN' | 'LAY_DRIVEN' | 'NEUTRAL' | 'ANOMALY_DROP'
+  is_anomaly?: boolean;
+}
+
+export interface BetfairFlowSignals {
+  sideBackDrivenSide: 'HOME' | 'AWAY' | null;
+  sideBackDrivenEur: number;
+  sideReverseMove: boolean;
+  totalBackDrivenSide: 'OVER' | 'UNDER' | null;
+  totalBackDrivenEur: number;
+  totalReverseMove: boolean;
+  snapshotCount: number;
+  totalEur: number;
+}
 
 export interface SoccerBlendWeights {
   /** Trọng số điều chỉnh riêng cho trục Chấp / 1X2 theo từng nguồn (chỉ Admin thấy) */
@@ -763,9 +790,13 @@ export interface BlendedSoccerBookMap {
   totalPlGrid10: ScoreGrid10;
   /** Thanh lực ẩn nguồn cho Mục 2 (0..100, trái = Chủ / Tài, phải = Khách / Xỉu) */
   flowBars: {
+    /** Thanh Thị trường chung (ưu tiên nguồn châu Âu khi có, fallback tổng hợp) */
     sideHomePct: number;
     totalOverPct: number;
+    /** Thanh Nhịp tiền lớn (tách riêng từ dòng lệnh Taker chủ động) */
     bigMoneyHomePct: number;
+    /** True khi đã có cả 2 lớp tách biệt (Thị trường chung + Nhịp tiền lớn) */
+    hasSplitSources: boolean;
     consensusCode: 'ALIGNED' | 'MIXED' | 'SINGLE';
     consensusLabelVi: string;
   };
@@ -830,14 +861,165 @@ export interface SoccerGrid4x4Projection {
     houseAhBadge: 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE';
     houseTotText: string;
     playerAhText: string;
-    playerAhBadge: 'TIEN_DAY_KEO' | 'NONE';
+    playerAhBadge: 'TIEN_DAY_KEO' | 'KEO_NGUOC_TIEN' | 'NONE';
     playerTotText: string;
-    playerTotBadge: 'TIEN_DAY_KEO' | 'NONE';
+    playerTotBadge: 'TIEN_DAY_KEO' | 'KEO_NGUOC_TIEN' | 'NONE';
   };
   rows: SoccerGrid4x4RowSpec[];
   cols: SoccerGrid4x4ColSpec[];
   cells: SoccerGrid4x4Cell[][];
   maxAbsHousePl: number;
+}
+
+const EUR_TO_USD_APPROX = 1.08;
+
+/**
+ * Vector hóa lát cắt Betfair Pha 1 (`soccer_bf_snapshots`) thành VenueReplaySummary chuẩn 10x10:
+ * - Mỗi lát cắt ΔV được nhân đúng giá `bf_price` tại thời điểm tiền vào (không nhân dồn giá cuối).
+ * - Loại bỏ lát cắt tụt volume bất thường (`is_anomaly` hoặc `delta_vol <= 0`).
+ * - Đồng thời rút trích tín hiệu biến động giá (`BACK_DRIVEN` / `LAY_DRIVEN`) cho 2 hộp đầu thẻ.
+ */
+export function buildBetfairReplaySummary(
+  snapshots: BetfairSnapshotInput[],
+  dc: DixonColesFit,
+  actualScore: { home: number; away: number } | null
+): { summary: VenueReplaySummary; signals: BetfairFlowSignals } {
+  type Bucket = {
+    market: '1X2' | 'OU';
+    line: number | null;
+    side: string;
+    volEur: number;
+    sharesEur: number;
+    cashEur: number;
+    slices: number;
+    firstPrice: number | null;
+    lastPrice: number | null;
+    backDrivenEur: number;
+    layDrivenEur: number;
+  };
+
+  const buckets = new Map<string, Bucket>();
+  const ordered = (snapshots || []).slice().sort((a, b) => {
+    const ta = a.captured_at ? Date.parse(a.captured_at) : 0;
+    const tb = b.captured_at ? Date.parse(b.captured_at) : 0;
+    return ta - tb;
+  });
+
+  let totalEur = 0;
+  for (const s of ordered) {
+    if (s.is_anomaly) continue;
+    const mkt = String(s.market || '').toUpperCase();
+    if (mkt !== '1X2' && mkt !== 'OU') continue;
+    const side = String(s.side || '').toUpperCase();
+    if (mkt === '1X2' && !['H', 'X', 'A'].includes(side)) continue;
+    if (mkt === 'OU' && !['O', 'U'].includes(side)) continue;
+
+    const dVol = Number(s.delta_vol) || 0;
+    const price = Number(s.bf_price) || 0;
+    if (!(dVol > 0) || !(price > 1.01)) continue;
+
+    const line = mkt === 'OU' ? (s.line !== null && s.line !== undefined ? Number(s.line) : 2.5) : null;
+    const key = `${mkt}|${line ?? ''}|${side}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        market: mkt as '1X2' | 'OU',
+        line,
+        side,
+        volEur: 0,
+        sharesEur: 0,
+        cashEur: 0,
+        slices: 0,
+        firstPrice: price,
+        lastPrice: price,
+        backDrivenEur: 0,
+        layDrivenEur: 0,
+      };
+      buckets.set(key, b);
+    }
+
+    b.volEur += dVol;
+    b.sharesEur += dVol * price;
+    b.cashEur -= dVol;
+    b.slices += 1;
+    b.lastPrice = price;
+    totalEur += dVol;
+
+    const ft = String(s.flow_type || '').toUpperCase();
+    if (ft === 'BACK_DRIVEN') b.backDrivenEur += dVol;
+    else if (ft === 'LAY_DRIVEN') b.layDrivenEur += dVol;
+  }
+
+  const parsedMarkets: ParsedMarketSpec[] = [];
+  let hBack = 0, aBack = 0, hLay = 0, aLay = 0;
+  let oBack = 0, uBack = 0, oLay = 0, uLay = 0;
+
+  buckets.forEach((b, key) => {
+    const volUsd = Math.round(b.volEur * EUR_TO_USD_APPROX);
+    const sharesUsd = Math.round(b.sharesEur * EUR_TO_USD_APPROX * 100) / 100;
+    const cashUsd = Math.round(b.cashEur * EUR_TO_USD_APPROX * 100) / 100;
+    const closeProb = b.lastPrice && b.lastPrice > 1 ? Math.min(0.99, Math.max(0.01, 1 / b.lastPrice)) : null;
+
+    if (b.market === '1X2') {
+      if (b.side === 'H') { hBack += b.backDrivenEur; hLay += b.layDrivenEur; }
+      else if (b.side === 'A') { aBack += b.backDrivenEur; aLay += b.layDrivenEur; }
+    } else if (b.market === 'OU') {
+      if (b.side === 'O') { oBack += b.backDrivenEur; oLay += b.layDrivenEur; }
+      else if (b.side === 'U') { uBack += b.backDrivenEur; uLay += b.layDrivenEur; }
+    }
+
+    parsedMarkets.push({
+      id: `BF_${key}`,
+      title:
+        b.market === '1X2'
+          ? `Betfair 1X2 (${b.side}) · ${b.slices} lát cắt`
+          : `Betfair O/U ${b.line} (${b.side === 'O' ? 'Over' : 'Under'}) · ${b.slices} lát cắt`,
+      kind: b.market,
+      target: b.side,
+      line: b.line,
+      yesIsTarget: true,
+      closingProb: closeProb,
+      pregameVolumeUsd: volUsd,
+      netYesShares: sharesUsd,
+      netNoShares: 0,
+      netCashUsd: cashUsd,
+      pregameTrades: b.slices,
+      liveTradesSkipped: 0,
+      partial: false,
+      settledWinner: null,
+    });
+  });
+
+  const summary = buildVenueReplaySummary('Betfair', parsedMarkets, dc, actualScore, {
+    maxPct: null,
+    type: 'trade',
+  });
+
+  const sideNetBack = hBack - aBack;
+  const sideBackDrivenSide: 'HOME' | 'AWAY' | null =
+    Math.abs(sideNetBack) >= 3000 ? (sideNetBack > 0 ? 'HOME' : 'AWAY') : null;
+  const sideReverseMove =
+    (hLay >= 4000 && hLay > hBack * 1.3) || (aLay >= 4000 && aLay > aBack * 1.3);
+
+  const totNetBack = oBack - uBack;
+  const totalBackDrivenSide: 'OVER' | 'UNDER' | null =
+    Math.abs(totNetBack) >= 2000 ? (totNetBack > 0 ? 'OVER' : 'UNDER') : null;
+  const totalReverseMove =
+    (oLay >= 3000 && oLay > oBack * 1.3) || (uLay >= 3000 && uLay > uBack * 1.3);
+
+  return {
+    summary,
+    signals: {
+      sideBackDrivenSide,
+      sideBackDrivenEur: Math.round(Math.abs(sideNetBack)),
+      sideReverseMove,
+      totalBackDrivenSide,
+      totalBackDrivenEur: Math.round(Math.abs(totNetBack)),
+      totalReverseMove,
+      snapshotCount: ordered.length,
+      totalEur: Math.round(totalEur),
+    },
+  };
 }
 
 function zeroGrid10(): ScoreGrid10 {
@@ -877,15 +1059,65 @@ function clampPct(v: number): number {
   return Math.max(5, Math.min(95, Math.round(v)));
 }
 
+function computeSideHomePctFromGrid(
+  sideGrid: ScoreGrid10,
+  sideVol: number,
+  probGrid10: ScoreGrid10,
+  ahHome: number,
+  gain = 45
+): number {
+  if (!(sideVol > 0)) return 50;
+  let hw = 0, hpl = 0, aw = 0, apl = 0;
+  for (let h = 0; h < 10; h++) {
+    for (let a = 0; a < 10; a++) {
+      const p = probGrid10[h]?.[a] ?? 0;
+      if (p <= 0) continue;
+      const wh = ahHomeReturn(h, a, ahHome);
+      hw += p * wh;
+      hpl += p * wh * (sideGrid[h]?.[a] ?? 0);
+      aw += p * (1 - wh);
+      apl += p * (1 - wh) * (sideGrid[h]?.[a] ?? 0);
+    }
+  }
+  const avgH = hw > 0 ? hpl / hw : 0;
+  const avgA = aw > 0 ? apl / aw : 0;
+  const imb = (avgH - avgA) / (2 * sideVol);
+  return clampPct(50 + imb * gain);
+}
+
+function computeTotalOverPctFromGrid(
+  totGrid: ScoreGrid10,
+  totVol: number,
+  probGrid10: ScoreGrid10,
+  ouLine: number,
+  gain = 45
+): number {
+  if (!(totVol > 0)) return 50;
+  let ow = 0, opl = 0, uw = 0, upl = 0;
+  for (let h = 0; h < 10; h++) {
+    for (let a = 0; a < 10; a++) {
+      const p = probGrid10[h]?.[a] ?? 0;
+      if (p <= 0) continue;
+      const wo = ouOverReturn(h, a, ouLine);
+      ow += p * wo;
+      opl += p * wo * (totGrid[h]?.[a] ?? 0);
+      uw += p * (1 - wo);
+      upl += p * (1 - wo) * (totGrid[h]?.[a] ?? 0);
+    }
+  }
+  const avgO = ow > 0 ? opl / ow : 0;
+  const avgU = uw > 0 ? upl / uw : 0;
+  const imb = (avgO - avgU) / (2 * totVol);
+  return clampPct(50 + imb * gain);
+}
+
 function pickTop3ExactScores(allScores: ExactScoreScenario[], bestForHouse: boolean): ExactScoreScenario[] {
-  // Ưu tiên tỷ số bóng đá thực tế (<= 4 bàn mỗi đội, XS ngầm >= 2%) để loại bỏ 0-6, 1-5 ảo
   const tier1 = allScores.filter((s) => s.homeGoals <= 4 && s.awayGoals <= 4 && s.probPct >= 2.0);
   const tier2 = allScores.filter((s) => s.homeGoals <= 5 && s.awayGoals <= 5 && s.probPct >= 1.2);
   const pool = tier1.length >= 6 ? tier1 : tier2.length >= 6 ? tier2 : allScores.filter((s) => s.probPct >= 0.8);
   if (pool.length === 0) return [];
 
   const maxAbs = Math.max(1, ...pool.map((s) => Math.abs(s.housePl)));
-  // Gom các tỷ số gần bằng tiền nhau (chênh <= 3% hoặc <= $500) vào cùng bậc rồi ưu tiên tỷ số dễ xảy ra nhất
   const step = Math.max(500, Math.round(maxAbs * 0.03));
 
   return pool
@@ -901,18 +1133,19 @@ function pickTop3ExactScores(allScores: ExactScoreScenario[], bestForHouse: bool
 }
 
 /**
- * Trộn chuẩn hóa đa nguồn theo từng trục (ẩn hoàn toàn tên sàn với VIP):
- * - Nguồn thiếu dữ liệu trục nào (vd 1X2 = 0%) tự động có trọng số 0% ở trục đó.
- * - Nguồn có cảnh báo 1 ví > 30% tự giảm nửa trọng số (0.5x).
- * - Tách bạch sidePlGrid10 & totalPlGrid10 để chống nhiễu chéo trục ở thanh Đỉnh/Đáy.
+ * Trộn chuẩn hóa đa nguồn theo từng trục (hỗ trợ đủ 3 nguồn: Betfair + Polymarket + Kalshi):
+ * - Ẩn hoàn toàn tên sàn ở dữ liệu VIP.
+ * - Khi có Betfair + Taker (Poly/Kalshi), tự tách bạch Mục 2:
+ *     * Thanh trên (Thị trường chung) = Betfair
+ *     * Thanh dưới (Nhịp tiền lớn)    = Polymarket + Kalshi
  */
 export function blendSoccerVenues(
-  venues: VenueReplaySummary[],
+  venues: Array<VenueReplaySummary | null | undefined>,
   dc: { probGrid10: ScoreGrid10; fairAhHome: number; fairOuLine: number },
   actualScore: { home: number; away: number } | null,
   weights: SoccerBlendWeights = DEFAULT_SOCCER_BLEND_WEIGHTS
 ): BlendedSoccerBookMap {
-  const active = venues.filter((v) => v && v.hasData && v.pregameVolumeUsd > 0);
+  const active = venues.filter((v): v is VenueReplaySummary => Boolean(v && v.hasData && v.pregameVolumeUsd > 0));
   const emptyGrid = zeroGrid10();
 
   if (active.length === 0) {
@@ -930,6 +1163,7 @@ export function blendSoccerVenues(
         sideHomePct: 50,
         totalOverPct: 50,
         bigMoneyHomePct: 50,
+        hasSplitSources: false,
         consensusCode: 'SINGLE',
         consensusLabelVi: 'Chưa đủ thanh khoản trước trận',
       },
@@ -951,42 +1185,12 @@ export function blendSoccerVenues(
     const sideEffW = ax.sideVol > 0 ? ax.sideVol * wSideBase * concFactor : 0;
     const totEffW = ax.totalVol > 0 ? ax.totalVol * wTotBase * concFactor : 0;
 
-    let vAhH = 0, vAhHW = 0, vAhA = 0, vAhAW = 0;
-    let vOuO = 0, vOuOW = 0, vOuU = 0, vOuUW = 0;
-    for (let h = 0; h < 10; h++) {
-      for (let a = 0; a < 10; a++) {
-        const p = dc.probGrid10[h]?.[a] ?? 0;
-        if (p <= 0) continue;
-        if (ax.sideVol > 0) {
-          const wh = ahHomeReturn(h, a, dc.fairAhHome);
-          vAhHW += p * wh;
-          vAhH += p * wh * ax.sideGrid[h][a];
-          vAhAW += p * (1 - wh);
-          vAhA += p * (1 - wh) * ax.sideGrid[h][a];
-        }
-        if (ax.totalVol > 0) {
-          const wo = ouOverReturn(h, a, dc.fairOuLine);
-          vOuOW += p * wo;
-          vOuO += p * wo * ax.totalGrid[h][a];
-          vOuUW += p * (1 - wo);
-          vOuU += p * (1 - wo) * ax.totalGrid[h][a];
-        }
-      }
-    }
-    const sideDir =
-      ax.sideVol > 0 && vAhHW > 0 && vAhAW > 0
-        ? vAhH / vAhHW >= vAhA / vAhAW
-          ? 'HOME'
-          : 'AWAY'
-        : null;
-    const totDir =
-      ax.totalVol > 0 && vOuOW > 0 && vOuUW > 0
-        ? vOuO / vOuOW >= vOuU / vOuUW
-          ? 'OVER'
-          : 'UNDER'
-        : null;
+    const sidePctH = computeSideHomePctFromGrid(ax.sideGrid, ax.sideVol, dc.probGrid10, dc.fairAhHome, 45);
+    const totPctO = computeTotalOverPctFromGrid(ax.totalGrid, ax.totalVol, dc.probGrid10, dc.fairOuLine, 45);
+    const sideDir = ax.sideVol > 0 ? (sidePctH >= 52 ? 'HOME' : sidePctH <= 48 ? 'AWAY' : null) : null;
+    const totDir = ax.totalVol > 0 ? (totPctO >= 52 ? 'OVER' : totPctO <= 48 ? 'UNDER' : null) : null;
 
-    return { v, ax, sideEffW, totEffW, sideDir, totDir };
+    return { v, ax, sideEffW, totEffW, sidePctH, totPctO, sideDir, totDir };
   });
 
   const sumSideW = perVenue.reduce((s, x) => s + x.sideEffW, 0);
@@ -1025,10 +1229,7 @@ export function blendSoccerVenues(
     }
   }
 
-  let ahHW = 0, ahHPl = 0, ahAW = 0, ahAPl = 0;
-  let ouOW = 0, ouOPl = 0, ouUW = 0, ouUPl = 0;
   let expectedTakerPl = 0;
-
   const allScores: ExactScoreScenario[] = [];
   const ahAct = actualScore ? Math.min(9, Math.max(0, actualScore.home)) : -1;
   const aaAct = actualScore ? Math.min(9, Math.max(0, actualScore.away)) : -1;
@@ -1038,19 +1239,6 @@ export function blendSoccerVenues(
       const p = dc.probGrid10[h]?.[a] ?? 0;
       const takerPl = blendedGrid[h][a];
       expectedTakerPl += p * takerPl;
-
-      const wh = ahHomeReturn(h, a, dc.fairAhHome);
-      ahHW += p * wh;
-      ahHPl += p * wh * blendedSideGrid[h][a];
-      ahAW += p * (1 - wh);
-      ahAPl += p * (1 - wh) * blendedSideGrid[h][a];
-
-      const wo = ouOverReturn(h, a, dc.fairOuLine);
-      ouOW += p * wo;
-      ouOPl += p * wo * blendedTotGrid[h][a];
-      ouUW += p * (1 - wo);
-      ouUPl += p * (1 - wo) * blendedTotGrid[h][a];
-
       if (p >= 0.008) {
         allScores.push({
           homeGoals: h,
@@ -1065,16 +1253,32 @@ export function blendSoccerVenues(
     }
   }
 
-  const avgSideH = ahHW > 0 ? ahHPl / ahHW : 0;
-  const avgSideA = ahAW > 0 ? ahAPl / ahAW : 0;
-  const sideImb = sideDisplayStakeUsd > 0 ? (avgSideH - avgSideA) / (2 * sideDisplayStakeUsd) : 0;
-  const sideHomePct = sumSideW > 0 ? clampPct(50 + sideImb * 45) : 50;
+  // Tách 2 lớp cho Mục 2: Thị trường chung (Betfair) vs Nhịp tiền lớn (Polymarket/Kalshi Taker)
+  const bfItem = perVenue.find((x) => x.v.venue === 'Betfair');
+  const takerItems = perVenue.filter((x) => x.v.venue !== 'Betfair');
+  const takerSideVol = takerItems.reduce((s, x) => s + x.ax.sideVol, 0);
 
-  const avgTotO = ouOW > 0 ? ouOPl / ouOW : 0;
-  const avgTotU = ouUW > 0 ? ouUPl / ouUW : 0;
-  const totImb = totalGoalsDisplayStakeUsd > 0 ? (avgTotO - avgTotU) / (2 * totalGoalsDisplayStakeUsd) : 0;
-  const totalOverPct = sumTotW > 0 ? clampPct(50 + totImb * 45) : 50;
-  const bigMoneyHomePct = sumSideW > 0 ? clampPct(50 + sideImb * 52) : 50;
+  let sideHomePct = computeSideHomePctFromGrid(blendedSideGrid, sideDisplayStakeUsd, dc.probGrid10, dc.fairAhHome, 45);
+  let totalOverPct = computeTotalOverPctFromGrid(blendedTotGrid, totalGoalsDisplayStakeUsd, dc.probGrid10, dc.fairOuLine, 45);
+  let bigMoneyHomePct = computeSideHomePctFromGrid(blendedSideGrid, sideDisplayStakeUsd, dc.probGrid10, dc.fairAhHome, 52);
+  let hasSplitSources = false;
+
+  if (bfItem && bfItem.ax.sideVol > 0 && takerSideVol > 0) {
+    hasSplitSources = true;
+    sideHomePct = bfItem.sidePctH;
+    if (bfItem.ax.totalVol > 0) {
+      totalOverPct = bfItem.totPctO;
+    }
+    const takerGrid = zeroGrid10();
+    for (let h = 0; h < 10; h++) {
+      for (let a = 0; a < 10; a++) {
+        let vSum = 0;
+        for (const ti of takerItems) vSum += ti.ax.sideGrid[h][a];
+        takerGrid[h][a] = vSum;
+      }
+    }
+    bigMoneyHomePct = computeSideHomePctFromGrid(takerGrid, takerSideVol, dc.probGrid10, dc.fairAhHome, 50);
+  }
 
   const sideDirs = perVenue.map((x) => x.sideDir).filter(Boolean) as string[];
   const totDirs = perVenue.map((x) => x.totDir).filter(Boolean) as string[];
@@ -1125,6 +1329,7 @@ export function blendSoccerVenues(
       sideHomePct,
       totalOverPct,
       bigMoneyHomePct,
+      hasSplitSources,
       consensusCode,
       consensusLabelVi,
     },
@@ -1139,8 +1344,9 @@ export function blendSoccerVenues(
 /**
  * Chiếu lưới 10x10 thành Ma trận 4x4 chuẩn NBA/NFL:
  * - Ma trận 4x4 ở giữa dùng lưới tổng (Chấp + Tổng).
- * - Thanh Đỉnh (Tổng bàn) & Thanh Đáy (Kèo chấp) tính THUẦN trên từng trục riêng để chống Nghịch lý Simpson.
- * - 4 cột tổng bàn căn thẳng hàng 100% với thanh Đỉnh ở mọi mốc O/U (1.5 -> 4.5).
+ * - Thanh Đỉnh (Tổng bàn) & Thanh Đáy (Kèo chấp) tính THUẦN trên từng trục riêng.
+ * - Khi có `bfSignals` (Pha 1), kết hợp biến động giá thực để bật đúng 2 thế lực:
+ *   `Tiền đẩy kèo` / `Kèo ngược tiền` và `Lợi thế` / `Chịu rủi ro`.
  */
 export function projectSoccerGrid4x4(
   plGrid10: ScoreGrid10,
@@ -1150,8 +1356,9 @@ export function projectSoccerGrid4x4(
   ahHome: number,
   ouLine: number,
   actualScore: { home: number; away: number } | null,
-  flowHint?: { sideHomePct: number; totalOverPct: number; hasSideCoverage: boolean; hasTotalCoverage: boolean },
-  axisGrids?: { sidePlGrid10?: ScoreGrid10; totalPlGrid10?: ScoreGrid10 }
+  flowHint?: { sideHomePct: number; totalOverPct: number; bigMoneyHomePct?: number; hasSideCoverage: boolean; hasTotalCoverage: boolean },
+  axisGrids?: { sidePlGrid10?: ScoreGrid10; totalPlGrid10?: ScoreGrid10 },
+  bfSignals?: BetfairFlowSignals | null
 ): SoccerGrid4x4Projection {
   const ahAct = actualScore ? Math.min(9, Math.max(0, actualScore.home)) : -1;
   const aaAct = actualScore ? Math.min(9, Math.max(0, actualScore.away)) : -1;
@@ -1225,7 +1432,6 @@ export function projectSoccerGrid4x4(
     ];
   }
 
-  // 4 cột tổng bàn căn thẳng 100% với đường chia đôi của thanh Đỉnh (2 cột trái = Xỉu, 2 cột phải = Tài)
   type ColDef = { id: string; label: string; test: (h: number, a: number) => boolean };
   let colDefs: ColDef[];
   if (ouLine <= 1.75) {
@@ -1366,34 +1572,53 @@ export function projectSoccerGrid4x4(
     ? awayLabel
     : 'Cân bằng';
 
-  const sideHomePct = hasSideData && flowHint ? flowHint.sideHomePct : 50;
+  const bigSidePct = hasSideData && flowHint ? (flowHint.bigMoneyHomePct ?? flowHint.sideHomePct) : 50;
   const totalOverPct = hasTotalData && flowHint ? flowHint.totalOverPct : 50;
 
   let playerAhText = 'Chưa rõ hướng';
-  let playerAhBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
+  let playerAhBadge: 'TIEN_DAY_KEO' | 'KEO_NGUOC_TIEN' | 'NONE' = 'NONE';
   let playerAhSide: 'HOME' | 'AWAY' | null = null;
-  if (hasSideData && sideHomePct >= 58) {
-    playerAhText = homeLabel;
-    playerAhSide = 'HOME';
-    if (sideHomePct >= 63) playerAhBadge = 'TIEN_DAY_KEO';
-  } else if (hasSideData && sideHomePct <= 42) {
-    playerAhText = awayLabel;
-    playerAhSide = 'AWAY';
-    if (sideHomePct <= 37) playerAhBadge = 'TIEN_DAY_KEO';
+
+  if (hasSideData) {
+    if (bfSignals?.sideBackDrivenSide) {
+      playerAhSide = bfSignals.sideBackDrivenSide;
+      playerAhText = playerAhSide === 'HOME' ? homeLabel : awayLabel;
+      playerAhBadge = 'TIEN_DAY_KEO';
+    } else if (bfSignals?.sideReverseMove && houseFavAhSide !== 'EVEN') {
+      playerAhSide = houseFavAhSide;
+      playerAhText = houseFavAhSide === 'HOME' ? homeLabel : awayLabel;
+      playerAhBadge = 'KEO_NGUOC_TIEN';
+    } else if (bigSidePct >= 58) {
+      playerAhText = homeLabel;
+      playerAhSide = 'HOME';
+      if (bigSidePct >= 63) playerAhBadge = 'TIEN_DAY_KEO';
+    } else if (bigSidePct <= 42) {
+      playerAhText = awayLabel;
+      playerAhSide = 'AWAY';
+      if (bigSidePct <= 37) playerAhBadge = 'TIEN_DAY_KEO';
+    }
   }
 
   let playerTotText = 'Chưa rõ hướng';
-  let playerTotBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
-  if (hasTotalData && totalOverPct >= 58) {
-    playerTotText = `Tài ${ouLine}`;
-    if (totalOverPct >= 63) playerTotBadge = 'TIEN_DAY_KEO';
-  } else if (hasTotalData && totalOverPct <= 42) {
-    playerTotText = `Xỉu ${ouLine}`;
-    if (totalOverPct <= 37) playerTotBadge = 'TIEN_DAY_KEO';
+  let playerTotBadge: 'TIEN_DAY_KEO' | 'KEO_NGUOC_TIEN' | 'NONE' = 'NONE';
+  if (hasTotalData) {
+    if (bfSignals?.totalBackDrivenSide) {
+      playerTotText = bfSignals.totalBackDrivenSide === 'OVER' ? `Tài ${ouLine}` : `Xỉu ${ouLine}`;
+      playerTotBadge = 'TIEN_DAY_KEO';
+    } else if (bfSignals?.totalReverseMove && houseFavTotalSide !== 'EVEN') {
+      playerTotText = houseFavTotalSide === 'OVER' ? `Tài ${ouLine}` : `Xỉu ${ouLine}`;
+      playerTotBadge = 'KEO_NGUOC_TIEN';
+    } else if (totalOverPct >= 58) {
+      playerTotText = `Tài ${ouLine}`;
+      if (totalOverPct >= 63) playerTotBadge = 'TIEN_DAY_KEO';
+    } else if (totalOverPct <= 42) {
+      playerTotText = `Xỉu ${ouLine}`;
+      if (totalOverPct <= 37) playerTotBadge = 'TIEN_DAY_KEO';
+    }
   }
 
   let houseAhBadge: 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE' = 'NONE';
-  if (hasSideData && houseFavAhSide !== 'EVEN' && playerAhBadge === 'TIEN_DAY_KEO' && playerAhSide !== null) {
+  if (hasSideData && houseFavAhSide !== 'EVEN' && playerAhBadge !== 'NONE' && playerAhSide !== null) {
     houseAhBadge = houseFavAhSide === playerAhSide ? 'LOI_THE' : 'CHIU_RUI_RO';
   }
 
