@@ -143,6 +143,27 @@ export function AuthModal({ open, onClose, lang }: Props) {
               : tr(lang, 'authSubmitRegister')}
           </button>
         </form>
+
+        <div className="mt-5 border-t border-slate-800 pt-4 text-center space-y-2">
+          <p className="text-xs text-slate-400">
+            {lang === 'en'
+              ? 'Need VIP activation or support? Message Admin directly:'
+              : lang === 'zh'
+              ? '需要开通 VIP 权限或咨询？请直接联系管理员：'
+              : 'Cần kích hoạt tài khoản VIP hoặc hỗ trợ? Nhắn trực tiếp quản trị viên:'}
+          </p>
+          <a
+            href="https://t.me/sir_nba?direct"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-200 transition hover:bg-sky-500/25 hover:text-white"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
+              <path d="M21.944 2.112a1.25 1.25 0 0 0-1.318-.18L2.27 9.618a1.25 1.25 0 0 0 .06 2.33l4.64 1.547 1.79 5.51a1.25 1.25 0 0 0 2.044.52l2.63-2.5 4.49 3.31a1.25 1.25 0 0 0 1.97-.74l3.01-16.17a1.25 1.25 0 0 0-.96-1.313ZM8.95 13.09l9.28-6.41-7.43 7.77-.31 3.04-1.54-4.4Z" />
+            </svg>
+            {lang === 'en' ? 'Contact Admin on Telegram (@sir_nba)' : lang === 'zh' ? 'Telegram 联系管理员 (@sir_nba)' : 'Liên hệ Admin qua Telegram (@sir_nba)'}
+          </a>
+        </div>
       </div>
     </div>
   );
