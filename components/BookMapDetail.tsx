@@ -1029,7 +1029,7 @@ export function BookMapDetail({
           )}
         </div>
       </div>
-      {/* Mô hình dự báo 10.000 kịch bản (chỉ hiển thị cho NBA đã có dữ liệu trong model_cards) */}
+{/* Mô hình dự báo 10.000 kịch bản (chỉ hiển thị cho NBA đã có dữ liệu trong model_cards) */}
       {bookMap.sport === 'NBA' && (
         <NbaModelCard
           matchKey={match.match_key}
@@ -1038,6 +1038,216 @@ export function BookMapDetail({
           isAdmin={isAdmin}
         />
       )}
+
+      {/* Mô hình định lượng NFL (tự động liên kết dữ liệu Quant từ vip_data / Quant Master Hub) */}
+      {bookMap.sport === 'NFL' && (() => {
+        const rawMdlSpd = v?.model_spread;
+        const mdlSpd =
+          rawMdlSpd !== null && rawMdlSpd !== undefined && rawMdlSpd !== '' && Number.isFinite(Number(rawMdlSpd))
+            ? Number(rawMdlSpd)
+            : null;
+        const rawMdlTot = v?.model_total;
+        const mdlTot =
+          rawMdlTot !== null && rawMdlTot !== undefined && rawMdlTot !== '' && Number.isFinite(Number(rawMdlTot))
+            ? Number(rawMdlTot)
+            : null;
+        const rawProjH = v?.proj_home;
+        const projH =
+          rawProjH !== null && rawProjH !== undefined && rawProjH !== '' && Number.isFinite(Number(rawProjH))
+            ? Number(rawProjH)
+            : null;
+        const rawProjA = v?.proj_away;
+        const projA =
+          rawProjA !== null && rawProjA !== undefined && rawProjA !== '' && Number.isFinite(Number(rawProjA))
+            ? Number(rawProjA)
+            : null;
+
+        if (mdlSpd === null && mdlTot === null) return null;
+
+        // Quy ước Hub: model_spread < 0 => Chủ nhà chấp; model_spread > 0 => Khách chấp
+        const marginTxt =
+          mdlSpd === null
+            ? null
+            : Math.abs(mdlSpd) < 0.05
+            ? lang === 'en'
+              ? 'Even matchup (0.0)'
+              : lang === 'zh'
+              ? '两队实力接近（0.0）'
+              : 'Hai đội cân bằng điểm số'
+            : mdlSpd < 0
+            ? lang === 'en'
+              ? `${homeFull} projected +${Math.abs(mdlSpd).toFixed(1)} pts`
+              : lang === 'zh'
+              ? `${homeFull} 预计领先 ${Math.abs(mdlSpd).toFixed(1)} 分`
+              : `${homeFull} nhỉnh hơn ${Math.abs(mdlSpd).toFixed(1)} điểm`
+            : lang === 'en'
+            ? `${awayFull} projected +${Math.abs(mdlSpd).toFixed(1)} pts`
+            : lang === 'zh'
+            ? `${awayFull} 预计领先 ${Math.abs(mdlSpd).toFixed(1)} 分`
+            : `${awayFull} nhỉnh hơn ${Math.abs(mdlSpd).toFixed(1)} điểm`;
+
+        // Đối chiếu với mốc kèo trên Book Map: edgeHome = anchorHomeSpd - mdlSpd (>0 => Chủ có lợi thế, <0 => Khách có lợi thế)
+        const edgeHome = mdlSpd !== null && anchorHomeSpd !== null ? Number((anchorHomeSpd - mdlSpd).toFixed(1)) : null;
+        const quantSpSide: 'HOME' | 'AWAY' | null =
+          edgeHome !== null && Math.abs(edgeHome) >= 0.5 ? (edgeHome > 0 ? 'HOME' : 'AWAY') : null;
+        const quantSpTeam = quantSpSide === 'HOME' ? homeFull : quantSpSide === 'AWAY' ? awayFull : null;
+        const quantSpLine =
+          quantSpSide === 'HOME' && anchorHomeSpd !== null
+            ? formatSigned(anchorHomeSpd)
+            : quantSpSide === 'AWAY' && anchorHomeSpd !== null
+            ? formatSigned(-anchorHomeSpd)
+            : '';
+        const absSpEdge = edgeHome !== null ? Math.abs(edgeHome) : 0;
+
+        // Xác định phe Chị cái trên trục Chấp từ grid_4x4.marginals để hiện nhãn đồng thuận
+        const houseSpSide: 'HOME' | 'AWAY' | null = (() => {
+          if (grid4?.marginals?.fav_cover && grid4?.marginals?.dog_cover && grid4.fav_team) {
+            const fPl = grid4.marginals.fav_cover.ev_pl;
+            const dPl = grid4.marginals.dog_cover.ev_pl;
+            if (fPl !== null && dPl !== null) {
+              const fIsHome =
+                String(grid4.fav_team).trim().toUpperCase() === String(match.home_team || '').trim().toUpperCase();
+              return fPl >= dPl ? (fIsHome ? 'HOME' : 'AWAY') : fIsHome ? 'AWAY' : 'HOME';
+            }
+          }
+          return null;
+        })();
+
+        const alignsWithHouse =
+          quantSpSide !== null && houseSpSide !== null && absSpEdge >= 1.5
+            ? quantSpSide === houseSpSide
+              ? 'ALIGN'
+              : 'CONFLICT'
+            : null;
+
+        const totEdge = mdlTot !== null && anchorTotLine !== null ? Number((mdlTot - anchorTotLine).toFixed(1)) : null;
+        const quantTotSide: 'OVER' | 'UNDER' | null =
+          totEdge !== null && Math.abs(totEdge) >= 0.5 ? (totEdge > 0 ? 'OVER' : 'UNDER') : null;
+
+        return (
+          <div className="rounded-2xl border border-amber-500/35 bg-slate-900/95 p-4 sm:p-5 space-y-3.5 text-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                  {lang === 'en'
+                    ? 'NFL Quant Model · Fair Line Reference'
+                    : lang === 'zh'
+                    ? 'NFL 量化模型 · 公平盘口参考'
+                    : 'Mô hình định lượng NFL · Đường công bằng (Fair Line)'}
+                </div>
+                <h4 className="mt-0.5 text-base sm:text-lg font-bold text-white">
+                  {awayFull} @ {homeFull}
+                </h4>
+              </div>
+              {alignsWithHouse === 'ALIGN' && (
+                <span className="inline-flex items-center rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-300">
+                  {lang === 'en'
+                    ? 'Aligned with House Position'
+                    : lang === 'zh'
+                    ? '与庄家立场同向'
+                    : 'Đồng thuận Phe Chị cái'}
+                </span>
+              )}
+              {alignsWithHouse === 'CONFLICT' && (
+                <span className="inline-flex items-center rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-200">
+                  {lang === 'en'
+                    ? 'Diverges from House Position'
+                    : lang === 'zh'
+                    ? '与庄家立场分歧'
+                    : 'Ngược hướng Phe Chị cái'}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Ô 1: Kèo chấp (Spread Fair Line) */}
+              <div className="rounded-xl border border-slate-800 bg-obsidian/75 p-3.5 space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {lang === 'en' ? 'Spread Model' : lang === 'zh' ? '让分模型' : 'Đường công bằng Kèo chấp'}
+                </div>
+                <div className="text-sm sm:text-base font-extrabold text-white">
+                  {marginTxt || (lang === 'vi' ? 'Chờ cập nhật' : 'Pending')}
+                </div>
+                {anchorHomeSpd !== null && (
+                  <div className="text-xs text-slate-400">
+                    {lang === 'en' ? 'Market line' : lang === 'zh' ? '当前盘口' : 'Mốc thị trường'}:{' '}
+                    <span className="font-mono font-semibold text-slate-200">
+                      {homeShort} {formatSigned(anchorHomeSpd)}
+                    </span>
+                  </div>
+                )}
+                {quantSpTeam && edgeHome !== null && (
+                  <div
+                    className={`pt-0.5 text-xs sm:text-sm font-bold ${
+                      absSpEdge >= 1.5 ? 'text-emerald-300' : 'text-slate-300'
+                    }`}
+                  >
+                    {lang === 'en'
+                      ? `${quantSpTeam} ${quantSpLine} edge (+${absSpEdge.toFixed(1)} pts)`
+                      : lang === 'zh'
+                      ? `${quantSpTeam} ${quantSpLine} 具备优势 (+${absSpEdge.toFixed(1)} 分)`
+                      : `${quantSpTeam} ${quantSpLine} có lợi thế (+${absSpEdge.toFixed(1)}đ)`}
+                  </div>
+                )}
+              </div>
+
+              {/* Ô 2: Tài / Xỉu (Total) */}
+              <div className="rounded-xl border border-slate-800 bg-obsidian/75 p-3.5 space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {lang === 'en' ? 'Total Points Model' : lang === 'zh' ? '总分模型' : 'Mô hình Tổng điểm (O/U)'}
+                </div>
+                {mdlTot !== null ? (
+                  <>
+                    <div className="text-sm sm:text-base font-extrabold text-white">
+                      {mdlTot.toFixed(1)} {lang === 'en' ? 'pts' : lang === 'zh' ? '分' : 'điểm'}
+                      {projA !== null && projH !== null && (
+                        <span className="ml-2 text-xs font-normal text-slate-400">
+                          ({awayShort} {projA.toFixed(1)} – {projH.toFixed(1)} {homeShort})
+                        </span>
+                      )}
+                    </div>
+                    {anchorTotLine !== null && (
+                      <div className="text-xs text-slate-400">
+                        {lang === 'en' ? 'Market total' : lang === 'zh' ? '当前总分' : 'Mốc thị trường'}:{' '}
+                        <span className="font-mono font-semibold text-slate-200">{anchorTotLine}</span>
+                      </div>
+                    )}
+                    {quantTotSide && totEdge !== null && (
+                      <div
+                        className={`pt-0.5 text-xs sm:text-sm font-bold ${
+                          Math.abs(totEdge) >= 2.0 ? 'text-sky-300' : 'text-slate-300'
+                        }`}
+                      >
+                        {lang === 'en'
+                          ? `${quantTotSide === 'OVER' ? 'Over' : 'Under'} ${anchorTotLine} edge (+${Math.abs(totEdge).toFixed(1)} pts)`
+                          : lang === 'zh'
+                          ? `${quantTotSide === 'OVER' ? '大分' : '小分'} ${anchorTotLine} 优势 (+${Math.abs(totEdge).toFixed(1)} 分)`
+                          : `${quantTotSide === 'OVER' ? 'Tài' : 'Xỉu'} ${anchorTotLine} có lợi thế (+${Math.abs(totEdge).toFixed(1)}đ)`}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-xs leading-relaxed text-slate-400">
+                    {lang === 'en'
+                      ? 'Spread-only Quant model active (no independent O/U projection yet).'
+                      : lang === 'zh'
+                      ? '当前量化模型仅输出让分公平盘口，总分参考盘口与天气。'
+                      : 'Mô hình hiện tập trung đường công bằng Kèo chấp; trục Tổng điểm đối chiếu theo dòng tiền & thời tiết.'}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              {lang === 'en'
+                ? 'Note: Quant fair line is a statistical baseline — always cross-check with T-90 Inactives, starting QBs, and weather before kickoff.'
+                : lang === 'zh'
+                ? '注：量化公平盘口为统计基准，赛前请结合 T-90 伤停名单、首发四分卫与天气综合评估。'
+                : 'Lưu ý: Đường công bằng định lượng là mốc tham chiếu thống kê — nên đối chiếu cùng danh sách Inactives (T-90), QB xuất phát và thời tiết trước giờ bóng lăn.'}
+            </p>
+          </div>
+        );
+      })()}
     </div>
   );
 }
