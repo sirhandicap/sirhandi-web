@@ -63,6 +63,17 @@ export interface VipData {
   top2_detail?: string;
   soccer_eval?: SoccerEvalPublic | null;
   soccer_eval_internal?: SoccerEvalInternal | null;
+  nfl_t90?: NflT90Summary | null;
+}
+
+export interface NflT90Summary {
+  model_total?: number | null;
+  total_lean?: 'OVER' | 'UNDER' | 'EVEN' | null;
+  total_note?: string | null;
+  spread_note?: string | null;
+  weather?: string | null;
+  qb_matchup?: string | null;
+  updated_at?: string | null;
 }
 
 export interface ResultData {
