@@ -433,6 +433,17 @@ export async function POST(req: NextRequest) {
     }
     if (prev.vip.soccer_eval) nextVip.soccer_eval = prev.vip.soccer_eval;
     if (prev.vip.soccer_eval_internal) nextVip.soccer_eval_internal = prev.vip.soccer_eval_internal;
+    if (prev.vip.nfl_t90) {
+      nextVip.nfl_t90 = prev.vip.nfl_t90;
+      const t90Rec = prev.vip.nfl_t90 as Record<string, unknown>;
+      if (
+        (nextVip.model_total === null || nextVip.model_total === undefined || nextVip.model_total === '') &&
+        t90Rec.model_total !== undefined &&
+        t90Rec.model_total !== null
+      ) {
+        nextVip.model_total = t90Rec.model_total;
+      }
+    }
     const rank = (t: string) => (t === 'SHARP' ? 3 : t === 'GOOD' ? 2 : t === 'WATCH' ? 1 : 0);
     const bestTier =
       (prev.vip.soccer_eval || prev.vip.soccer_eval_internal) &&
