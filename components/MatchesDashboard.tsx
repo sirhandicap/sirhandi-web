@@ -564,7 +564,32 @@ export function MatchesDashboard({
           {tr(lang, 'tabBookMap')} ({bookMaps.length})
         </button>
       </nav>
-
+    {/* VIP Admin Contact Notice (shown to guests & Free users when VIP paywall is active) */}
+      {paywallEnabled && !currentUser?.isAdmin && !currentUser?.isVip && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold/40 bg-gradient-to-r from-gold/10 via-panel/90 to-sky-950/35 px-4 py-3 text-xs sm:text-sm">
+          <div className="flex items-start sm:items-center gap-2.5 text-slate-200">
+            <Lock className="h-4 w-4 shrink-0 text-goldSoft mt-0.5 sm:mt-0" />
+            <span>
+              {lang === 'en'
+                ? 'Locked VIP reports require an active VIP account. Message Admin directly on Telegram to unlock.'
+                : lang === 'zh'
+                ? '带有 VIP 锁标的数据报告需开通 VIP 权限，请通过 Telegram 直接联系管理员。'
+                : 'Các mục có khóa VIP yêu cầu tài khoản đã kích hoạt. Cần mở khóa VIP hoặc hỗ trợ, vui lòng liên hệ trực tiếp quản trị viên qua Telegram.'}
+            </span>
+          </div>
+          <a
+            href="https://t.me/sir_nba?direct"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/20 px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-sky-500/30 hover:text-white"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
+              <path d="M21.944 2.112a1.25 1.25 0 0 0-1.318-.18L2.27 9.618a1.25 1.25 0 0 0 .06 2.33l4.64 1.547 1.79 5.51a1.25 1.25 0 0 0 2.044.52l2.63-2.5 4.49 3.31a1.25 1.25 0 0 0 1.97-.74l3.01-16.17a1.25 1.25 0 0 0-.96-1.313ZM8.95 13.09l9.28-6.41-7.43 7.77-.31 3.04-1.54-4.4Z" />
+            </svg>
+            {lang === 'en' ? 'Telegram Admin' : lang === 'zh' ? '联系管理员' : 'Liên hệ Admin · Telegram'}
+          </a>
+        </div>
+      )}
       {/* Error Banner */}
       {errorMessage && (
         <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200">
@@ -1087,16 +1112,29 @@ function MatchCard({
               <p className="mt-1 max-w-md text-sm text-slate-400">
                 {isLoggedIn ? tr(lang, 'lockedTipsFreeDesc') : tr(lang, 'lockedTipsGuestDesc')}
               </p>
-              {!isLoggedIn && (
-                <button
-                  type="button"
-                  onClick={onOpenAuth}
-                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-gold px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                {!isLoggedIn && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="inline-flex items-center gap-2 rounded-xl bg-gold px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    {tr(lang, 'authLoginBtn')}
+                  </button>
+                )}
+                <a
+                  href="https://t.me/sir_nba?direct"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-sm font-bold text-sky-200 transition hover:bg-sky-500/25 hover:text-white"
                 >
-                  <LogIn className="h-4 w-4" />
-                  {tr(lang, 'authLoginBtn')}
-                </button>
-              )}
+                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                    <path d="M21.944 2.112a1.25 1.25 0 0 0-1.318-.18L2.27 9.618a1.25 1.25 0 0 0 .06 2.33l4.64 1.547 1.79 5.51a1.25 1.25 0 0 0 2.044.52l2.63-2.5 4.49 3.31a1.25 1.25 0 0 0 1.97-.74l3.01-16.17a1.25 1.25 0 0 0-.96-1.313ZM8.95 13.09l9.28-6.41-7.43 7.77-.31 3.04-1.54-4.4Z" />
+                  </svg>
+                  {lang === 'en' ? 'Contact Admin (Telegram)' : lang === 'zh' ? 'Telegram 联系管理员' : 'Liên hệ Admin qua Telegram'}
+                </a>
+              </div>
             </div>
           ) : (
             <div className="space-y-3.5 text-sm">
