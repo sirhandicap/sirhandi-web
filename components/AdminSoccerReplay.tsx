@@ -1057,3 +1057,231 @@ export function AdminSoccerReplay() {
             </Link>
             <Link
               href="/admin"
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-slate-500"
+            >
+              Admin Hub
+            </Link>
+            <Link
+              href="/"
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-slate-500"
+            >
+              Trang chủ
+            </Link>
+          </div>
+        </header>
+
+        {/* Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-400 font-semibold">Quét quá khứ:</span>
+            {[3, 5, 7].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDays(d)}
+                className={`rounded-lg px-3 py-1.5 font-bold transition ${
+                  days === d
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {d} ngày
+              </button>
+            ))}
+
+            <select
+              value={leagueFilter}
+              onChange={(e) => setLeagueFilter(e.target.value)}
+              className="ml-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
+            >
+              {leagues.map((lg) => (
+                <option key={lg} value={lg}>
+                  {lg === 'ALL' ? `Tất cả giải (${candidates.length})` : lg}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void loadCandidates(days)}
+              disabled={loadingList}
+              className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              {loadingList ? 'Đang tải...' : 'Tải lại'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {viewTab === 'VIP' && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none mr-1">
+                <input
+                  type="checkbox"
+                  checked={hideActualOnVip}
+                  onChange={(e) => setHideActualOnVip(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-amber-400"
+                />
+                Ẩn kết quả FT (như trước trận)
+              </label>
+            )}
+
+            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewTab('VIP')}
+                className={`rounded-md px-3 py-1 font-bold transition ${
+                  viewTab === 'VIP' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Xem trước VIP (Ẩn nguồn)
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTab('ADMIN')}
+                className={`rounded-md px-3 py-1 font-bold transition ${
+                  viewTab === 'ADMIN' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Soi chi tiết Admin (Tách sàn)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {listError && (
+          <div className="rounded-xl border border-rose-700/70 bg-rose-950/60 p-3 text-xs text-rose-200">
+            {listError}
+          </div>
+        )}
+
+        {/* Main 2-Column Layout */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left: Weekend Match List */}
+          <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900/75 p-3 space-y-2 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-1 pb-1 text-xs text-slate-400">
+              <span className="font-bold text-slate-200">Trận cuối tuần ({filteredCandidates.length})</span>
+              <span>Bấm chọn trận</span>
+            </div>
+
+            {loadingList ? (
+              <p className="py-10 text-center text-xs text-slate-400">
+                Đang quét trận bóng đá gần đây...
+              </p>
+            ) : filteredCandidates.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-400">
+                Không tìm thấy trận đã đá trong {days} ngày gần nhất.
+              </p>
+            ) : (
+              filteredCandidates.map((m) => {
+                const active = selectedId === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => void runReplay(m)}
+                    className={`w-full text-left rounded-xl border p-3 transition ${
+                      active
+                        ? 'border-amber-400 bg-amber-500/10'
+                        : 'border-slate-800 bg-slate-950/70 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span className="font-semibold text-slate-300">{m.league}</span>
+                      <span>{fmtKoVn(m.kickoffIso)} +07</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-white">{m.title}</span>
+                      {m.actualScore && (
+                        <span className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-xs font-bold text-emerald-300">
+                          {m.actualScore.home}–{m.actualScore.away}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-mono">
+                      <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-200 border border-indigo-500/30">
+                        Poly {fmtUsd(m.polyVolumeUsd)} ({m.polyMarketCount} kèo)
+                      </span>
+                      {m.kalshiVolumeUsd > 0 && (
+                        <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-teal-200 border border-teal-500/30">
+                          Kalshi {fmtUsd(m.kalshiVolumeUsd)} ({m.kalshiMarketCount} kèo)
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </aside>
+
+          {/* Right: 4x4 VIP BookMap Preview + Optional Admin Source Inspector */}
+          <main className="lg:col-span-8 space-y-4">
+            {loadingReplay && (
+              <div className="rounded-2xl border border-amber-500/40 bg-slate-900/90 p-10 text-center space-y-2">
+                <p className="text-sm font-bold text-amber-300">
+                  Đang kéo sâu lệnh 1X2 &amp; O/U trước trận (lọc sạch live) và dựng Ma trận 4×4...
+                </p>
+                <p className="text-xs text-slate-400">
+                  Các trận lớn có nhiều lệnh trong trận có thể mất 8–15 giây để lùi về đúng thời điểm trước bóng lăn.
+                </p>
+              </div>
+            )}
+
+            {replayError && !loadingReplay && (
+              <div className="rounded-xl border border-rose-700/70 bg-rose-950/60 p-4 text-xs text-rose-200">
+                {replayError}
+              </div>
+            )}
+
+            {!loadingReplay && !replay && !replayError && (
+              <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center space-y-2">
+                <p className="text-base font-bold text-slate-200">
+                  Chọn một trận bên trái để xem Thẻ Book Map Bóng Đá 4×4 (Bản VIP)
+                </p>
+                <p className="text-xs text-slate-400">
+                  Toàn bộ tên nguồn &amp; chữ xác suất đều được ẩn sạch ở góc nhìn VIP. Bật tab &quot;Soi chi tiết Admin&quot; khi cần tách sàn và chỉnh trọng số.
+                </p>
+              </div>
+            )}
+
+            {!loadingReplay && replay && blendedAll && displayedBlend && grid4 && (
+              <>
+                {viewTab === 'ADMIN' && (
+                  <AdminSourceInspector
+                    replay={replay}
+                    blended={blendedAll}
+                    weights={weights}
+                    onChangeWeight={handleWeightChange}
+                    onResetWeights={() => setWeights(DEFAULT_SOCCER_BLEND_WEIGHTS)}
+                    adminSourceTab={adminSourceTab}
+                    onSelectSourceTab={setAdminSourceTab}
+                  />
+                )}
+
+                <SoccerVipBookMapCard
+                  match={replay.match}
+                  blended={displayedBlend}
+                  grid4={grid4}
+                  ahHome={ahHome}
+                  ouLine={ouLine}
+                  onStepAh={stepAh}
+                  onStepOu={stepOu}
+                  onResetLines={() => {
+                    setAhHome(replay.model.fairAhHome);
+                    setOuLine(replay.model.fairOuLine);
+                  }}
+                  fairAhHome={replay.model.fairAhHome}
+                  fairOuLine={replay.model.fairOuLine}
+                  hideActualBadge={viewTab === 'VIP' && hideActualOnVip}
+                  customTitleTag={
+                    viewTab === 'ADMIN' && adminSourceTab !== 'BLENDED'
+                      ? `ĐANG SOI RIÊNG: ${adminSourceTab.toUpperCase()}`
+                      : undefined
+                  }
+                />
+              </>
+            )}
+          </main>
+        </div>
+      </div>
+    </div>
+  );
+}
