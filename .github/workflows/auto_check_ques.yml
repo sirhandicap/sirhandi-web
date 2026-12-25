@@ -1,0 +1,53 @@
+name: Auto Check NBA QUES (T-30m · 0 Gemini Usage)
+
+on:
+  schedule:
+    # Chạy mỗi 10 phút trong khung 22:00 - 12:00 giờ VN (15:00 - 05:00 UTC)
+    - cron: "*/10 15-23,0-5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Chạy thử (chỉ in log, không chạy lại Sim / không gửi TG)"
+        type: boolean
+        default: true
+      check_all:
+        description: "Kiểm tra toàn bộ trận trong sim_jobs (bỏ qua khung T-50..T-18p)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: auto-check-nba-ques
+  cancel-in-progress: false
+
+jobs:
+  check-ques:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal dependency
+        run: pip install --quiet requests
+
+      - name: Run Auto QUES Checker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ARCHIVE_CHAT_ID: ${{ secrets.TELEGRAM_ARCHIVE_CHAT_ID }}
+          TELEGRAM_ARCHIVE_THREAD_NBA: ${{ secrets.TELEGRAM_ARCHIVE_THREAD_NBA }}
+          # Tùy chọn: cài 3 secret dưới để tự động bấm chạy lại Sim (nếu bỏ trống sẽ chạy chế độ nhắc Telegram)
+          SIM_GH_TOKEN: ${{ secrets.SIM_GH_TOKEN }}
+          SIM_GH_REPO: ${{ secrets.SIM_GH_REPO }}
+          SIM_GH_WORKFLOW: ${{ secrets.SIM_GH_WORKFLOW }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+            if [ "${{ inputs.check_all }}" = "true" ]; then ARGS="$ARGS --check-all"; fi
+          fi
+          python3 scripts/tg_vip_cards/auto_check_ques.py $ARGS
