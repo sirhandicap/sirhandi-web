@@ -385,20 +385,30 @@ function SoccerVipBookMapCard({
           <div className="grid grid-cols-12 gap-2 min-w-[540px]">
             <div className="col-span-3" />
             <div className="col-span-9 grid grid-cols-2 gap-2">
-              <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.underHousePl)}`}>
-                <div className="text-[11px] opacity-85">{tb.underLabel}</div>
-                <div className="mt-0.5 font-mono text-sm font-black">
-                  {tb.underHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                  {fmtUsd(tb.underHousePl, true)}
+              {tb.hasData ? (
+                <>
+                  <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.underHousePl)}`}>
+                    <div className="text-[11px] opacity-85">{tb.underLabel}</div>
+                    <div className="mt-0.5 font-mono text-sm font-black">
+                      {tb.underHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                      {fmtUsd(tb.underHousePl, true)}
+                    </div>
+                  </div>
+                  <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.overHousePl)}`}>
+                    <div className="text-[11px] opacity-85">{tb.overLabel}</div>
+                    <div className="mt-0.5 font-mono text-sm font-black">
+                      {tb.overHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
+                      {fmtUsd(tb.overHousePl, true)}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="col-span-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-center text-xs text-slate-400">
+                  Chưa đủ dữ liệu trục Tổng bàn trước trận
                 </div>
-              </div>
-              <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.overHousePl)}`}>
-                <div className="text-[11px] opacity-85">{tb.overLabel}</div>
-                <div className="mt-0.5 font-mono text-sm font-black">
-                  {tb.overHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                  {fmtUsd(tb.overHousePl, true)}
-                </div>
-              </div>
+              )}
+            </div>
+          </div>
             </div>
           </div>
 
