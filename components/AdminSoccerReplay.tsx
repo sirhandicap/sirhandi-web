@@ -409,8 +409,6 @@ function SoccerVipBookMapCard({
               )}
             </div>
           </div>
-            </div>
-          </div>
 
           {/* 4x4 Column Headers */}
           <div className="grid grid-cols-12 gap-2 items-center min-w-[540px]">
