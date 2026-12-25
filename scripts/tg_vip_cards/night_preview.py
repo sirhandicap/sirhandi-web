@@ -786,31 +786,47 @@ def render_night_preview_album(entries: List[Dict[str, Any]], date_label: str) -
     return [("night_preview_page1_featured.png", png1), ("night_preview_page2_compact.png", png2)], featured
 
 
-def build_night_caption_vi(date_label: str, total_count: int, featured: List[Dict[str, Any]], is_album: bool) -> str:
+def build_night_caption_vi(
+    date_label: str,
+    total_count: int,
+    featured: List[Dict[str, Any]],
+    is_album: bool,
+    entries: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     lines = [
         f"🌙 <b>[BẢN TIN ĐÊM NBA · 22:15 VN]</b> {date_label} ({total_count} trận)",
-        "Tổng hợp từ Mô hình đội hình dự kiến (21:30) + Thị trường & Splits (22:00).",
+        "Tổng hợp từ Mô hình đội hình dự kiến + Thị trường & Splits.",
     ]
     if is_album:
-        lines.append("📎 <i>Album 2 ảnh: Trang 1/2 Top 4 tâm điểm · Trang 2/2 Tổng hợp nhanh các trận còn lại.</i>")
+        lines.append("📎 <i>Album 2 ảnh: Trang 1/2 Top 4 tâm điểm · Trang 2/2 Tổng hợp các trận còn lại.</i>")
+    lines.append(f"🔒 Sir Handicap · {DOMAIN_TEXT}")
 
-    highlights = [g for g in featured if g["whale"] or g["spd_agree"] or g["ou_agree"] or g["spd_hl"] or g["ou_hl"]]
-    if highlights:
-        lines.append("")
-        lines.append("⭐ <b>Trận đáng chú ý:</b>")
-        for g in highlights[:4]:
-            tags = []
-            if g["spd_agree"] or g["spd_hl"]:
-                tags.append(g["spd_edge_compact"])
-            if g["ou_agree"] or g["ou_hl"]:
-                tags.append(g["ou_edge_compact"])
-            if g["whale"]:
-                tags.append(f"🔥 Lệnh lớn: {g['whale']}")
-            lines.append(f"• <b>{g['time_str']} · {g['home_short']} vs {g['away_short']}:</b> {' · '.join(tags)}")
+    v281_lines: List[str] = []
+    try:
+        from v281_filter import format_v281_night_summary_lines
+        v281_lines = format_v281_night_summary_lines(entries if entries is not None else featured)
+    except Exception:
+        v281_lines = []
+
+    if v281_lines:
+        lines.extend(v281_lines)
+        txt = "\n".join(lines)
+        if len(txt) > 1015:
+            try:
+                from v281_filter import format_v281_night_summary_lines
+                base_lines = lines[: -len(v281_lines)]
+                for cap_n in (5, 4, 3):
+                    cand = "\n".join(
+                        base_lines + format_v281_night_summary_lines(entries if entries is not None else featured, max_pick_games=cap_n)
+                    )
+                    if len(cand) <= 1015:
+                        return cand
+            except Exception:
+                pass
+        return txt[:1015]
 
     lines.append("")
-    lines.append("⏳ Bản chốt đội hình chính thức & Kịch bản lời/lỗ Chị cái tự động gửi ở mốc <b>T-120</b> và <b>T-20</b> sáng mai.")
-    lines.append(f"🔒 Sir Handicap · {DOMAIN_TEXT}")
+    lines.append("⏳ Bản chốt đội hình chính thức & Kịch bản lời/lỗ Chị cái tự động gửi ở mốc <b>T-120</b> và <b>T-20</b>.")
     return "\n".join(lines)[:1015]
 
 
@@ -959,7 +975,7 @@ def main() -> int:
         print(f"[INFO] No NBA matches found for {target_date_str} VN. Skipping Night Preview.")
         return 0
 
-    # 3) Fetch recent model_cards (last 36h)
+    # 3) Fetch recent model_cards (last 36h) & book_maps for v2.8.1 preliminary evaluation
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=36)).isoformat()
     r_mc = requests.get(
         f"{base}/model_cards",
@@ -967,24 +983,80 @@ def main() -> int:
         params={"select": "*", "sport": "eq.NBA", "updated_at": f"gte.{since_iso}", "order": "updated_at.desc", "limit": "50"},
         timeout=20,
     )
+    mc_rows: List[Dict[str, Any]] = r_mc.json() if (r_mc.status_code == 200 and isinstance(r_mc.json(), list)) else []
     mc_by_key: Dict[str, Dict[str, Any]] = {}
-    mc_by_pair: Dict[str, Dict[str, Any]] = {}
-    if r_mc.status_code == 200:
-        for row in r_mc.json() or []:
-            mk = str(row.get("match_key") or "").strip()
-            if mk and mk not in mc_by_key:
-                mc_by_key[mk] = row
-            pair = f"{str(row.get('home_team') or '').upper()}_{str(row.get('away_team') or '').upper()}"
-            if pair not in mc_by_pair:
-                mc_by_pair[pair] = row
+    mc_by_pair: Dict[str, List[Dict[str, Any]]] = {}
+    for row in mc_rows:
+        mk = str(row.get("match_key") or "").strip()
+        if mk and mk not in mc_by_key:
+            mc_by_key[mk] = row
+        pair = f"{str(row.get('home_team') or '').upper()}_{str(row.get('away_team') or '').upper()}"
+        mc_by_pair.setdefault(pair, []).append(row)
 
+    bm_by_key: Dict[str, Dict[str, Any]] = {}
+    m_keys = [str(m.get("match_key") or "").strip() for m in raw_matches if m.get("match_key")]
+    if m_keys:
+        in_list = ",".join(f'"{k}"' for k in m_keys[:60])
+        try:
+            r_bm = requests.get(
+                f"{base}/book_maps",
+                headers=headers,
+                params={
+                    "select": "match_key,sport,total_stake_usd,venues,matrix_2d,summary,updated_at",
+                    "match_key": f"in.({in_list})",
+                    "limit": str(len(m_keys[:60])),
+                },
+                timeout=20,
+            )
+            if r_bm.status_code == 200:
+                for row in r_bm.json() or []:
+                    bmk = str(row.get("match_key") or "").strip()
+                    if bmk:
+                        bm_by_key[bmk] = row
+        except Exception as err:
+            print(f"[WARN] Night preview book_maps fetch failed: {err}", file=sys.stderr)
+
+    try:
+        from v281_filter import evaluate_v281_nba
+    except Exception:
+        evaluate_v281_nba = None  # type: ignore[assignment]
+
+    now_utc_eval = datetime.now(timezone.utc)
     entries: List[Dict[str, Any]] = []
     for m in raw_matches:
         mk = str(m.get("match_key") or "")
         pair = f"{str(m.get('home_team') or '').upper()}_{str(m.get('away_team') or '').upper()}"
-        mc = mc_by_key.get(mk) or mc_by_pair.get(pair)
+        ko_m = parse_iso_dt(m.get("kickoff_at"))
+
+        # Strict date-aligned lookup so rematches within 48h never pull an older model_card
+        mc: Optional[Dict[str, Any]] = None
+        cand_list = ([mc_by_key[mk]] if mk in mc_by_key else []) + mc_by_pair.get(pair, [])
+        for cand in cand_list:
+            cd_c = cand.get("card_data") if isinstance(cand.get("card_data"), dict) else {}
+            ko_c = parse_iso_dt(cand.get("kickoff_at") or cd_c.get("kickoff_at"))
+            if ko_m and ko_c:
+                if abs((ko_c - ko_m).total_seconds()) <= 12 * 3600:
+                    mc = cand
+                    break
+            else:
+                mc = cand
+                break
+
         ent = build_night_game_entry(m, mc)
         if ent:
+            mins_to_ko: Optional[int] = None
+            if ko_m is not None:
+                diff_m = int(round((ko_m - now_utc_eval).total_seconds() / 60.0))
+                if diff_m > 0:
+                    mins_to_ko = diff_m
+            ent["mins_to_ko"] = mins_to_ko
+
+            cd_eval = (mc or {}).get("card_data") if isinstance(mc, dict) else None
+            if evaluate_v281_nba is not None and isinstance(cd_eval, dict):
+                try:
+                    ent["v281"] = evaluate_v281_nba(m, bm_by_key.get(mk), cd_eval, stage_label="NIGHT")
+                except Exception as err:
+                    print(f"[WARN] v281 night eval failed for {mk}: {err}", file=sys.stderr)
             entries.append(ent)
 
     if not entries:
@@ -992,7 +1064,7 @@ def main() -> int:
         return 0
 
     images, featured = render_night_preview_album(entries, date_label=date_label)
-    caption = build_night_caption_vi(date_label, len(entries), featured, is_album=(len(images) > 1))
+    caption = build_night_caption_vi(date_label, len(entries), featured, is_album=(len(images) > 1), entries=entries)
 
     if dry_run:
         os.makedirs(args.out_dir, exist_ok=True)
