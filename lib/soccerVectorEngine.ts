@@ -703,7 +703,11 @@ export function buildVenueReplaySummary(
 }
 
 // ============================================================================
-// v3: 4x4 NBA/NFL-STYLE SOCCER BOOK MAP + HIDDEN-SOURCE MARKET-WEIGHTED BLEND
+// v3.1: 4x4 NBA/NFL-STYLE SOCCER BOOK MAP + HIDDEN-SOURCE MARKET-WEIGHTED BLEND
+// Fixes:
+//   1. Axis-pure top/bottom banners (eliminates cross-axis Simpson's paradox & fake data on missing axis)
+//   2. Exact 4-column O/U alignment at 1.5..4.5 (including 3.0 & 3.25)
+//   3. Realistic exact-score tie-breaking (drops 0-6/1-5 outliers when normal scores tie)
 // ============================================================================
 
 export type SoccerSourceName = 'Betfair' | 'Polymarket' | 'Kalshi';
@@ -751,8 +755,12 @@ export interface BlendedSoccerBookMap {
   totalDisplayStakeUsd: number;
   sideDisplayStakeUsd: number;
   totalGoalsDisplayStakeUsd: number;
-  /** Lưới 10x10 Taker P/L đã trộn chuẩn hóa (Chị cái = -1 * takerPl) */
+  /** Lưới 10x10 Taker P/L tổng hợp (Chấp + Tổng) cho Ma trận 4x4 & Kèo tỷ số */
   plGrid10: ScoreGrid10;
+  /** Lưới 10x10 Taker P/L thuần trục Chấp (1X2/AH/DNB) cho thanh đáy Chấp */
+  sidePlGrid10: ScoreGrid10;
+  /** Lưới 10x10 Taker P/L thuần trục Tổng bàn (O/U/BTTS) cho thanh đỉnh Tổng */
+  totalPlGrid10: ScoreGrid10;
   /** Thanh lực ẩn nguồn cho Mục 2 (0..100, trái = Chủ / Tài, phải = Khách / Xỉu) */
   flowBars: {
     sideHomePct: number;
@@ -761,7 +769,7 @@ export interface BlendedSoccerBookMap {
     consensusCode: 'ALIGNED' | 'MIXED' | 'SINGLE';
     consensusLabelVi: string;
   };
-  /** 3 tỷ số Chị cái thích nhất & sợ nhất (đã lọc ngầm bỏ tỷ số ảo < 2.5%) */
+  /** 3 tỷ số Chị cái thích nhất & sợ nhất (đã lọc ngầm bỏ tỷ số ảo & ưu tiên tỷ số thực tế) */
   top3HouseBest: ExactScoreScenario[];
   top3HousePain: ExactScoreScenario[];
   actualHousePl: number | null;
@@ -800,6 +808,7 @@ export interface SoccerGrid4x4Projection {
   ahHome: number;
   ouLine: number;
   topBanner: {
+    hasData: boolean;
     underLabel: string;
     underHousePl: number;
     overLabel: string;
@@ -808,6 +817,7 @@ export interface SoccerGrid4x4Projection {
     houseFavTotalText: string;
   };
   bottomBanner: {
+    hasData: boolean;
     homeLabel: string;
     homeHousePl: number;
     awayLabel: string;
@@ -867,11 +877,34 @@ function clampPct(v: number): number {
   return Math.max(5, Math.min(95, Math.round(v)));
 }
 
+function pickTop3ExactScores(allScores: ExactScoreScenario[], bestForHouse: boolean): ExactScoreScenario[] {
+  // Ưu tiên tỷ số bóng đá thực tế (<= 4 bàn mỗi đội, XS ngầm >= 2%) để loại bỏ 0-6, 1-5 ảo
+  const tier1 = allScores.filter((s) => s.homeGoals <= 4 && s.awayGoals <= 4 && s.probPct >= 2.0);
+  const tier2 = allScores.filter((s) => s.homeGoals <= 5 && s.awayGoals <= 5 && s.probPct >= 1.2);
+  const pool = tier1.length >= 6 ? tier1 : tier2.length >= 6 ? tier2 : allScores.filter((s) => s.probPct >= 0.8);
+  if (pool.length === 0) return [];
+
+  const maxAbs = Math.max(1, ...pool.map((s) => Math.abs(s.housePl)));
+  // Gom các tỷ số gần bằng tiền nhau (chênh <= 3% hoặc <= $500) vào cùng bậc rồi ưu tiên tỷ số dễ xảy ra nhất
+  const step = Math.max(500, Math.round(maxAbs * 0.03));
+
+  return pool
+    .slice()
+    .sort((a, b) => {
+      const ba = Math.round(a.housePl / step);
+      const bb = Math.round(b.housePl / step);
+      if (ba !== bb) return bestForHouse ? bb - ba : ba - bb;
+      if (b.probPct !== a.probPct) return b.probPct - a.probPct;
+      return bestForHouse ? b.housePl - a.housePl : a.housePl - b.housePl;
+    })
+    .slice(0, 3);
+}
+
 /**
  * Trộn chuẩn hóa đa nguồn theo từng trục (ẩn hoàn toàn tên sàn với VIP):
  * - Nguồn thiếu dữ liệu trục nào (vd 1X2 = 0%) tự động có trọng số 0% ở trục đó.
  * - Nguồn có cảnh báo 1 ví > 30% tự giảm nửa trọng số (0.5x).
- * - Hỗ trợ Admin tinh chỉnh trọng số riêng theo từng thị trường (Chấp/1X2 vs O/U).
+ * - Tách bạch sidePlGrid10 & totalPlGrid10 để chống nhiễu chéo trục ở thanh Đỉnh/Đáy.
  */
 export function blendSoccerVenues(
   venues: VenueReplaySummary[],
@@ -891,6 +924,8 @@ export function blendSoccerVenues(
       sideDisplayStakeUsd: 0,
       totalGoalsDisplayStakeUsd: 0,
       plGrid10: emptyGrid,
+      sidePlGrid10: zeroGrid10(),
+      totalPlGrid10: zeroGrid10(),
       flowBars: {
         sideHomePct: 50,
         totalOverPct: 50,
@@ -984,8 +1019,8 @@ export function blendSoccerVenues(
       }
       const sVal = sideUnit * sideDisplayStakeUsd;
       const tVal = totUnit * totalGoalsDisplayStakeUsd;
-      blendedSideGrid[h][a] = sVal;
-      blendedTotGrid[h][a] = tVal;
+      blendedSideGrid[h][a] = Math.round(sVal);
+      blendedTotGrid[h][a] = Math.round(tVal);
       blendedGrid[h][a] = Math.round(sVal + tVal);
     }
   }
@@ -1060,11 +1095,8 @@ export function blendSoccerVenues(
     }
   }
 
-  const realistic = allScores.filter((s) => s.probPct >= 2.5);
-  const pool = realistic.length >= 6 ? realistic : allScores.filter((s) => s.probPct >= 1.2);
-  const top3HouseBest = pool.slice().sort((a, b) => b.housePl - a.housePl).slice(0, 3);
-  const top3HousePain = pool.slice().sort((a, b) => a.housePl - b.housePl).slice(0, 3);
-
+  const top3HouseBest = pickTop3ExactScores(allScores, true);
+  const top3HousePain = pickTop3ExactScores(allScores, false);
   const actualHousePl = actualScore !== null ? -blendedGrid[ahAct][aaAct] : null;
 
   const contributions: SoccerVenueContribution[] = perVenue.map((x) => ({
@@ -1087,6 +1119,8 @@ export function blendSoccerVenues(
     sideDisplayStakeUsd,
     totalGoalsDisplayStakeUsd,
     plGrid10: blendedGrid,
+    sidePlGrid10: blendedSideGrid,
+    totalPlGrid10: blendedTotGrid,
     flowBars: {
       sideHomePct,
       totalOverPct,
@@ -1103,7 +1137,10 @@ export function blendSoccerVenues(
 }
 
 /**
- * Chiếu lưới 10x10 thành Ma trận 4x4 chuẩn NBA/NFL (sạch, không hiện xác suất, không hiện $0 ở ô bất khả thi).
+ * Chiếu lưới 10x10 thành Ma trận 4x4 chuẩn NBA/NFL:
+ * - Ma trận 4x4 ở giữa dùng lưới tổng (Chấp + Tổng).
+ * - Thanh Đỉnh (Tổng bàn) & Thanh Đáy (Kèo chấp) tính THUẦN trên từng trục riêng để chống Nghịch lý Simpson.
+ * - 4 cột tổng bàn căn thẳng hàng 100% với thanh Đỉnh ở mọi mốc O/U (1.5 -> 4.5).
  */
 export function projectSoccerGrid4x4(
   plGrid10: ScoreGrid10,
@@ -1113,10 +1150,16 @@ export function projectSoccerGrid4x4(
   ahHome: number,
   ouLine: number,
   actualScore: { home: number; away: number } | null,
-  flowHint?: { sideHomePct: number; totalOverPct: number; hasSideCoverage: boolean; hasTotalCoverage: boolean }
+  flowHint?: { sideHomePct: number; totalOverPct: number; hasSideCoverage: boolean; hasTotalCoverage: boolean },
+  axisGrids?: { sidePlGrid10?: ScoreGrid10; totalPlGrid10?: ScoreGrid10 }
 ): SoccerGrid4x4Projection {
   const ahAct = actualScore ? Math.min(9, Math.max(0, actualScore.home)) : -1;
   const aaAct = actualScore ? Math.min(9, Math.max(0, actualScore.away)) : -1;
+
+  const hasSideData = flowHint ? flowHint.hasSideCoverage : true;
+  const hasTotalData = flowHint ? flowHint.hasTotalCoverage : true;
+  const sideGridForBanner = axisGrids?.sidePlGrid10 ?? plGrid10;
+  const totalGridForBanner = axisGrids?.totalPlGrid10 ?? plGrid10;
 
   let ahHW = 0, ahHPl = 0, ahAW = 0, ahAPl = 0;
   let ouUW = 0, ouUPl = 0, ouOW = 0, ouOPl = 0;
@@ -1124,27 +1167,31 @@ export function projectSoccerGrid4x4(
   for (let h = 0; h < 10; h++) {
     for (let a = 0; a < 10; a++) {
       const p = probGrid10[h]?.[a] ?? 0;
-      const housePl = -(plGrid10[h]?.[a] ?? 0);
-      const wAhH = ahHomeReturn(h, a, ahHome);
-      const wAhA = 1 - wAhH;
-      ahHW += p * wAhH;
-      ahHPl += p * wAhH * housePl;
-      ahAW += p * wAhA;
-      ahAPl += p * wAhA * housePl;
-
-      const wOv = ouOverReturn(h, a, ouLine);
-      const wUn = 1 - wOv;
-      ouOW += p * wOv;
-      ouOPl += p * wOv * housePl;
-      ouUW += p * wUn;
-      ouUPl += p * wUn * housePl;
+      if (hasSideData) {
+        const sideHousePl = -(sideGridForBanner[h]?.[a] ?? 0);
+        const wAhH = ahHomeReturn(h, a, ahHome);
+        const wAhA = 1 - wAhH;
+        ahHW += p * wAhH;
+        ahHPl += p * wAhH * sideHousePl;
+        ahAW += p * wAhA;
+        ahAPl += p * wAhA * sideHousePl;
+      }
+      if (hasTotalData) {
+        const totHousePl = -(totalGridForBanner[h]?.[a] ?? 0);
+        const wOv = ouOverReturn(h, a, ouLine);
+        const wUn = 1 - wOv;
+        ouOW += p * wOv;
+        ouOPl += p * wOv * totHousePl;
+        ouUW += p * wUn;
+        ouUPl += p * wUn * totHousePl;
+      }
     }
   }
 
-  const homeHousePl = ahHW > 0 ? Math.round(ahHPl / ahHW) : 0;
-  const awayHousePl = ahAW > 0 ? Math.round(ahAPl / ahAW) : 0;
-  const underHousePl = ouUW > 0 ? Math.round(ouUPl / ouUW) : 0;
-  const overHousePl = ouOW > 0 ? Math.round(ouOPl / ouOW) : 0;
+  const homeHousePl = hasSideData && ahHW > 0 ? Math.round(ahHPl / ahHW) : 0;
+  const awayHousePl = hasSideData && ahAW > 0 ? Math.round(ahAPl / ahAW) : 0;
+  const underHousePl = hasTotalData && ouUW > 0 ? Math.round(ouUPl / ouUW) : 0;
+  const overHousePl = hasTotalData && ouOW > 0 ? Math.round(ouOPl / ouOW) : 0;
 
   type RowDef = { id: string; line1: string; line2: string | null; test: (h: number, a: number) => boolean };
   let rowDefs: RowDef[];
@@ -1178,21 +1225,38 @@ export function projectSoccerGrid4x4(
     ];
   }
 
+  // 4 cột tổng bàn căn thẳng 100% với đường chia đôi của thanh Đỉnh (2 cột trái = Xỉu, 2 cột phải = Tài)
   type ColDef = { id: string; label: string; test: (h: number, a: number) => boolean };
-  const colDefs: ColDef[] =
-    ouLine >= 3.5
-      ? [
-          { id: 'G_02', label: '≤2 bàn', test: (h, a) => h + a <= 2 },
-          { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
-          { id: 'G_4', label: '4 bàn', test: (h, a) => h + a === 4 },
-          { id: 'G_5P', label: '5+ bàn', test: (h, a) => h + a >= 5 },
-        ]
-      : [
-          { id: 'G_01', label: '0–1 bàn', test: (h, a) => h + a <= 1 },
-          { id: 'G_2', label: '2 bàn', test: (h, a) => h + a === 2 },
-          { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
-          { id: 'G_4P', label: '4+ bàn', test: (h, a) => h + a >= 4 },
-        ];
+  let colDefs: ColDef[];
+  if (ouLine <= 1.75) {
+    colDefs = [
+      { id: 'G_0', label: '0 bàn', test: (h, a) => h + a === 0 },
+      { id: 'G_1', label: '1 bàn', test: (h, a) => h + a === 1 },
+      { id: 'G_2', label: '2 bàn', test: (h, a) => h + a === 2 },
+      { id: 'G_3P', label: '3+ bàn', test: (h, a) => h + a >= 3 },
+    ];
+  } else if (ouLine < 3.0) {
+    colDefs = [
+      { id: 'G_01', label: '0–1 bàn', test: (h, a) => h + a <= 1 },
+      { id: 'G_2', label: '2 bàn', test: (h, a) => h + a === 2 },
+      { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
+      { id: 'G_4P', label: '4+ bàn', test: (h, a) => h + a >= 4 },
+    ];
+  } else if (ouLine < 4.0) {
+    colDefs = [
+      { id: 'G_02', label: '≤2 bàn', test: (h, a) => h + a <= 2 },
+      { id: 'G_3', label: '3 bàn', test: (h, a) => h + a === 3 },
+      { id: 'G_4', label: '4 bàn', test: (h, a) => h + a === 4 },
+      { id: 'G_5P', label: '5+ bàn', test: (h, a) => h + a >= 5 },
+    ];
+  } else {
+    colDefs = [
+      { id: 'G_03', label: '≤3 bàn', test: (h, a) => h + a <= 3 },
+      { id: 'G_4', label: '4 bàn', test: (h, a) => h + a === 4 },
+      { id: 'G_5', label: '5 bàn', test: (h, a) => h + a === 5 },
+      { id: 'G_6P', label: '6+ bàn', test: (h, a) => h + a >= 6 },
+    ];
+  }
 
   const rows: SoccerGrid4x4RowSpec[] = rowDefs.map((r) => ({
     id: r.id,
@@ -1273,32 +1337,46 @@ export function projectSoccerGrid4x4(
   const overLabel = `Nếu tổng ≥ ${overMinGoals} bàn (Tài ${ouLine})`;
 
   const houseFavTotalSide: 'UNDER' | 'OVER' | 'EVEN' =
-    Math.abs(underHousePl - overHousePl) < 50 ? 'EVEN' : underHousePl >= overHousePl ? 'UNDER' : 'OVER';
-  const houseFavTotalText =
-    houseFavTotalSide === 'UNDER'
-      ? `Xỉu ${ouLine} (≤ ${underMaxGoals} bàn)`
-      : houseFavTotalSide === 'OVER'
-      ? `Tài ${ouLine} (≥ ${overMinGoals} bàn)`
-      : 'Cân bằng';
+    !hasTotalData || Math.abs(underHousePl - overHousePl) < 50
+      ? 'EVEN'
+      : underHousePl >= overHousePl
+      ? 'UNDER'
+      : 'OVER';
+  const houseFavTotalText = !hasTotalData
+    ? 'Chưa đủ dữ liệu Tổng'
+    : houseFavTotalSide === 'UNDER'
+    ? `Xỉu ${ouLine} (≤ ${underMaxGoals} bàn)`
+    : houseFavTotalSide === 'OVER'
+    ? `Tài ${ouLine} (≥ ${overMinGoals} bàn)`
+    : 'Cân bằng';
 
   const homeLabel = `${homeTeam} ${fmtAhLine(ahHome)}`;
   const awayLabel = `${awayTeam} ${fmtAhLine(-ahHome)}`;
   const houseFavAhSide: 'HOME' | 'AWAY' | 'EVEN' =
-    Math.abs(homeHousePl - awayHousePl) < 50 ? 'EVEN' : homeHousePl >= awayHousePl ? 'HOME' : 'AWAY';
-  const houseFavAhText =
-    houseFavAhSide === 'HOME' ? homeLabel : houseFavAhSide === 'AWAY' ? awayLabel : 'Cân bằng';
+    !hasSideData || Math.abs(homeHousePl - awayHousePl) < 50
+      ? 'EVEN'
+      : homeHousePl >= awayHousePl
+      ? 'HOME'
+      : 'AWAY';
+  const houseFavAhText = !hasSideData
+    ? 'Chưa đủ dữ liệu Chấp'
+    : houseFavAhSide === 'HOME'
+    ? homeLabel
+    : houseFavAhSide === 'AWAY'
+    ? awayLabel
+    : 'Cân bằng';
 
-  const sideHomePct = flowHint?.hasSideCoverage ? flowHint.sideHomePct : 50;
-  const totalOverPct = flowHint?.hasTotalCoverage ? flowHint.totalOverPct : 50;
+  const sideHomePct = hasSideData && flowHint ? flowHint.sideHomePct : 50;
+  const totalOverPct = hasTotalData && flowHint ? flowHint.totalOverPct : 50;
 
   let playerAhText = 'Chưa rõ hướng';
   let playerAhBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
   let playerAhSide: 'HOME' | 'AWAY' | null = null;
-  if (flowHint?.hasSideCoverage && sideHomePct >= 58) {
+  if (hasSideData && sideHomePct >= 58) {
     playerAhText = homeLabel;
     playerAhSide = 'HOME';
     if (sideHomePct >= 63) playerAhBadge = 'TIEN_DAY_KEO';
-  } else if (flowHint?.hasSideCoverage && sideHomePct <= 42) {
+  } else if (hasSideData && sideHomePct <= 42) {
     playerAhText = awayLabel;
     playerAhSide = 'AWAY';
     if (sideHomePct <= 37) playerAhBadge = 'TIEN_DAY_KEO';
@@ -1306,16 +1384,16 @@ export function projectSoccerGrid4x4(
 
   let playerTotText = 'Chưa rõ hướng';
   let playerTotBadge: 'TIEN_DAY_KEO' | 'NONE' = 'NONE';
-  if (flowHint?.hasTotalCoverage && totalOverPct >= 58) {
+  if (hasTotalData && totalOverPct >= 58) {
     playerTotText = `Tài ${ouLine}`;
     if (totalOverPct >= 63) playerTotBadge = 'TIEN_DAY_KEO';
-  } else if (flowHint?.hasTotalCoverage && totalOverPct <= 42) {
+  } else if (hasTotalData && totalOverPct <= 42) {
     playerTotText = `Xỉu ${ouLine}`;
     if (totalOverPct <= 37) playerTotBadge = 'TIEN_DAY_KEO';
   }
 
   let houseAhBadge: 'LOI_THE' | 'CHIU_RUI_RO' | 'NONE' = 'NONE';
-  if (houseFavAhSide !== 'EVEN' && playerAhBadge === 'TIEN_DAY_KEO' && playerAhSide !== null) {
+  if (hasSideData && houseFavAhSide !== 'EVEN' && playerAhBadge === 'TIEN_DAY_KEO' && playerAhSide !== null) {
     houseAhBadge = houseFavAhSide === playerAhSide ? 'LOI_THE' : 'CHIU_RUI_RO';
   }
 
@@ -1323,6 +1401,7 @@ export function projectSoccerGrid4x4(
     ahHome,
     ouLine,
     topBanner: {
+      hasData: hasTotalData,
       underLabel,
       underHousePl,
       overLabel,
@@ -1331,6 +1410,7 @@ export function projectSoccerGrid4x4(
       houseFavTotalText,
     },
     bottomBanner: {
+      hasData: hasSideData,
       homeLabel,
       homeHousePl,
       awayLabel,
@@ -1339,9 +1419,9 @@ export function projectSoccerGrid4x4(
       houseFavAhText,
     },
     headerBoxes: {
-      houseAhText: flowHint?.hasSideCoverage === false ? 'Chưa đủ dữ liệu Chấp' : houseFavAhText,
-      houseAhBadge: flowHint?.hasSideCoverage === false ? 'NONE' : houseAhBadge,
-      houseTotText: flowHint?.hasTotalCoverage === false ? 'Chưa đủ dữ liệu Tổng' : houseFavTotalText,
+      houseAhText: houseFavAhText,
+      houseAhBadge,
+      houseTotText: houseFavTotalText,
       playerAhText,
       playerAhBadge,
       playerTotText,
