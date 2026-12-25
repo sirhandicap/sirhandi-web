@@ -265,6 +265,83 @@ def record_model_dispatch(
     if r.status_code not in (200, 201, 204):
         print(f"[WARN] record_model_dispatch failed ({r.status_code}): {r.text[:180]}", file=sys.stderr)
 
+def _extract_line_from_pick_text(pick_text: str) -> Optional[float]:
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*$", str(pick_text or "").strip())
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def record_v281_picks_to_history(
+    supa_url: str,
+    secret_key: str,
+    match_key: str,
+    home_team: str,
+    away_team: str,
+    kickoff_at: Optional[str],
+    v281_verdict: Optional[Dict[str, Any]],
+    stage_label: str = "T-20",
+) -> int:
+    """
+    Tự động ghi các lựa chọn chốt ở mốc T-20 (v2.8.1) vào bảng `public.pick_history`.
+    - Quy ước vốn: CAO = 1.5u, THAP = 0.5u, Odds mặc định = 1.90.
+    - Upsert theo `pick_key` để tuyệt đối không ghi trùng nếu chạy lại.
+    """
+    if str(stage_label or "").upper().strip() != "T-20":
+        return 0
+    if not isinstance(v281_verdict, dict) or not v281_verdict.get("valid"):
+        return 0
+
+    ko_dt = _parse_iso_utc(kickoff_at)
+    slate_vn = (ko_dt.astimezone(VN_TZ) if ko_dt else datetime.now(VN_TZ)).strftime("%Y-%m-%d")
+    home_u = str(home_team or "").strip().upper()
+    away_u = str(away_team or "").strip().upper()
+
+    rows_to_upsert: List[Dict[str, Any]] = []
+    for market_key, v_key in (("SPREAD", "spread"), ("TOTAL", "total")):
+        item = v281_verdict.get(v_key) or {}
+        if item.get("action") != "PICK" or not item.get("pick_text"):
+            continue
+        tier = "CAO" if str(item.get("tier") or "").upper() == "CAO" else "THAP"
+        units = 1.0 if tier == "CAO" else 0.5
+        pick_text = str(item["pick_text"]).strip()
+        rows_to_upsert.append(
+            {
+                "pick_key": f"{match_key}__{market_key}",
+                "match_key": match_key,
+                "sport": "NBA",
+                "slate_date": slate_vn,
+                "kickoff_at": kickoff_at or datetime.now(timezone.utc).isoformat(),
+                "home_team": home_u,
+                "away_team": away_u,
+                "market": market_key,
+                "pick_side": str(item.get("side") or "").upper() or None,
+                "line": _extract_line_from_pick_text(pick_text),
+                "pick_text": pick_text,
+                "tier": tier,
+                "units": units,
+                "odds": 1.9,
+                "stage": "T-20",
+                "status": "PENDING",
+                "pnl_units": 0.0,
+                "source": "AUTO_V281",
+                "is_public": False,
+            }
+        )
+
+    if not rows_to_upsert:
+        return 0
+
+    base = supa_url.rstrip("/") + "/rest/v1/pick_history"
+    headers = {**_supa_headers(secret_key), "Prefer": "resolution=merge-duplicates,return=minimal"}
+    r = requests.post(base, headers=headers, params={"on_conflict": "pick_key"}, json=rows_to_upsert, timeout=15)
+    if r.status_code not in (200, 201, 204):
+        print(f"[WARN] record_v281_picks_to_history failed ({r.status_code}): {r.text[:180]}", file=sys.stderr)
+        return 0
+    return len(rows_to_upsert)
 
 def dispatch_single_model_card(
     supa_url: str,
@@ -386,6 +463,18 @@ def dispatch_single_model_card(
             message_id=msg_id,
             kickoff_at=eff_kickoff,
         )
+        logged_n = record_v281_picks_to_history(
+            supa_url=supa_url,
+            secret_key=supa_secret,
+            match_key=match_key,
+            home_team=home_team,
+            away_team=away_team,
+            kickoff_at=eff_kickoff,
+            v281_verdict=v281_verdict,
+            stage_label=stage_label,
+        )
+        if logged_n:
+            print(f"[HISTORY] Auto-logged {logged_n} T-20 pick(s) for {match_key}")
 
     if tg_archive_chat_id and tg_archive_chat_id != tg_chat_id:
         time.sleep(0.4)
