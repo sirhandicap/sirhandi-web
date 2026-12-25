@@ -335,6 +335,19 @@ export function BookMapDetail({
     : tr(lang, 'snapPreLive');
 
   if (bookMap.is_locked) {
+    const tgLabel =
+      lang === 'en'
+        ? 'Contact Admin on Telegram'
+        : lang === 'zh'
+        ? '通过 Telegram 联系管理员'
+        : 'Liên hệ Quản trị viên qua Telegram';
+    const tgHint =
+      lang === 'en'
+        ? 'Need VIP access or account activation? Message Admin directly on Telegram.'
+        : lang === 'zh'
+        ? '如需开通 VIP 权限或激活账号，请通过 Telegram 直接联系管理员。'
+        : 'Chưa có tài khoản VIP hoặc cần kích hoạt? Nhắn trực tiếp cho quản trị viên qua Telegram.';
+
     return (
       <div className="rounded-2xl border border-gold/35 bg-panel/95 p-6 text-center shadow-xl">
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-gold/40 bg-gold/10">
@@ -349,16 +362,30 @@ export function BookMapDetail({
         <p className="mx-auto mt-1.5 max-w-lg text-sm leading-relaxed text-slate-400">
           {tr(lang, 'lockedBmDesc')}
         </p>
-        {!isLoggedIn && (
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          {!isLoggedIn && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="inline-flex items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-goldSoft"
+            >
+              <Lock className="h-4 w-4" />
+              {tr(lang, 'authLoginBtn')}
+            </button>
+          )}
+          <a
+            href="https://t.me/sir_nba?direct"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-5 py-2.5 text-sm font-bold text-sky-200 transition hover:bg-sky-500/25 hover:text-white"
           >
-            <Lock className="h-4 w-4" />
-            {tr(lang, 'authLoginBtn')}
-          </button>
-        )}
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+              <path d="M21.944 2.112a1.25 1.25 0 0 0-1.318-.18L2.27 9.618a1.25 1.25 0 0 0 .06 2.33l4.64 1.547 1.79 5.51a1.25 1.25 0 0 0 2.044.52l2.63-2.5 4.49 3.31a1.25 1.25 0 0 0 1.97-.74l3.01-16.17a1.25 1.25 0 0 0-.96-1.313ZM8.95 13.09l9.28-6.41-7.43 7.77-.31 3.04-1.54-4.4Z" />
+            </svg>
+            {tgLabel}
+          </a>
+        </div>
+        <p className="mx-auto mt-3 max-w-md text-xs text-slate-400">{tgHint}</p>
       </div>
     );
   }
