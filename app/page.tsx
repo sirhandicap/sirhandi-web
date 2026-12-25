@@ -445,6 +445,7 @@ function sanitizeVipForCustomer(
     spd_money_home: rawVip.spd_money_home ?? null,
     tot_bets_over: rawVip.tot_bets_over ?? null,
     tot_money_over: rawVip.tot_money_over ?? null,
+    nfl_t90: rawVip.nfl_t90 ?? null,
   };
 }
 
