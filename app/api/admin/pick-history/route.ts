@@ -389,7 +389,7 @@ export async function POST(req: NextRequest) {
       body.units !== undefined && body.units !== null && body.units !== ''
         ? Number(body.units)
         : tier === 'CAO'
-        ? 1.5
+        ? 1.0
         : 0.5;
     const odds =
       body.odds !== undefined && body.odds !== null && body.odds !== '' ? Number(body.odds) : 1.9;
