@@ -272,21 +272,22 @@ def evaluate_v281_nba(
     close_sp = ctx["close_sp"]
     open_sp = ctx["open_sp"]
 
-if close_sp is not None:
-       m_sp_line = parse_line_num(card_data.get("market_spread_home"))
-       m_sp_side = str(card_data.get("spread_lean_side") or "").upper()
-       m_sp_prob = parse_line_num(card_data.get("spread_cover_prob"))
-       margin_home = parse_line_num(card_data.get("margin_home"))
-       line_diff = abs(close_sp - m_sp_line) if m_sp_line is not None else 0.0
+    if close_sp is not None:
+        m_sp_line = parse_line_num(card_data.get("market_spread_home"))
+        m_sp_side = str(card_data.get("spread_lean_side") or "").upper()
+        m_sp_prob = parse_line_num(card_data.get("spread_cover_prob"))
 
-      if margin_home is not None:
-          p_home = _PHI((margin_home + close_sp) / 13.78) * 100.0
-          eval_side = "HOME" if p_home >= 50.0 else "AWAY"
-          p_thuc = round(p_home if eval_side == "HOME" else (100.0 - p_home), 2)
-          # Kiểm tra khóa lật kèo nếu hướng đã đảo ngược so với mốc lúc chạy Sim (lệch >= 3đ)
-          if m_sp_side in ("HOME", "AWAY") and m_sp_side != eval_side and line_diff >= 3.0:
-              p_thuc = round(100.0 - p_thuc, 2)
-              eval_side = m_sp_side
+        margin_home = parse_line_num(card_data.get("margin_home"))
+        line_diff = abs(close_sp - m_sp_line) if m_sp_line is not None else 0.0
+
+        if margin_home is not None:
+            p_home = _PHI((margin_home + close_sp) / 13.78) * 100.0
+            eval_side = "HOME" if p_home >= 50.0 else "AWAY"
+            p_thuc = round(p_home if eval_side == "HOME" else (100.0 - p_home), 2)
+            # Kiểm tra khóa lật kèo nếu hướng đã đảo ngược so với mốc lúc chạy Sim (lệch >= 3đ)
+            if m_sp_side in ("HOME", "AWAY") and m_sp_side != eval_side and line_diff >= 3.0:
+                p_thuc = round(100.0 - p_thuc, 2)
+                eval_side = m_sp_side
         elif m_sp_line is not None and m_sp_side in ("HOME", "AWAY") and m_sp_prob is not None:
             delta_fav = (close_sp - m_sp_line) if m_sp_side == "HOME" else (m_sp_line - close_sp)
             p_thuc = round(m_sp_prob + 3.0 * delta_fav, 2)
@@ -364,7 +365,13 @@ if close_sp is not None:
                 reason = "A1_khoa_lat_keo"
             elif bright_opp and not chiu_rui_ro:
                 reason = "A2_bright_opp"
-  
+            elif (
+                move_to_side is not None
+                and move_to_side <= -4.0
+                and ev_side is not None
+                and ev_side < 0
+            ):
+                reason = "A6_falling_knife_vs_house"
             else:
                 a4_hit = bool(ex_opp is not None and ex_opp >= 65.0)
                 if a4_hit:
@@ -396,13 +403,6 @@ if close_sp is not None:
                         if tier == "CAO" and c3a:
                             tier = "THAP"
                             reason += "+C3a_downgrade"
-                        elif (
-                            move_to_side is not None
-                            and move_to_side <= -4.0
-                            and ev_side is not None
-                            and ev_side < 0
-                        ):
-                            reason = "A6_falling_knife_vs_house"
 
             line_for_team = close_sp if eval_side == "HOME" else (-close_sp)
             team_short = home_short if eval_side == "HOME" else away_short
