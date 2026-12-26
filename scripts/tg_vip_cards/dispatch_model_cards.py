@@ -267,6 +267,7 @@ def record_model_dispatch(
     if r.status_code not in (200, 201, 204):
         print(f"[WARN] record_model_dispatch failed ({r.status_code}): {r.text[:180]}", file=sys.stderr)
 
+
 def _extract_line_from_pick_text(pick_text: str) -> Optional[float]:
     m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*$", str(pick_text or "").strip())
     if not m:
@@ -289,7 +290,7 @@ def record_v281_picks_to_history(
 ) -> int:
     """
     Tự động ghi các lựa chọn chốt ở mốc T-20 (v2.8.1) vào bảng `public.pick_history`.
-    - Quy ước vốn: CAO = 1.5u, THAP = 0.5u, Odds mặc định = 1.90.
+    - Quy ước vốn: CAO = 1.0u, THAP = 0.5u, Odds mặc định = 1.90.
     - Upsert theo `pick_key` để tuyệt đối không ghi trùng nếu chạy lại.
     """
     if str(stage_label or "").upper().strip() != "T-20":
@@ -344,6 +345,7 @@ def record_v281_picks_to_history(
         print(f"[WARN] record_v281_picks_to_history failed ({r.status_code}): {r.text[:180]}", file=sys.stderr)
         return 0
     return len(rows_to_upsert)
+
 
 def _sync_card_data_to_live_lines(
     card_data: Dict[str, Any],
@@ -400,7 +402,8 @@ def _sync_card_data_to_live_lines(
         synced["total_prob"] = round(max(0.1, min(99.9, t_prob)), 1)
 
     return synced
-  
+
+
 def dispatch_single_model_card(
     supa_url: str,
     supa_secret: str,
@@ -462,16 +465,12 @@ def dispatch_single_model_card(
         if diff_m > 0:
             mins_to_ko = diff_m
 
-    # Run deterministic v2.8.1 filter (fetch match/book_map if invoked standalone)
-    v281_verdict: Optional[Dict[str, Any]] = None
-    if evaluate_v281_nba is not None:
-        try:
-            m_obj = match
-            bm_obj = book_map
-            if m_obj is None:
-                m_obj, bm_fetched = _fetch_match_and_bookmap(supa_url, supa_secret, match_key)
-                if bm_obj is None:
-                    bm_obj = bm_fetched
+    m_obj = match
+    bm_obj = book_map
+    if m_obj is None:
+        m_obj, bm_fetched = _fetch_match_and_bookmap(supa_url, supa_secret, match_key)
+        if bm_obj is None:
+            bm_obj = bm_fetched
 
     # Run deterministic v2.8.1 filter
     v281_verdict: Optional[Dict[str, Any]] = None
@@ -491,14 +490,6 @@ def dispatch_single_model_card(
     png_bytes = render_model_card_vi(render_card, stage_label=stage_label)
     caption = build_model_caption_vi(
         render_card,
-        stage_label=stage_label,
-        v281_verdict=v281_verdict,
-        mins_to_ko=mins_to_ko,
-    )
-
-    png_bytes = render_model_card_vi(card_data, stage_label=stage_label)
-    caption = build_model_caption_vi(
-        card_data,
         stage_label=stage_label,
         v281_verdict=v281_verdict,
         mins_to_ko=mins_to_ko,
