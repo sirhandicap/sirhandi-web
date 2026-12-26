@@ -12,6 +12,7 @@ v1.2: Runs deterministic NBA v2.8.1 consensus filter (`v281_filter.py`) and plac
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import sys
@@ -33,9 +34,10 @@ import requests
 from render_model_card import build_model_caption_vi, render_model_card_vi
 
 try:
-    from v281_filter import evaluate_v281_nba
+    from v281_filter import _extract_market_context, evaluate_v281_nba
 except Exception:
     evaluate_v281_nba = None  # type: ignore[assignment]
+    _extract_market_context = None  # type: ignore[assignment]
 
 
 def _env(k: str, default: str = "") -> str:
@@ -343,6 +345,62 @@ def record_v281_picks_to_history(
         return 0
     return len(rows_to_upsert)
 
+def _sync_card_data_to_live_lines(
+    card_data: Dict[str, Any],
+    match: Optional[Dict[str, Any]],
+    book_map: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Đồng bộ kèo thị trường, điểm lợi thế & % cover trên ảnh Thẻ 2/2 theo đúng kèo live của Thẻ 1/2."""
+    if not isinstance(card_data, dict) or match is None or _extract_market_context is None:
+        return card_data
+    try:
+        ctx = _extract_market_context(match, book_map)
+    except Exception:
+        return card_data
+
+    synced = dict(card_data)
+    home_full = str(synced.get("home_full") or synced.get("home_code") or "Home")
+    away_full = str(synced.get("away_full") or synced.get("away_code") or "Away")
+
+    close_sp = ctx.get("close_sp")
+    if close_sp is not None:
+        raw_mh = synced.get("margin_home")
+        if raw_mh is None:
+            raw_mh = float(synced.get("proj_home") or 0) - float(synced.get("proj_away") or 0)
+        margin_h = float(raw_mh)
+        sp_val = round(float(close_sp), 1)
+        edge_home = margin_h + sp_val
+        p_home = 0.5 * (1.0 + math.erf((edge_home / 13.78) / math.sqrt(2.0))) * 100.0
+        if edge_home >= 0:
+            s_side, s_team, s_edge, s_prob = "HOME", home_full, edge_home, p_home
+        else:
+            s_side, s_team, s_edge, s_prob = "AWAY", away_full, abs(edge_home), 100.0 - p_home
+        synced["market_spread_home"] = sp_val
+        synced["spread_lean_side"] = s_side
+        synced["spread_lean_team"] = s_team
+        synced["spread_edge_pts"] = round(s_edge, 1)
+        synced["spread_cover_prob"] = round(max(0.1, min(99.9, s_prob)), 1)
+
+    close_tot = ctx.get("close_tot")
+    if close_tot is not None:
+        raw_mt = synced.get("model_total")
+        if raw_mt is None:
+            raw_mt = float(synced.get("proj_home") or 0) + float(synced.get("proj_away") or 0)
+        model_tot = float(raw_mt)
+        tot_val = round(float(close_tot), 1)
+        diff_ov = model_tot - tot_val
+        p_ov = 0.5 * (1.0 + math.erf((diff_ov / 18.80) / math.sqrt(2.0))) * 100.0
+        if diff_ov >= 0:
+            t_side, t_edge, t_prob = "OVER", diff_ov, p_ov
+        else:
+            t_side, t_edge, t_prob = "UNDER", abs(diff_ov), 100.0 - p_ov
+        synced["market_total"] = tot_val
+        synced["total_lean_side"] = t_side
+        synced["total_edge_pts"] = round(t_edge, 1)
+        synced["total_prob"] = round(max(0.1, min(99.9, t_prob)), 1)
+
+    return synced
+  
 def dispatch_single_model_card(
     supa_url: str,
     supa_secret: str,
@@ -414,16 +472,29 @@ def dispatch_single_model_card(
                 m_obj, bm_fetched = _fetch_match_and_bookmap(supa_url, supa_secret, match_key)
                 if bm_obj is None:
                     bm_obj = bm_fetched
-            if m_obj is not None:
-                v281_verdict = evaluate_v281_nba(
-                    m_obj,
-                    bm_obj,
-                    card_data,
-                    stage_label=stage_label,
-                    flow_direction=flow_direction,
-                )
+
+    # Run deterministic v2.8.1 filter
+    v281_verdict: Optional[Dict[str, Any]] = None
+    if evaluate_v281_nba is not None and m_obj is not None:
+        try:
+            v281_verdict = evaluate_v281_nba(
+                m_obj,
+                bm_obj,
+                card_data,
+                stage_label=stage_label,
+                flow_direction=flow_direction,
+            )
         except Exception as err:
             print(f"[WARN] v281_filter failed for {match_key}: {err}", file=sys.stderr)
+
+    render_card = _sync_card_data_to_live_lines(card_data, m_obj, bm_obj)
+    png_bytes = render_model_card_vi(render_card, stage_label=stage_label)
+    caption = build_model_caption_vi(
+        render_card,
+        stage_label=stage_label,
+        v281_verdict=v281_verdict,
+        mins_to_ko=mins_to_ko,
+    )
 
     png_bytes = render_model_card_vi(card_data, stage_label=stage_label)
     caption = build_model_caption_vi(
