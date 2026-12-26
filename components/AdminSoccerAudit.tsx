@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { buildSoccerLeagueOptions, normalizeSoccerLeague } from '@/lib/soccerLeagues';
 
 interface ClvSignal {
   market: string;
@@ -154,6 +155,7 @@ export function AdminSoccerAudit() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<FilterTab>('UPCOMING');
+  const [leagueFilter, setLeagueFilter] = useState<string>('ALL');
   const [query, setQuery] = useState('');
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -206,6 +208,11 @@ export function AdminSoccerAudit() {
     }
   };
 
+  const leagueOptions = useMemo(
+    () => buildSoccerLeagueOptions(fixtures.map((f) => f.league)),
+    [fixtures]
+  );
+
   const filtered = useMemo(() => {
     const nowMs = Date.now();
     const q = query.trim().toLowerCase();
@@ -216,13 +223,14 @@ export function AdminSoccerAudit() {
       }
       if (tab === 'GRADED' && !f.result) return false;
       if (tab === 'ANOMALY' && !f.has_anomaly) return false;
+      if (leagueFilter !== 'ALL' && normalizeSoccerLeague(f.league) !== leagueFilter) return false;
       if (q) {
         const hay = `${f.home_team} ${f.away_team} ${f.league || ''} ${f.fixture_id}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [fixtures, tab, query]);
+  }, [fixtures, tab, leagueFilter, query]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 px-3 py-4 sm:px-6">
@@ -357,14 +365,27 @@ export function AdminSoccerAudit() {
             ))}
           </div>
 
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm đội hoặc giải..."
-            className="w-full sm:w-56 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-          />
-        </div>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <select
+              value={leagueFilter}
+              onChange={(e) => setLeagueFilter(e.target.value)}
+              className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-200 focus:border-amber-400 focus:outline-none"
+            >
+              <option value="ALL">Tất cả giải ({fixtures.length})</option>
+              {leagueOptions.map((lg) => (
+                <option key={lg.key} value={lg.key}>
+                  {lg.label} ({lg.count})
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm đội hoặc giải..."
+              className="w-full sm:w-52 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
 
         {/* Fixtures List (Compact Cards — Mobile-Friendly) */}
         {loading ? (
