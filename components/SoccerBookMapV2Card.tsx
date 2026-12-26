@@ -7,6 +7,10 @@ import {
   type SoccerGrid4x4Projection,
 } from '@/lib/soccerVectorEngine';
 import { normalizeSoccerLeague } from '@/lib/soccerLeagues';
+import {
+  computeSoccerVipSynthesis,
+  type VipAxisRecommendation,
+} from '@/lib/soccerVipConclusion';
 
 export interface SoccerBookMapV2Payload {
   version?: string;
@@ -76,7 +80,8 @@ function cellBg(housePl: number, maxAbs: number): string {
   return 'bg-slate-900/60 border-slate-700/60 text-slate-300';
 }
 
-function bannerStyle(val: number): string {
+function bannerStyle(val: number, muted = false): string {
+  if (muted) return 'border-slate-700 bg-slate-900/70 text-slate-300';
   if (val > 0) return 'border-emerald-500/50 bg-emerald-950/55 text-emerald-200';
   if (val < 0) return 'border-rose-500/50 bg-rose-950/55 text-rose-200';
   return 'border-slate-700 bg-slate-900/70 text-slate-300';
@@ -127,12 +132,17 @@ function ExactScoreBox({
   homeTeam: string;
   awayTeam: string;
 }) {
-  const border = tone === 'emerald' ? 'border-emerald-500/40 bg-emerald-950/20' : 'border-rose-500/40 bg-rose-950/20';
+  const border =
+    tone === 'emerald'
+      ? 'border-emerald-500/40 bg-emerald-950/20'
+      : 'border-rose-500/40 bg-rose-950/20';
   const headCls = tone === 'emerald' ? 'text-emerald-300' : 'text-rose-300';
   const valCls = tone === 'emerald' ? 'text-emerald-300' : 'text-rose-300';
   return (
     <div className={`rounded-xl border p-3.5 space-y-2 ${border}`}>
-      <div className={`text-[11px] font-extrabold uppercase tracking-wider ${headCls}`}>{title}</div>
+      <div className={`text-[11px] font-extrabold uppercase tracking-wider ${headCls}`}>
+        {title}
+      </div>
       {items.length === 0 ? (
         <div className="text-xs text-slate-400">Chưa có kịch bản tỷ số nổi bật.</div>
       ) : (
@@ -161,6 +171,59 @@ function ExactScoreBox({
   );
 }
 
+function ConclusionTile({
+  axisTitle,
+  rec,
+}: {
+  axisTitle: string;
+  rec: VipAxisRecommendation;
+}) {
+  const boxCls =
+    rec.level === 'HIGH'
+      ? 'border-emerald-400/60 bg-emerald-950/35'
+      : rec.level === 'LOW'
+      ? 'border-amber-400/55 bg-amber-950/30'
+      : 'border-slate-800 bg-slate-900/65';
+
+  const badgeCls =
+    rec.level === 'HIGH'
+      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+      : rec.level === 'LOW'
+      ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+      : 'border-slate-700 bg-slate-800 text-slate-400';
+
+  const badgeText =
+    rec.level === 'HIGH'
+      ? '🟢 Tự tin: Cao'
+      : rec.level === 'LOW'
+      ? '🟡 Tự tin: Thấp'
+      : '⚪ Bỏ qua';
+
+  const pickCls =
+    rec.level === 'HIGH'
+      ? 'text-emerald-200'
+      : rec.level === 'LOW'
+      ? 'text-amber-200'
+      : 'text-slate-400';
+
+  return (
+    <div className={`rounded-xl border p-3.5 space-y-1.5 ${boxCls}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+          {axisTitle}
+        </span>
+        <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${badgeCls}`}>
+          {badgeText}
+        </span>
+      </div>
+      <div className={`text-base sm:text-lg font-black tracking-tight ${pickCls}`}>
+        {rec.pickLabel}
+      </div>
+      <p className="text-xs leading-relaxed text-slate-300">{rec.reasonVi}</p>
+    </div>
+  );
+}
+
 export function SoccerBookMapV2Card({
   match,
   payload,
@@ -181,6 +244,19 @@ export function SoccerBookMapV2Card({
   const worstScores = payload.topWorstScores || [];
   const hasSide = payload.hasSideCoverage !== false;
   const hasTotal = payload.hasTotalCoverage !== false;
+
+  const synthesis = computeSoccerVipSynthesis({
+    homeTeam: payload.homeTeam,
+    awayTeam: payload.awayTeam,
+    ahHome,
+    ouLine,
+    totalStakeUsd: payload.totalDisplayStakeUsd,
+    grid4,
+    flowBars: fb,
+    soccerEval: sEval,
+  });
+
+  const displayHouseTotText = synthesis.ouIsMeaningful ? hb.houseTotText : 'Cân bằng';
 
   return (
     <section className="rounded-2xl border border-gold/35 bg-[#0b1120] p-4 sm:p-5 shadow-2xl space-y-4">
@@ -218,50 +294,12 @@ export function SoccerBookMapV2Card({
         </div>
       </div>
 
-      {/* Hộp Điểm Chấm Tầng 1 (từ /admin/soccer — giữ sạch, không lộ công thức/xG) */}
-      {sEval && (
-        <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-              ĐÁNH GIÁ CHUYÊN MÔN ĐỘC LẬP (TẦNG 1)
-            </div>
-            <div className="text-xs sm:text-sm text-slate-200 flex flex-wrap items-center gap-2">
-              <span>
-                Over 2.5:{' '}
-                <strong
-                  className={
-                    sEval.o25_verdict === 'PASS'
-                      ? 'text-emerald-300'
-                      : sEval.o25_verdict === 'PASS LỎNG'
-                      ? 'text-amber-300'
-                      : 'text-slate-300'
-                  }
-                >
-                  {sEval.o25_verdict}
-                </strong>
-              </span>
-              <span className="text-slate-600">·</span>
-              <span>
-                Kèo châu Á:{' '}
-                <strong className="text-white">
-                  {sEval.fair_ah ? `${sEval.fair_ah} · ` : ''}
-                  {sEval.ah_verdict}
-                </strong>
-              </span>
-            </div>
-          </div>
-          {sEval.deep_trap && (
-            <span className="rounded-md border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200">
-              Lưu ý biên độ chấp sâu
-            </span>
-          )}
-        </div>
-      )}
-
       {/* 2 Header Boxes: PHE CHỊ CÁI vs PHE NGƯỜI CHƠI */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="rounded-xl border border-amber-500/40 bg-slate-900/80 p-3.5 space-y-2.5">
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">PHE CHỊ CÁI</div>
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+            PHE CHỊ CÁI
+          </div>
           <div className="flex items-center justify-between gap-2 text-sm">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs text-slate-400 w-10 shrink-0">Chấp</span>
@@ -280,12 +318,20 @@ export function SoccerBookMapV2Card({
           </div>
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="text-xs text-slate-400 w-10 shrink-0">Tổng</span>
-            <span className="font-bold text-slate-100 truncate">{hb.houseTotText}</span>
+            <span
+              className={`font-bold truncate ${
+                displayHouseTotText === 'Cân bằng' ? 'text-slate-400' : 'text-slate-100'
+              }`}
+            >
+              {displayHouseTotText}
+            </span>
           </div>
         </div>
 
         <div className="rounded-xl border border-sky-500/35 bg-slate-900/80 p-3.5 space-y-2.5">
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">PHE NGƯỜI CHƠI</div>
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+            PHE NGƯỜI CHƠI
+          </div>
           <div className="flex items-center justify-between gap-2 text-sm">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs text-slate-400 w-10 shrink-0">Chấp</span>
@@ -356,18 +402,36 @@ export function SoccerBookMapV2Card({
             <div className="col-span-9 grid grid-cols-2 gap-2">
               {tb.hasData ? (
                 <>
-                  <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.underHousePl)}`}>
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(
+                      tb.underHousePl,
+                      !synthesis.ouIsMeaningful
+                    )}`}
+                  >
                     <div className="text-[11px] opacity-85">{tb.underLabel}</div>
                     <div className="mt-0.5 font-mono text-sm font-black">
-                      {tb.underHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                      {fmtUsd(tb.underHousePl, true)}
+                      {!synthesis.ouIsMeaningful
+                        ? `Cân bằng (${fmtUsd(tb.underHousePl, true)})`
+                        : `${tb.underHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}${fmtUsd(
+                            tb.underHousePl,
+                            true
+                          )}`}
                     </div>
                   </div>
-                  <div className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(tb.overHousePl)}`}>
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-center ${bannerStyle(
+                      tb.overHousePl,
+                      !synthesis.ouIsMeaningful
+                    )}`}
+                  >
                     <div className="text-[11px] opacity-85">{tb.overLabel}</div>
                     <div className="mt-0.5 font-mono text-sm font-black">
-                      {tb.overHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}
-                      {fmtUsd(tb.overHousePl, true)}
+                      {!synthesis.ouIsMeaningful
+                        ? `Cân bằng (${fmtUsd(tb.overHousePl, true)})`
+                        : `${tb.overHousePl >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}${fmtUsd(
+                            tb.overHousePl,
+                            true
+                          )}`}
                     </div>
                   </div>
                 </>
@@ -398,7 +462,9 @@ export function SoccerBookMapV2Card({
             {grid4.rows.map((row, rIdx) => (
               <div key={row.id} className="grid grid-cols-12 gap-2 items-stretch">
                 <div className="col-span-3 flex flex-col justify-center pr-2 pl-1">
-                  <div className="text-xs sm:text-sm font-bold leading-tight text-slate-100">{row.line1}</div>
+                  <div className="text-xs sm:text-sm font-bold leading-tight text-slate-100">
+                    {row.line1}
+                  </div>
                   {row.line2 && <div className="text-[10px] text-slate-400 mt-0.5">{row.line2}</div>}
                 </div>
                 <div className="col-span-9 grid grid-cols-4 gap-2">
@@ -413,7 +479,8 @@ export function SoccerBookMapV2Card({
                         </div>
                       );
                     }
-                    const ring = cell.isDream || cell.isNightmare ? 'ring-1 ring-amber-300/80' : '';
+                    const ring =
+                      cell.isDream || cell.isNightmare ? 'ring-1 ring-amber-300/80' : '';
                     return (
                       <div
                         key={`${cell.rowId}-${cell.colId}`}
@@ -549,6 +616,34 @@ export function SoccerBookMapV2Card({
           </div>
         </div>
       )}
+
+      {/* 3. KẾT LUẬN & GỢI Ý HƯỚNG ĐI CHO VIP (Gọn sạch trên cùng 1 hình chụp) */}
+      <div className="rounded-xl border border-gold/45 bg-slate-950/90 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-goldSoft">
+            3. Kết luận &amp; Gợi ý hướng đi (VIP)
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            Tổng hợp chuyên môn &amp; bản đồ vị thế trước trận
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <ConclusionTile axisTitle={`Kèo chấp (${payload.homeTeam} ${fmtAhLine(ahHome)})`} rec={synthesis.ah} />
+          <ConclusionTile axisTitle={`Tổng bàn thắng (${ouLine})`} rec={synthesis.ou} />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+          <span>
+            Lưu ý: Nên kiểm tra lại đội hình ra sân chính thức (T-60) trước khi chốt phương án.
+          </span>
+          {isAdmin && sEval && (
+            <span className="font-mono text-[10px] text-slate-500">
+              Admin Tầng 1 · O2.5: {sEval.o25_verdict} · Hợp lý: {sEval.fair_ah || '—'}
+            </span>
+          )}
+        </div>
+      </div>
     </section>
   );
 }
