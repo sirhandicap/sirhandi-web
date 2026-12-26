@@ -48,6 +48,7 @@ import {
 } from '@/lib/i18n';
 import { BrandLogo } from './BrandLogo';
 import { BookMapView } from './BookMapView';
+import { buildSoccerLeagueOptions, normalizeSoccerLeague } from '@/lib/soccerLeagues';
 import { AuthModal } from './AuthModal';
 import type { PublicModelCardData } from './NbaModelCard';
 
@@ -322,6 +323,7 @@ export function MatchesDashboard({
   const [selectedBookMapKey, setSelectedBookMapKey] = useState<string | null>(null);
 
   const [sport, setSport] = useState<SportFilter>('ALL');
+  const [soccerLeague, setSoccerLeague] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<DateFilter>('UPCOMING');
   const [sortBy, setSortBy] = useState<SortBy>('KICKOFF');
   const [onlySharp, setOnlySharp] = useState(false);
@@ -368,10 +370,22 @@ export function MatchesDashboard({
     return c;
   }, [matches]);
 
+  const soccerLeagueOptions = useMemo(
+    () => buildSoccerLeagueOptions(matches.filter((m) => m.sport === 'SOCCER').map((m) => m.league)),
+    [matches]
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = matches.filter((m) => {
       if (sport !== 'ALL' && m.sport !== sport) return false;
+      if (
+        m.sport === 'SOCCER' &&
+        soccerLeague !== 'ALL' &&
+        normalizeSoccerLeague(m.league) !== soccerLeague
+      ) {
+        return false;
+      }
       if (onlySharp && m.signal_tier !== 'SHARP' && m.signal_tier !== 'GOOD') return false;
       if (onlyPublic && !m.is_public) return false;
 
@@ -421,7 +435,7 @@ export function MatchesDashboard({
       });
     }
     return list;
-  }, [matches, sport, onlySharp, onlyPublic, dateFilter, query, sortBy, todayVN, tomorrowVN, nowMs, paywallEnabled, currentUser]);
+  }, [matches, sport, soccerLeague, onlySharp, onlyPublic, dateFilter, query, sortBy, todayVN, tomorrowVN, nowMs, paywallEnabled, currentUser]);
 
   const toggleCard = (key: string) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -669,7 +683,10 @@ export function MatchesDashboard({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setSport(key)}
+                  onClick={() => {
+                    setSport(key);
+                    if (key !== 'SOCCER' && key !== 'ALL') setSoccerLeague('ALL');
+                  }}
                   className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition sm:px-3.5 sm:py-2 sm:text-sm ${
                     sport === key
                       ? 'border-gold/60 bg-gold/15 text-goldSoft shadow-sm'
@@ -680,6 +697,42 @@ export function MatchesDashboard({
                 </button>
               ))}
             </div>
+
+            {(sport === 'SOCCER' || sport === 'ALL') && soccerLeagueOptions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  ⚽ Giải đấu:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSoccerLeague('ALL')}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    soccerLeague === 'ALL'
+                      ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700 bg-obsidian/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  Tất cả giải ({counts.SOCCER})
+                </button>
+                {soccerLeagueOptions.map((lg) => (
+                  <button
+                    key={lg.key}
+                    type="button"
+                    onClick={() => {
+                      setSport('SOCCER');
+                      setSoccerLeague(lg.key);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                      soccerLeague === lg.key
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-700 bg-obsidian/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {lg.label} ({lg.count})
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
