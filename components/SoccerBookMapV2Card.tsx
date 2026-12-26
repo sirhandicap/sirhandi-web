@@ -1,43 +1,21 @@
 'use client';
 
+import { useState } from 'react';
+import { Download } from 'lucide-react';
 import type { MatchRow } from '@/lib/supabase';
-import {
-  fmtAhLine,
-  type ExactScoreScenario,
-  type SoccerGrid4x4Projection,
-} from '@/lib/soccerVectorEngine';
+import { fmtAhLine, type ExactScoreScenario } from '@/lib/soccerVectorEngine';
 import { normalizeSoccerLeague } from '@/lib/soccerLeagues';
 import {
   computeSoccerVipSynthesis,
   type VipAxisRecommendation,
 } from '@/lib/soccerVipConclusion';
+import {
+  cleanVipReasonForDisplay,
+  downloadSoccerBookMapV2Card,
+  type SoccerBookMapV2Payload,
+} from '@/lib/exportSoccerCardV2';
 
-export interface SoccerBookMapV2Payload {
-  version?: string;
-  league?: string;
-  homeTeam: string;
-  awayTeam: string;
-  kickoffIso?: string;
-  ahHome: number;
-  ouLine: number;
-  fairAhHome?: number;
-  fairOuLine?: number;
-  totalDisplayStakeUsd: number;
-  hasSideCoverage?: boolean;
-  hasTotalCoverage?: boolean;
-  grid4: SoccerGrid4x4Projection;
-  topBestScores?: ExactScoreScenario[];
-  topWorstScores?: ExactScoreScenario[];
-  flowBars?: {
-    sideHomePct: number;
-    totalOverPct: number;
-    bigMoneyHomePct: number;
-    hasSplitSources?: boolean;
-    consensusCode?: string;
-    consensusLabelVi?: string;
-  } | null;
-  publishedAt?: string;
-}
+export type { SoccerBookMapV2Payload };
 
 function fmtUsd(v: number | null | undefined, signed = false): string {
   const n = Number(v) || 0;
@@ -171,55 +149,45 @@ function ExactScoreBox({
   );
 }
 
-function ConclusionTile({
+function LeanTile({
   axisTitle,
   rec,
 }: {
   axisTitle: string;
   rec: VipAxisRecommendation;
 }) {
-  const boxCls =
-    rec.level === 'HIGH'
-      ? 'border-emerald-400/60 bg-emerald-950/35'
-      : rec.level === 'LOW'
-      ? 'border-amber-400/55 bg-amber-950/30'
-      : 'border-slate-800 bg-slate-900/65';
-
-  const badgeCls =
-    rec.level === 'HIGH'
-      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-      : rec.level === 'LOW'
-      ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-      : 'border-slate-700 bg-slate-800 text-slate-400';
-
-  const badgeText =
-    rec.level === 'HIGH'
-      ? '🟢 Tự tin: Cao'
-      : rec.level === 'LOW'
-      ? '🟡 Tự tin: Thấp'
-      : '⚪ Bỏ qua';
-
-  const pickCls =
-    rec.level === 'HIGH'
-      ? 'text-emerald-200'
-      : rec.level === 'LOW'
-      ? 'text-amber-200'
-      : 'text-slate-400';
+  const isLean = rec.level !== 'SKIP';
+  const reasonText = cleanVipReasonForDisplay(rec);
 
   return (
-    <div className={`rounded-xl border p-3.5 space-y-1.5 ${boxCls}`}>
+    <div
+      className={`rounded-xl border p-4 space-y-2 transition ${
+        isLean
+          ? 'border-emerald-400/70 bg-emerald-950/35 shadow-lg shadow-emerald-950/30'
+          : 'border-slate-800 bg-slate-900/65'
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
           {axisTitle}
         </span>
-        <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${badgeCls}`}>
-          {badgeText}
-        </span>
+        {isLean && (
+          <span className="rounded-full border border-amber-400/60 bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-200">
+            Đáng chú ý
+          </span>
+        )}
       </div>
-      <div className={`text-base sm:text-lg font-black tracking-tight ${pickCls}`}>
-        {rec.pickLabel}
-      </div>
-      <p className="text-xs leading-relaxed text-slate-300">{rec.reasonVi}</p>
+
+      {isLean ? (
+        <div className="text-lg sm:text-xl font-black tracking-tight text-emerald-200">
+          <span className="text-amber-300 font-extrabold">Nghiêng về: </span>
+          {rec.pickLabel}
+        </div>
+      ) : (
+        <div className="text-base font-bold text-slate-400">Chưa rõ hướng</div>
+      )}
+
+      <p className="text-xs leading-relaxed text-slate-300">{reasonText}</p>
     </div>
   );
 }
@@ -233,6 +201,8 @@ export function SoccerBookMapV2Card({
   payload: SoccerBookMapV2Payload;
   isAdmin?: boolean;
 }) {
+  const [exporting, setExporting] = useState(false);
+
   const { grid4, ahHome, ouLine } = payload;
   const hb = grid4.headerBoxes;
   const tb = grid4.topBanner;
@@ -257,6 +227,16 @@ export function SoccerBookMapV2Card({
   });
 
   const displayHouseTotText = synthesis.ouIsMeaningful ? hb.houseTotText : 'Cân bằng';
+
+  const handleDownloadPng = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await downloadSoccerBookMapV2Card(match, payload);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <section className="rounded-2xl border border-gold/35 bg-[#0b1120] p-4 sm:p-5 shadow-2xl space-y-4">
@@ -284,12 +264,25 @@ export function SoccerBookMapV2Card({
           </div>
         </div>
 
-        <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-3.5 py-1.5 text-right">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-            BÓNG ĐÁ · TRƯỚC TRẬN
-          </div>
-          <div className="font-mono text-base font-black text-amber-200">
-            {fmtUsd(payload.totalDisplayStakeUsd)}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadPng()}
+              disabled={exporting}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-gold/55 bg-gold/15 px-3.5 py-2.5 text-xs font-bold text-goldSoft transition hover:bg-gold/25 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {exporting ? 'Đang xuất ảnh...' : 'Tải ảnh PNG'}
+            </button>
+          )}
+          <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-3.5 py-1.5 text-right">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+              BÓNG ĐÁ · TRƯỚC TRẬN
+            </div>
+            <div className="font-mono text-base font-black text-amber-200">
+              {fmtUsd(payload.totalDisplayStakeUsd)}
+            </div>
           </div>
         </div>
       </div>
@@ -617,11 +610,11 @@ export function SoccerBookMapV2Card({
         </div>
       )}
 
-      {/* 3. KẾT LUẬN & GỢI Ý HƯỚNG ĐI CHO VIP (Gọn sạch trên cùng 1 hình chụp) */}
+      {/* 3. ĐỊNH HƯỚNG THAM KHẢO (VIP) — Bỏ phân cấp Tự tin, nổi bật "Nghiêng về: ..." */}
       <div className="rounded-xl border border-gold/45 bg-slate-950/90 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-goldSoft">
-            3. Kết luận &amp; Gợi ý hướng đi (VIP)
+            3. Định hướng tham khảo (VIP)
           </h3>
           <span className="text-[11px] text-slate-400">
             Tổng hợp chuyên môn &amp; bản đồ vị thế trước trận
@@ -629,8 +622,8 @@ export function SoccerBookMapV2Card({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <ConclusionTile axisTitle={`Kèo chấp (${payload.homeTeam} ${fmtAhLine(ahHome)})`} rec={synthesis.ah} />
-          <ConclusionTile axisTitle={`Tổng bàn thắng (${ouLine})`} rec={synthesis.ou} />
+          <LeanTile axisTitle={`Kèo chấp (${payload.homeTeam} ${fmtAhLine(ahHome)})`} rec={synthesis.ah} />
+          <LeanTile axisTitle={`Tổng bàn thắng (${ouLine})`} rec={synthesis.ou} />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
