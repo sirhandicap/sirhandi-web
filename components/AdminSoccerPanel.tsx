@@ -18,6 +18,7 @@ import type {
 } from '@/lib/soccerTypes';
 import { formatKickoffVN, formatSigned } from '@/lib/format';
 import { BrandLogo } from './BrandLogo';
+import { buildSoccerLeagueOptions, normalizeSoccerLeague } from '@/lib/soccerLeagues';
 
 interface FormState {
   h_gs: string;
@@ -77,6 +78,7 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [matches, setMatches] = useState<MatchRow[]>([]);
+  const [leagueFilter, setLeagueFilter] = useState<string>('ALL');
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [pasteBox, setPasteBox] = useState('');
@@ -148,6 +150,19 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
       setLoading(false);
     }
   };
+
+  const leagueOptions = useMemo(
+    () => buildSoccerLeagueOptions(matches.map((m) => m.league)),
+    [matches]
+  );
+
+  const filteredMatches = useMemo(
+    () =>
+      leagueFilter === 'ALL'
+        ? matches
+        : matches.filter((m) => normalizeSoccerLeague(m.league) === leagueFilter),
+    [matches, leagueFilter]
+  );
 
   const selectedMatch = useMemo(
     () => matches.find((m) => m.match_key === selectedKey) || null,
@@ -439,26 +454,40 @@ export function AdminSoccerPanel({ initialIsAdmin = false }: { initialIsAdmin?: 
             <div className="space-y-2.5 lg:col-span-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-sm font-bold text-silver">
-                  Trận sắp đá ({matches.length})
+                  Trận sắp đá ({filteredMatches.length})
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !includePast;
-                    setIncludePast(next);
-                    void fetchMatches(secret, next);
-                  }}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                    includePast
-                      ? 'border-gold/55 bg-gold/15 text-goldSoft'
-                      : 'border-slate-700 bg-panelSoft text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  {includePast ? 'Đang hiện cả trận đã đá (48h)' : 'Hiện trận đã đá'}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={leagueFilter}
+                    onChange={(e) => setLeagueFilter(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-obsidian px-2.5 py-1 text-xs font-semibold text-slate-200 focus:border-gold focus:outline-none"
+                  >
+                    <option value="ALL">Tất cả giải ({matches.length})</option>
+                    {leagueOptions.map((lg) => (
+                      <option key={lg.key} value={lg.key}>
+                        {lg.label} ({lg.count})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !includePast;
+                      setIncludePast(next);
+                      void fetchMatches(secret, next);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                      includePast
+                        ? 'border-gold/55 bg-gold/15 text-goldSoft'
+                        : 'border-slate-700 bg-panelSoft text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {includePast ? 'Đang hiện cả trận đã đá (48h)' : 'Hiện trận đã đá'}
+                  </button>
+                </div>
               </div>
               <div className="max-h-[760px] space-y-2 overflow-y-auto pr-1">
-                {matches.map((m) => {
+                {filteredMatches.map((m) => {
                   const isSel = m.match_key === selectedKey;
                   const ev = m.vip_data?.soccer_eval;
                   return (
