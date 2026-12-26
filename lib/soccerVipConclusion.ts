@@ -1,6 +1,6 @@
 // ============================================================================
 // SIR HANDICAP · TỔNG HỢP GỢI Ý HƯỚNG ĐI BÓNG ĐÁ CHO VIP (1 THẺ DUY NHẤT)
-// Kết hợp Tầng 1 (soccer_eval) + Tầng 2 (Book Map 4x4 & Nhịp tiền lớn).
+// Kết hợp Tầng 1 (soccer_eval) làm xương sống + Tầng 2 (Book Map O/U) làm bộ lọc.
 // Đầu ra hoàn toàn sạch: KHÔNG chứa xG/xGA, Delta, mã quy tắc hay tên sàn.
 // ============================================================================
 
@@ -18,7 +18,7 @@ export interface VipAxisRecommendation {
 export interface SoccerVipSynthesis {
   ah: VipAxisRecommendation;
   ou: VipAxisRecommendation;
-  /** True khi trục Tổng bàn thực sự có chênh lệch đáng kể (không bị nhiễu lẻ vài trăm USD) */
+  /** True khi trục Tổng bàn thực sự có chênh lệch đủ lớn (tránh nhiễu thanh khoản mỏng) */
   ouIsMeaningful: boolean;
   hasTier1Eval: boolean;
 }
@@ -56,11 +56,9 @@ function isRowCoveringSide(
   side: 'HOME' | 'AWAY'
 ): boolean {
   if (ahHome <= 0) {
-    // Chủ chấp (hoặc đồng banh): HOME ăn ở H_3P / H_2P / H_2 / H_1; AWAY ăn ở DRAW / A_WIN / A_ND
     if (side === 'HOME') return rowId === 'H_3P' || rowId === 'H_2P' || rowId === 'H_2' || rowId === 'H_1';
     return rowId === 'DRAW' || rowId === 'A_WIN' || rowId === 'A_ND';
   }
-  // Khách chấp: AWAY ăn ở A_3P / A_2P / A_2 / A_1; HOME ăn ở DRAW / H_WIN / H_ND
   if (side === 'AWAY') return rowId === 'A_3P' || rowId === 'A_2P' || rowId === 'A_2' || rowId === 'A_1';
   return rowId === 'DRAW' || rowId === 'H_WIN' || rowId === 'H_ND';
 }
@@ -91,14 +89,14 @@ export function computeSoccerVipSynthesis(params: {
   const hasTier1Eval = Boolean(soccerEval);
 
   // ============================================================================
-  // 1) LỌC NHIỄU TRỤC TỔNG BÀN (tránh báo Xỉu/Tài khi chênh lệch quá nhỏ so với thanh khoản)
+  // 1) LỌC NHIỄU TRỤC TỔNG BÀN (nâng sàn tối thiểu $8,000 để tránh lệch nhỏ $2K-$3K gây xung đột giả)
   // ============================================================================
   const ouDiff = Math.abs((tb.underHousePl || 0) - (tb.overHousePl || 0));
-  const ouNoiseFloor = Math.max(5000, totalStakeUsd * 0.015);
+  const ouNoiseFloor = Math.max(8000, totalStakeUsd * 0.015);
   const ouIsMeaningful = Boolean(tb.hasData && ouDiff >= ouNoiseFloor && tb.houseFavTotalSide !== 'EVEN');
 
   // ============================================================================
-  // 2) TỔNG HỢP KÈO CHẤP (AH)
+  // 2) TỔNG HỢP KÈO CHẤP (giữ nội bộ cho tương thích ngược)
   // ============================================================================
   let ahRec: VipAxisRecommendation = {
     level: 'SKIP',
@@ -115,7 +113,6 @@ export function computeSoccerVipSynthesis(params: {
     const pickLineStr = fmtAhLine(houseSide === 'HOME' ? ahHome : -ahHome);
     const pickLabel = `${pickTeam} ${pickLineStr}`;
 
-    // Kiểm tra phủ xanh lưới 4x4 (chống bẫy hàng kẹp)
     let coverValid = 0;
     let coverGreen = 0;
     let primaryRedCount = 0;
@@ -142,13 +139,11 @@ export function computeSoccerVipSynthesis(params: {
     const concentration = totalPosPl > 0 ? maxSinglePosPl / totalPosPl : 1;
     const isMiddleTrap = primaryRedCount > 0 || (concentration > 0.65 && greenRatio < 0.6);
 
-    // Nhịp tiền lớn theo phía Chị cái chọn
     const bigMoneyHome = flowBars ? flowBars.bigMoneyHomePct : 50;
     const bigMoneyForPick = houseSide === 'HOME' ? bigMoneyHome : 100 - bigMoneyHome;
     const crowdHome = flowBars ? flowBars.sideHomePct : 50;
     const crowdAgainstPick = houseSide === 'HOME' ? 100 - crowdHome : crowdHome;
 
-    // Lợi thế từ Tầng 1 (/admin/soccer) so với mốc live
     let tier1Edge: number | null = null;
     if (soccerEval) {
       if (typeof soccerEval.ah_delta === 'number') {
@@ -163,7 +158,7 @@ export function computeSoccerVipSynthesis(params: {
     }
 
     const isChiuRuiRo = hb.houseAhBadge === 'CHIU_RUI_RO';
-    const isBigMoneyOpposing = bigMoneyForPick <= 40; // >=60% ngược chiều
+    const isBigMoneyOpposing = bigMoneyForPick <= 40;
     const isTier1Opposing = tier1Edge !== null && tier1Edge <= -0.2;
     const isTier1Supporting = tier1Edge !== null && tier1Edge >= 0.1;
     const hasBrightConfirm =
@@ -171,123 +166,95 @@ export function computeSoccerVipSynthesis(params: {
       hb.playerAhBadge === 'TIEN_DAY_KEO' ||
       hb.playerAhBadge === 'KEO_NGUOC_TIEN';
 
-    if (isChiuRuiRo) {
-      ahRec = {
-        level: 'SKIP',
-        pickLabel: 'Bỏ qua',
-        reasonVi: 'Vị thế Chị cái đang chịu áp lực ngược dòng tiền lớn, tránh bắt dao rơi.',
-      };
-    } else if (isBigMoneyOpposing) {
-      ahRec = {
-        level: 'SKIP',
-        pickLabel: 'Bỏ qua',
-        reasonVi: 'Nhịp tiền lớn đang nghiêng mạnh về phía ngược lại, không đủ an toàn.',
-      };
-    } else if (isMiddleTrap) {
-      ahRec = {
-        level: 'SKIP',
-        pickLabel: 'Bỏ qua',
-        reasonVi: 'Kịch bản xanh không đồng đều giữa các cửa thắng, dễ dính bẫy khe hẹp.',
-      };
-    } else if (isTier1Opposing) {
-      ahRec = {
-        level: 'SKIP',
-        pickLabel: 'Bỏ qua',
-        reasonVi: 'Đánh giá chuyên môn và vị thế thị trường đang ngược chiều nhau.',
-      };
-    } else if (
-      hasTier1Eval &&
-      isTier1Supporting &&
-      greenRatio >= 0.7 &&
-      hasBrightConfirm &&
-      bigMoneyForPick >= 52 &&
-      totalStakeUsd >= 50000
-    ) {
-      const crowdNote =
-        crowdAgainstPick >= 58
-          ? ' và ngược hướng số đông.'
-          : '.';
-      ahRec = {
-        level: 'HIGH',
-        pickLabel,
-        reasonVi: `Chuyên môn độc lập, kịch bản Chị cái phủ xanh đồng đều và nhịp tiền lớn cùng đồng thuận${crowdNote}`,
-      };
-    } else if (
-      hasTier1Eval &&
-      greenRatio >= 0.65 &&
-      totalStakeUsd >= 25000
-    ) {
-      ahRec = {
-        level: 'LOW',
-        pickLabel,
-        reasonVi: isTier1Supporting
-          ? 'Chuyên môn và vị thế Chị cái đồng thuận, vào mức thăm dò do thanh khoản hoặc nhịp tiền chưa bứt phá.'
-          : 'Vị thế Chị cái phủ xanh tốt và chuyên môn không phản đối, phù hợp mức thăm dò nhẹ.',
-      };
-    } else if (
-      !hasTier1Eval &&
-      hb.houseAhBadge === 'LOI_THE' &&
-      greenRatio >= 0.75 &&
-      bigMoneyForPick >= 55 &&
-      totalStakeUsd >= 100000
-    ) {
-      ahRec = {
-        level: 'LOW',
-        pickLabel,
-        reasonVi: 'Kịch bản Chị cái và nhịp tiền lớn đồng thuận mạnh (đang chờ bổ sung đánh giá chuyên môn).',
-      };
+    if (!isChiuRuiRo && !isBigMoneyOpposing && !isMiddleTrap && !isTier1Opposing) {
+      if (hasTier1Eval && isTier1Supporting && greenRatio >= 0.7 && hasBrightConfirm && bigMoneyForPick >= 52 && totalStakeUsd >= 50000) {
+        ahRec = {
+          level: 'HIGH',
+          pickLabel,
+          reasonVi: `Chuyên môn độc lập, kịch bản Chị cái phủ xanh đồng đều và nhịp tiền lớn cùng đồng thuận${crowdAgainstPick >= 58 ? ' và ngược hướng số đông.' : '.'}`,
+        };
+      } else if (hasTier1Eval && greenRatio >= 0.65 && totalStakeUsd >= 25000) {
+        ahRec = {
+          level: 'LOW',
+          pickLabel,
+          reasonVi: 'Chuyên môn và vị thế Chị cái đồng thuận.',
+        };
+      }
     }
   }
 
   // ============================================================================
-  // 3) TỔNG HỢP TỔNG BÀN THẮNG (O/U)
+  // 3) TỔNG HỢP TỔNG BÀN THẮNG (O/U) — LẤY TẦNG 1 LÀM XƯƠNG SỐNG CHÍNH
   // ============================================================================
   let ouRec: VipAxisRecommendation = {
     level: 'SKIP',
     pickLabel: 'Bỏ qua',
     reasonVi: ouIsMeaningful
       ? 'Chưa có sự đồng thuận rõ giữa chuyên môn bàn thắng và vị thế thị trường.'
-      : 'Vị thế thị trường trục Tổng bàn đang cân bằng, chưa có tín hiệu nổi bật.',
+      : 'Chuyên môn chưa đạt chuẩn bàn thắng và vị thế trục Tổng đang cân bằng.',
   };
 
   const o25Verdict = soccerEval?.o25_verdict ?? null;
   const houseOuSide = ouIsMeaningful ? tb.houseFavTotalSide : 'EVEN';
+  const overPct = flowBars ? flowBars.totalOverPct : 50;
   const playerPushesOver = hb.playerTotBadge === 'TIEN_DAY_KEO' && hb.playerTotText.includes('Tài');
   const playerPushesUnder = hb.playerTotBadge === 'TIEN_DAY_KEO' && hb.playerTotText.includes('Xỉu');
 
-  if (o25Verdict === 'PASS' && ouLine <= 2.75) {
-    if (houseOuSide === 'OVER' && !playerPushesUnder) {
+  // Nếu mốc thị trường cao (>= 2.75 như 3.0 / 3.25), neo gợi ý Tài về mốc chuẩn 2.5 để khớp đúng bộ lọc Tầng 1
+  const overPickLabel = ouLine >= 2.75 ? 'Tài 2.5' : `Tài ${ouLine}`;
+  const underPickLabel = `Xỉu ${ouLine}`;
+
+  if (o25Verdict === 'PASS') {
+    if (houseOuSide === 'OVER') {
       ouRec = {
         level: 'HIGH',
-        pickLabel: `Tài ${ouLine}`,
-        reasonVi: 'Đánh giá chuyên môn đạt chuẩn bàn thắng cao và đồng thuận hoàn toàn với kịch bản Chị cái.',
+        pickLabel: overPickLabel,
+        reasonVi:
+          ouLine >= 2.75
+            ? `Đánh giá chuyên môn đạt chuẩn bàn thắng cao và đồng thuận với vị thế Chị cái (ưu tiên mốc an toàn ${overPickLabel} thay vì đuổi mốc ${ouLine}).`
+            : 'Đánh giá chuyên môn đạt chuẩn bàn thắng cao và đồng thuận hoàn toàn với vị thế Chị cái.',
       };
-    } else if (houseOuSide === 'EVEN' && !playerPushesUnder) {
+    } else if (houseOuSide === 'EVEN') {
       ouRec = {
         level: 'LOW',
-        pickLabel: `Tài ${ouLine}`,
-        reasonVi: 'Đánh giá chuyên môn đạt chuẩn bàn thắng cao; vị thế Chị cái trục Tổng đang cân bằng (không cản chiều).',
+        pickLabel: overPickLabel,
+        reasonVi:
+          ouLine >= 2.75
+            ? `Đánh giá chuyên môn đạt chuẩn bàn thắng cao; vị thế Chị cái trục Tổng đang cân bằng (ưu tiên mốc ${overPickLabel}).`
+            : 'Đánh giá chuyên môn đạt chuẩn bàn thắng cao; vị thế Chị cái trục Tổng đang cân bằng, không cản chiều.',
       };
     } else {
       ouRec = {
         level: 'SKIP',
         pickLabel: 'Bỏ qua',
-        reasonVi: 'Chuyên môn nghiêng bàn thắng nhưng vị thế Chị cái lại phòng thủ cửa Xỉu, tránh xung đột.',
+        reasonVi: 'Chuyên môn nghiêng bàn thắng nhưng vị thế Chị cái đang phòng thủ mạnh cửa Xỉu, tránh xung đột.',
       };
     }
-  } else if (o25Verdict === 'PASS LỎNG' && ouLine <= 2.75) {
+  } else if (o25Verdict === 'PASS LỎNG') {
     if (houseOuSide === 'OVER' && !playerPushesUnder) {
       ouRec = {
         level: 'LOW',
-        pickLabel: `Tài ${ouLine}`,
-        reasonVi: 'Chuyên môn ở mức cân nhắc nhẹ, có thêm hậu thuẫn từ vị thế Chị cái cửa Tài.',
+        pickLabel: overPickLabel,
+        reasonVi: 'Chuyên môn nghiêng nhẹ bàn thắng và có thêm hậu thuẫn từ vị thế Chị cái cửa Tài.',
+      };
+    } else if (houseOuSide === 'EVEN' && overPct >= 40 && !playerPushesUnder) {
+      ouRec = {
+        level: 'LOW',
+        pickLabel: overPickLabel,
+        reasonVi: 'Chuyên môn nghiêng nhẹ bàn thắng và dòng tiền trục Tổng không chống chiều.',
+      };
+    } else {
+      ouRec = {
+        level: 'SKIP',
+        pickLabel: 'Bỏ qua',
+        reasonVi: 'Chuyên môn chỉ ở mức cân nhắc nhẹ trong khi thị trường đang nghiêng về cửa Xỉu.',
       };
     }
   } else if (o25Verdict === 'SKIP') {
-    if (houseOuSide === 'UNDER' && !playerPushesOver && totalStakeUsd >= 50000) {
+    if (houseOuSide === 'UNDER' && !playerPushesOver && overPct <= 55) {
       ouRec = {
         level: 'LOW',
-        pickLabel: `Xỉu ${ouLine}`,
+        pickLabel: underPickLabel,
         reasonVi: 'Chuyên môn không ủng hộ kịch bản nhiều bàn và vị thế Chị cái đồng pha cửa Xỉu.',
       };
     } else {
@@ -297,8 +264,8 @@ export function computeSoccerVipSynthesis(params: {
         reasonVi: 'Chuyên môn chưa đạt chuẩn bàn thắng và vị thế trục Tổng đang cân bằng.',
       };
     }
-  } else if (!hasTier1Eval && houseOuSide !== 'EVEN' && totalStakeUsd >= 100000) {
-    const label = houseOuSide === 'OVER' ? `Tài ${ouLine}` : `Xỉu ${ouLine}`;
+  } else if (!hasTier1Eval && houseOuSide !== 'EVEN') {
+    const label = houseOuSide === 'OVER' ? overPickLabel : underPickLabel;
     const opposing = (houseOuSide === 'OVER' && playerPushesUnder) || (houseOuSide === 'UNDER' && playerPushesOver);
     if (!opposing) {
       ouRec = {
