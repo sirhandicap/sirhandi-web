@@ -230,6 +230,7 @@ export interface BookMapSnapshot {
   pl?: { H: number; X: number; A: number } | null;
   ou?: { O: number; U: number } | null;
   dc_grid?: SoccerDcGrid | null;
+  soccer_v2?: Record<string, unknown> | null;
   summary: BookMapSummary;
 }
 
@@ -252,6 +253,7 @@ export interface BookMapMatrix2D {
   pl?: { H: number; X: number; A: number } | null;
   ou?: { O: number; U: number } | null;
   dc_grid?: SoccerDcGrid | null;
+  soccer_v2?: Record<string, unknown> | null;
   // Snapshot layers (frozen at kickoff + live in-game cumulative)
   pregame_snapshot?: BookMapSnapshot | null;
   ingame_current?: BookMapSnapshot | null;
