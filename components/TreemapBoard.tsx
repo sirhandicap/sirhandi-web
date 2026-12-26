@@ -6,6 +6,7 @@ import { computeTreemap } from '@/lib/treemap';
 import { formatSignedUsd, formatUsd } from '@/lib/format';
 import { expandBettingText, formatTeamFull, formatTeamShort } from '@/lib/teams';
 import { tr, translateDynamicText, type Lang } from '@/lib/i18n';
+import { buildSoccerLeagueOptions, normalizeSoccerLeague } from '@/lib/soccerLeagues';
 
 export interface BookMapItem {
   match: MatchRow;
@@ -68,13 +69,32 @@ export function TreemapBoard({
   lang,
 }: Props) {
   const [scope, setScope] = useState<SportScope>('ALL');
+  const [soccerLeague, setSoccerLeague] = useState<string>('ALL');
   const [mode, setMode] = useState<MapMode>('EXPOSURE');
 
   const timeFiltered = items;
 
+  const soccerLeagueOptions = useMemo(
+    () =>
+      buildSoccerLeagueOptions(
+        timeFiltered.filter((it) => it.bookMap.sport === 'SOCCER').map((it) => it.match.league)
+      ),
+    [timeFiltered]
+  );
+
   const scoped = useMemo(() => {
-    return timeFiltered.filter((it) => scope === 'ALL' || it.bookMap.sport === scope);
-  }, [timeFiltered, scope]);
+    return timeFiltered.filter((it) => {
+      if (scope !== 'ALL' && it.bookMap.sport !== scope) return false;
+      if (
+        it.bookMap.sport === 'SOCCER' &&
+        soccerLeague !== 'ALL' &&
+        normalizeSoccerLeague(it.match.league) !== soccerLeague
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [timeFiltered, scope, soccerLeague]);
 
   const groups = useMemo(() => {
     const order: Sport[] = ['NBA', 'NFL', 'SOCCER'];
@@ -157,7 +177,10 @@ export function TreemapBoard({
           <button
             key={k}
             type="button"
-            onClick={() => setScope(k)}
+            onClick={() => {
+              setScope(k);
+              if (k !== 'SOCCER' && k !== 'ALL') setSoccerLeague('ALL');
+            }}
             className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
               scope === k
                 ? 'border-gold/60 bg-gold/15 text-goldSoft'
@@ -168,6 +191,42 @@ export function TreemapBoard({
           </button>
         ))}
       </div>
+
+      {(scope === 'SOCCER' || scope === 'ALL') && soccerLeagueOptions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+            ⚽ Giải đấu:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSoccerLeague('ALL')}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+              soccerLeague === 'ALL'
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-700 bg-obsidian/70 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            Tất cả giải
+          </button>
+          {soccerLeagueOptions.map((lg) => (
+            <button
+              key={lg.key}
+              type="button"
+              onClick={() => {
+                setScope('SOCCER');
+                setSoccerLeague(lg.key);
+              }}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                soccerLeague === lg.key
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700 bg-obsidian/70 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              {lg.label} ({lg.count})
+            </button>
+          ))}
+        </div>
+      )}
 
       {groups.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-700 bg-obsidian/60 px-6 py-10 text-center text-sm text-slate-400">
