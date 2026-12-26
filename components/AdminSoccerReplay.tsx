@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { normalizeSoccerLeague } from '@/lib/soccerLeagues';
 import {
   blendSoccerVenues,
   DEFAULT_SOCCER_BLEND_WEIGHTS,
@@ -738,6 +739,9 @@ export function AdminSoccerReplay() {
   const [weights, setWeights] = useState<SoccerBlendWeights>(DEFAULT_SOCCER_BLEND_WEIGHTS);
   const [ahHome, setAhHome] = useState<number>(-0.5);
   const [ouLine, setOuLine] = useState<number>(2.5);
+  const [publishingOne, setPublishingOne] = useState(false);
+  const [publishingBatch, setPublishingBatch] = useState<{ done: number; total: number; ok: number; skipped: number } | null>(null);
+  const [publishMsg, setPublishMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadCandidates = useCallback(async (mode: FetchMode, d: number) => {
     setLoadingList(true);
@@ -855,14 +859,176 @@ export function AdminSoccerReplay() {
 
   const leagues = useMemo(() => {
     const set = new Set<string>();
-    candidates.forEach((c) => { if (c.league) set.add(c.league); });
+    candidates.forEach((c) => {
+      if (c.league) set.add(normalizeSoccerLeague(c.league));
+    });
     return ['ALL', ...Array.from(set).sort()];
   }, [candidates]);
 
   const filteredCandidates = useMemo(
-    () => (leagueFilter === 'ALL' ? candidates : candidates.filter((c) => c.league === leagueFilter)),
+    () =>
+      leagueFilter === 'ALL'
+        ? candidates
+        : candidates.filter((c) => normalizeSoccerLeague(c.league) === leagueFilter),
     [candidates, leagueFilter]
   );
+
+  const buildVenuesFromCandidate = (cand?: CandidateMatch) => {
+    const out: Array<{ name: string; stake_usd: number }> = [];
+    if (cand && cand.polyVolumeUsd > 0) {
+      out.push({ name: 'Polymarket', stake_usd: Math.round(cand.polyVolumeUsd) });
+    }
+    if (cand && cand.kalshiVolumeUsd > 0) {
+      out.push({ name: 'Kalshi', stake_usd: Math.round(cand.kalshiVolumeUsd) });
+    }
+    if (cand && (cand.betfairVolEur || 0) > 0) {
+      out.push({ name: 'Betfair_EUR', stake_usd: Math.round((cand.betfairVolEur || 0) * 1.08) });
+    }
+    return out;
+  };
+
+  const publishCurrentToVip = async () => {
+    if (!replay || !blendedAll || !grid4 || publishingOne) return;
+    setPublishingOne(true);
+    setPublishMsg(null);
+    try {
+      const cand = candidates.find((c) => c.id === replay.match.id);
+      const res = await fetch('/api/admin/soccer-publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          match: replay.match,
+          ahHome,
+          ouLine,
+          fairAhHome: replay.model.fairAhHome,
+          fairOuLine: replay.model.fairOuLine,
+          totalDisplayStakeUsd: blendedAll.totalDisplayStakeUsd,
+          hasSideCoverage: blendedAll.hasSideCoverage,
+          hasTotalCoverage: blendedAll.hasTotalCoverage,
+          venues: buildVenuesFromCandidate(cand),
+          grid4,
+          topBestScores: blendedAll.top3HouseBest,
+          topWorstScores: blendedAll.top3HousePain,
+          flowBars: blendedAll.flowBars,
+          expectedPl: blendedAll.expectedHousePl,
+          vegasNeeds: `${grid4.headerBoxes.houseAhText} · ${grid4.headerBoxes.houseTotText}`,
+          spreadNeeds: grid4.headerBoxes.houseAhText,
+          totalNeeds: grid4.headerBoxes.houseTotText,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string; matched_existing_eval?: boolean; match_key?: string };
+      if (!res.ok || !data.ok) {
+        setPublishMsg({ type: 'err', text: data.error || `Lỗi đăng VIP (${res.status})` });
+      } else {
+        setPublishMsg({
+          type: 'ok',
+          text: `Đã đăng ${replay.match.homeTeam} vs ${replay.match.awayTeam} lên Book Map VIP! ${
+            data.matched_existing_eval ? '(Đã tự ghép điểm chấm /admin/soccer)' : '(Chưa có điểm chấm /admin/soccer)'
+          }`,
+        });
+      }
+    } catch (e: unknown) {
+      setPublishMsg({ type: 'err', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setPublishingOne(false);
+    }
+  };
+
+  const publishFilteredLeagueToVip = async () => {
+    if (publishingBatch || fetchMode !== 'upcoming') return;
+    const nowMs = Date.now();
+    const targets = filteredCandidates.filter((m) => {
+      const koMs = Date.parse(m.kickoffIso);
+      const usdVol = (m.polyVolumeUsd || 0) + (m.kalshiVolumeUsd || 0);
+      return !Number.isNaN(koMs) && koMs > nowMs && usdVol >= 5000;
+    });
+    if (targets.length === 0) {
+      setPublishMsg({
+        type: 'err',
+        text: 'Không có trận sắp đá nào trong bộ lọc đạt sàn thanh khoản USD tối thiểu ($5,000).',
+      });
+      return;
+    }
+    setPublishMsg(null);
+    setPublishingBatch({ done: 0, total: targets.length, ok: 0, skipped: 0 });
+    let okCount = 0;
+    let skipCount = 0;
+
+    for (let i = 0; i < targets.length; i++) {
+      const cand = targets[i];
+      try {
+        const repRes = await fetch('/api/admin/soccer-replay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ match: cand }),
+        });
+        const rep = (await repRes.json()) as ReplayResponse;
+        if (!repRes.ok || !rep.ok) {
+          skipCount++;
+        } else {
+          const bl = blendSoccerVenues(
+            [rep.betfair, rep.polymarket, rep.kalshi],
+            { probGrid10: rep.model.probGrid10, fairAhHome: rep.model.fairAhHome, fairOuLine: rep.model.fairOuLine },
+            rep.match.actualScore,
+            DEFAULT_SOCCER_BLEND_WEIGHTS
+          );
+          const g4 = projectSoccerGrid4x4(
+            bl.plGrid10,
+            rep.model.probGrid10,
+            rep.match.homeTeam,
+            rep.match.awayTeam,
+            rep.model.fairAhHome,
+            rep.model.fairOuLine,
+            rep.match.actualScore,
+            {
+              sideHomePct: bl.flowBars.sideHomePct,
+              totalOverPct: bl.flowBars.totalOverPct,
+              bigMoneyHomePct: bl.flowBars.bigMoneyHomePct,
+              hasSideCoverage: bl.hasSideCoverage,
+              hasTotalCoverage: bl.hasTotalCoverage,
+            },
+            { sidePlGrid10: bl.sidePlGrid10, totalPlGrid10: bl.totalPlGrid10 },
+            rep.betfairSignals ?? null
+          );
+          const pubRes = await fetch('/api/admin/soccer-publish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              match: rep.match,
+              ahHome: rep.model.fairAhHome,
+              ouLine: rep.model.fairOuLine,
+              fairAhHome: rep.model.fairAhHome,
+              fairOuLine: rep.model.fairOuLine,
+              totalDisplayStakeUsd: bl.totalDisplayStakeUsd,
+              hasSideCoverage: bl.hasSideCoverage,
+              hasTotalCoverage: bl.hasTotalCoverage,
+              venues: buildVenuesFromCandidate(cand),
+              grid4: g4,
+              topBestScores: bl.top3HouseBest,
+              topWorstScores: bl.top3HousePain,
+              flowBars: bl.flowBars,
+              expectedPl: bl.expectedHousePl,
+              vegasNeeds: `${g4.headerBoxes.houseAhText} · ${g4.headerBoxes.houseTotText}`,
+              spreadNeeds: g4.headerBoxes.houseAhText,
+              totalNeeds: g4.headerBoxes.houseTotText,
+            }),
+          });
+          const pubData = (await pubRes.json()) as { ok?: boolean };
+          if (pubRes.ok && pubData.ok) okCount++;
+          else skipCount++;
+        }
+      } catch {
+        skipCount++;
+      }
+      setPublishingBatch({ done: i + 1, total: targets.length, ok: okCount, skipped: skipCount });
+    }
+
+    setPublishingBatch(null);
+    setPublishMsg({
+      type: okCount > 0 ? 'ok' : 'err',
+      text: `Hoàn tất đăng hàng loạt: thành công ${okCount}/${targets.length} trận (bỏ qua ${skipCount}). VIP đã có thể xem ngay trên Trang chủ!`,
+    });
+  };
 
   const dayOptions = fetchMode === 'upcoming' ? [1, 3, 5] : [3, 5, 7];
 
@@ -917,6 +1083,19 @@ export function AdminSoccerReplay() {
             <button type="button" onClick={() => void loadCandidates(fetchMode, days)} disabled={loadingList} className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50">
               {loadingList ? 'Đang tải...' : 'Tải lại'}
             </button>
+
+            {fetchMode === 'upcoming' && (
+              <button
+                type="button"
+                onClick={() => void publishFilteredLeagueToVip()}
+                disabled={Boolean(publishingBatch) || loadingList}
+                className="rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3 py-1.5 font-bold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+              >
+                {publishingBatch
+                  ? `Đang đăng ${publishingBatch.done}/${publishingBatch.total}...`
+                  : `⚡ Đăng cả giải (${leagueFilter === 'ALL' ? 'Tất cả' : leagueFilter}) lên VIP`}
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1024,8 +1203,36 @@ export function AdminSoccerReplay() {
               </div>
             )}
 
+            {publishMsg && (
+              <div
+                className={`rounded-xl border p-3 text-xs font-semibold ${
+                  publishMsg.type === 'ok'
+                    ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-200'
+                    : 'border-rose-500/50 bg-rose-950/50 text-rose-200'
+                }`}
+              >
+                {publishMsg.text}
+              </div>
+            )}
+
             {!loadingReplay && replay && blendedAll && displayedBlend && grid4 && (
               <>
+                {replay.match.isUpcoming && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-4 py-2.5">
+                    <span className="text-xs text-emerald-200">
+                      Mốc đang chọn: <strong>{replay.match.homeTeam} {fmtAhLine(ahHome)} · Tổng {ouLine}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void publishCurrentToVip()}
+                      disabled={publishingOne}
+                      className="rounded-lg bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-300 disabled:opacity-50"
+                    >
+                      {publishingOne ? 'Đang đăng lên VIP...' : '🚀 Đăng trận này lên VIP'}
+                    </button>
+                  </div>
+                )}
+
                 {viewTab === 'ADMIN' && (
                   <AdminSourceInspector
                     replay={replay}
