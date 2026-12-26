@@ -9,7 +9,8 @@ export const fetchCache = 'force-no-store';
 
 const VALID_SPORTS = new Set(['SOCCER', 'NBA', 'NFL']);
 
-const REAL_BM_SPORTS = new Set(['NBA', 'NFL']);
+const REAL_BM_SPORTS = new Set(['NBA', 'NFL', 'SOCCER']);
+const SOCCER_BM_MIN_STAKE_USD = 5000;
 
 /** Kiểm tra danh sách venues có ít nhất 1 nguồn tiền khớp lệnh thật (Kalshi/Polymarket), loại Hub_Splits/Sample/Betfair ước tính */
 function hasRealMoneyVenue(venues: unknown): boolean {
@@ -528,8 +529,13 @@ export async function POST(req: NextRequest) {
 
         const incomingStake = Number(item.total_stake_usd) || 0;
         const incomingVenues = Array.isArray(item.venues) ? item.venues : [];
-        // CHỈ NHẬN TIỀN THẬT: chặn Hub_Splits ($400K/$800K giả định), Sample, hoặc dữ liệu rỗng
+        // CHỈ NHẬN TIỀN THẬT: chặn Hub_Splits, Sample, hoặc dữ liệu rỗng
         if (!(incomingStake > 0) || !hasRealMoneyVenue(incomingVenues)) {
+          bookMapsSkipped++;
+          return null;
+        }
+        // Riêng Bóng đá: bắt buộc đạt sàn thanh khoản tiền thật USD tối thiểu (chống giải nhỏ méo tín hiệu)
+        if (sport === 'SOCCER' && incomingStake < SOCCER_BM_MIN_STAKE_USD) {
           bookMapsSkipped++;
           return null;
         }
