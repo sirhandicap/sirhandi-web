@@ -936,11 +936,10 @@ export function AdminSoccerReplay() {
 
   const publishFilteredLeagueToVip = async () => {
     if (publishingBatch || fetchMode !== 'upcoming') return;
-    const nowMs = Date.now();
     const targets = filteredCandidates.filter((m) => {
       const koMs = Date.parse(m.kickoffIso);
       const usdVol = (m.polyVolumeUsd || 0) + (m.kalshiVolumeUsd || 0);
-      return !Number.isNaN(koMs) && koMs > nowMs && usdVol >= 5000;
+      return !Number.isNaN(koMs) && usdVol >= 5000;
     });
     if (targets.length === 0) {
       setPublishMsg({
