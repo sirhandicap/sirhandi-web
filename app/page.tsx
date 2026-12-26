@@ -104,6 +104,34 @@ function stripProbFromDynamic(
   };
 }
 
+function sanitizeSoccerV2ForCustomer(
+  raw: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const g4 = raw.grid4 as Record<string, unknown> | null | undefined;
+  const cleanGrid4 = g4
+    ? {
+        ...g4,
+        cells: Array.isArray(g4.cells)
+          ? (g4.cells as Array<Array<Record<string, unknown>>>).map((row) =>
+              Array.isArray(row) ? row.map((c) => ({ ...c, probPct: 0 })) : []
+            )
+          : [],
+      }
+    : null;
+  const stripScoreProb = (arr: unknown) =>
+    Array.isArray(arr)
+      ? (arr as Array<Record<string, unknown>>).map((s) => ({ ...s, probPct: 0 }))
+      : [];
+
+  return {
+    ...raw,
+    grid4: cleanGrid4,
+    topBestScores: stripScoreProb(raw.topBestScores),
+    topWorstScores: stripScoreProb(raw.topWorstScores),
+  };
+}
+
 function sanitizeSnapshotForCustomer(snap: BookMapSnapshot | null | undefined): BookMapSnapshot | null {
   if (!snap) return null;
   return {
@@ -117,6 +145,7 @@ function sanitizeSnapshotForCustomer(snap: BookMapSnapshot | null | undefined): 
     pl: snap.pl ?? null,
     ou: snap.ou ?? null,
     dc_grid: null,
+    soccer_v2: sanitizeSoccerV2ForCustomer(snap.soccer_v2),
     summary: sanitizeSummaryForCustomer(snap.summary),
   };
 }
@@ -146,6 +175,7 @@ function sanitizeMatrixForCustomer(m2d: BookMapMatrix2D | null | undefined): Boo
     pl: m2d.pl ?? null,
     ou: m2d.ou ?? null,
     dc_grid: null,
+    soccer_v2: sanitizeSoccerV2ForCustomer(m2d.soccer_v2),
     pregame_snapshot: sanitizeSnapshotForCustomer(m2d.pregame_snapshot),
     ingame_current: null,
   };
@@ -422,12 +452,24 @@ function sanitizeVipForCustomer(
   awayTeam: string
 ): VipData {
   if (sport === 'SOCCER') {
-    // Chỉ trả đúng kết luận sạch (Over 2.5 FT & Cá mập chọn ẩn tên sàn), xóa sạch thông số công thức/1X2/%
+    // Chỉ trả đúng kết luận sạch (Over 2.5 FT, nhận định gọn Tầng 1 & Cá mập ẩn tên sàn), xóa sạch xG/xGA/công thức
     const sig = computeSoccerCustomerSignals(rawTeaser, rawVip, homeTeam, awayTeam);
+    const ev = rawVip?.soccer_eval;
+    const cleanEval = ev
+      ? {
+          o25_verdict: ev.o25_verdict,
+          o25_label: ev.o25_label,
+          fair_ah: ev.fair_ah,
+          ah_line: ev.ah_line,
+          ah_verdict: ev.ah_verdict,
+          deep_trap: ev.deep_trap,
+        }
+      : null;
     return {
       o25_suggestion: sig.o25_suggestion,
       soccer_sharks: sig.soccer_sharks,
       soccer_shark_conflict: sig.soccer_shark_conflict,
+      soccer_eval: cleanEval,
     } as unknown as VipData;
   }
 
