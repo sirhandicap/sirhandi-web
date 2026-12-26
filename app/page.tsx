@@ -658,9 +658,9 @@ export default async function HomePage() {
   const bookMaps: BookMapRow[] = bmData
     .filter((row) => {
       if (!activeKeySet.has(row.match_key)) return false;
-      // PA 3A: ẩn hoàn toàn Bóng đá khỏi mục Kịch bản nhà cái
+      // Cho phép NBA, NFL và Bóng đá (chỉ khi đạt sàn tiền thật USD ở pregame_snapshot)
       const sp = String(row.sport || '').toUpperCase();
-      if (sp !== 'NBA' && sp !== 'NFL') return false;
+      if (sp !== 'NBA' && sp !== 'NFL' && sp !== 'SOCCER') return false;
       // Chỉ giữ trận có tiền khớp lệnh thật ở bản Trước trận (loại Hub_Splits giả định)
       const m2d = (row.matrix_2d || {}) as BookMapMatrix2D;
       const preVenues = m2d.pregame_snapshot?.venues;
