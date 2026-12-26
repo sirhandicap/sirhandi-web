@@ -223,7 +223,9 @@ export function AdminSoccerAudit() {
       }
       if (tab === 'GRADED' && !f.result) return false;
       if (tab === 'ANOMALY' && !f.has_anomaly) return false;
-      if (leagueFilter !== 'ALL' && normalizeSoccerLeague(f.league) !== leagueFilter) return false;
+      if (leagueFilter !== 'ALL' && normalizeSoccerLeague(f.league) !== leagueFilter) {
+        return false;
+      }
       if (q) {
         const hay = `${f.home_team} ${f.away_team} ${f.league || ''} ${f.fixture_id}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -292,7 +294,8 @@ export function AdminSoccerAudit() {
             <div className="rounded-xl bg-slate-900 border border-slate-800 p-3">
               <div className="text-[11px] text-slate-400">Tiến độ Pha 1 (Đã chấm)</div>
               <div className="text-xl font-extrabold text-white mt-0.5">
-                {kpis.graded_total} <span className="text-xs font-normal text-slate-400">/ {kpis.target_games} trận</span>
+                {kpis.graded_total}{' '}
+                <span className="text-xs font-normal text-slate-400">/ {kpis.target_games} trận</span>
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
                 Đang theo dõi: {kpis.tracked_total} · Cờ lỗi: {kpis.anomaly_count}
@@ -378,6 +381,7 @@ export function AdminSoccerAudit() {
                 </option>
               ))}
             </select>
+
             <input
               type="text"
               value={query}
@@ -386,6 +390,7 @@ export function AdminSoccerAudit() {
               className="w-full sm:w-52 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
             />
           </div>
+        </div>
 
         {/* Fixtures List (Compact Cards — Mobile-Friendly) */}
         {loading ? (
