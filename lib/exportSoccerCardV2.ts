@@ -44,6 +44,12 @@ export interface OuSubLineItem {
   note: string;
 }
 
+export interface OuGoalBucketItem {
+  title: string;
+  sub: string;
+  val: number;
+}
+
 const DOMAIN_TEXT = 'sirhandi-web.vercel.app';
 const FONT_STACK =
   '"Inter", "Noto Sans", "Microsoft YaHei", system-ui, -apple-system, sans-serif';
@@ -58,23 +64,39 @@ export function cleanVipReasonForDisplay(rec: VipAxisRecommendation): string {
 }
 
 /**
- * Suy luận trạng thái 2 mốc phụ 1.5 và 3.5 nhất quán với mốc chính 2.5,
- * vị thế Chị cái trục O/U và đánh giá chuyên môn Tầng 1.
+ * Chia 4 cột số bàn khớp đúng ngưỡng của mốc chính ouLine (tránh sai màu ô 3 bàn ở mốc 3.0 / 3.25).
+ */
+export function buildOuGoalBuckets(
+  ouLine: number,
+  underHousePl: number,
+  overHousePl: number
+): OuGoalBucketItem[] {
+  if (ouLine >= 3.0) {
+    return [
+      { title: '≤ 2 bàn', sub: '0–0, 1–0, 1–1, 2–0', val: underHousePl },
+      { title: 'Đúng 3 bàn', sub: '2–1, 3–0, 1–2', val: underHousePl },
+      { title: 'Đúng 4 bàn', sub: '2–2, 3–1, 4–0', val: overHousePl },
+      { title: '5+ bàn', sub: '3–2, 4–1, 3–3...', val: overHousePl },
+    ];
+  }
+  return [
+    { title: '0–1 bàn', sub: '0–0, 1–0, 0–1', val: underHousePl },
+    { title: 'Đúng 2 bàn', sub: '2–0, 1–1, 0–2', val: underHousePl },
+    { title: 'Đúng 3 bàn', sub: '2–1, 3–0, 1–2', val: overHousePl },
+    { title: '4+ bàn', sub: '2–2, 3–1, 3–2...', val: overHousePl },
+  ];
+}
+
+/**
+ * Đồng bộ tuyệt đối 2 mốc phụ 1.5 và 3.5 với kết luận hộp Định hướng ở trên.
+ * Nếu hộp trên là "Chưa rõ hướng" (SKIP / xung đột) -> cả 2 mốc phụ đều về "Cân bằng".
  */
 export function buildOuSubLines(params: {
   ouRec: VipAxisRecommendation;
-  ouIsMeaningful: boolean;
-  houseFavTotalSide: 'UNDER' | 'OVER' | 'EVEN';
-  o25Verdict?: 'PASS' | 'PASS LỎNG' | 'SKIP' | null;
 }): OuSubLineItem[] {
-  const { ouRec, ouIsMeaningful, houseFavTotalSide, o25Verdict } = params;
-  const leansOver =
-    (ouRec.level !== 'SKIP' && ouRec.pickLabel.includes('Tài')) ||
-    o25Verdict === 'PASS' ||
-    (ouIsMeaningful && houseFavTotalSide === 'OVER');
-  const leansUnder =
-    (ouRec.level !== 'SKIP' && ouRec.pickLabel.includes('Xỉu')) ||
-    (o25Verdict === 'SKIP' && ouIsMeaningful && houseFavTotalSide === 'UNDER');
+  const { ouRec } = params;
+  const leansOver = ouRec.level !== 'SKIP' && ouRec.pickLabel.includes('Tài');
+  const leansUnder = ouRec.level !== 'SKIP' && ouRec.pickLabel.includes('Xỉu');
 
   if (leansOver) {
     return [
@@ -102,7 +124,7 @@ export function buildOuSubLines(params: {
         title: 'Mốc phụ Tài/Xỉu 1.5',
         statusLabel: 'Xỉu 1.5 (Biên chặt)',
         tone: 'amber',
-        note: 'Thế trận ít bàn, nhưng mốc 1.5 chỉ nên tham khảo nhẹ.',
+        note: 'Thế trận ít bàn, mốc 1.5 chỉ nên tham khảo nhẹ.',
       },
       {
         line: '3.5',
@@ -120,14 +142,14 @@ export function buildOuSubLines(params: {
       title: 'Mốc phụ Tài/Xỉu 1.5',
       statusLabel: 'Cân bằng',
       tone: 'slate',
-      note: 'Chưa có chênh lệch rõ để mở hướng mốc 1.5.',
+      note: 'Chưa đủ đồng thuận để mở hướng mốc phụ 1.5.',
     },
     {
       line: '3.5',
       title: 'Mốc phụ Tài/Xỉu 3.5',
       statusLabel: 'Cân bằng',
       tone: 'slate',
-      note: 'Chưa có chênh lệch rõ để mở hướng mốc 3.5.',
+      note: 'Chưa đủ đồng thuận để mở hướng mốc phụ 3.5.',
     },
   ];
 }
@@ -273,12 +295,8 @@ export async function downloadSoccerBookMapV2Card(
     soccerEval: sEval,
   });
 
-  const subLines = buildOuSubLines({
-    ouRec: synthesis.ou,
-    ouIsMeaningful: synthesis.ouIsMeaningful,
-    houseFavTotalSide: tb.houseFavTotalSide,
-    o25Verdict: sEval?.o25_verdict ?? null,
-  });
+  const subLines = buildOuSubLines({ ouRec: synthesis.ou });
+  const buckets = buildOuGoalBuckets(ouLine, tb.underHousePl || 0, tb.overHousePl || 0);
 
   const isLean = synthesis.ou.level !== 'SKIP';
   const leanHeadline = isLean
@@ -286,12 +304,11 @@ export async function downloadSoccerBookMapV2Card(
     : 'Chưa rõ hướng (Tổng bàn thắng)';
   const leanReason = cleanVipReasonForDisplay(synthesis.ou);
 
-  // Tỷ số gợi ý ưu tiên lọc theo hướng O/U (nếu có)
   const rawScores = [...(payload.topBestScores || []), ...(payload.topWorstScores || [])];
   const filteredScores = rawScores
     .filter((s) => {
       const g = s.homeGoals + s.awayGoals;
-      if (synthesis.ou.level !== 'SKIP') {
+      if (isLean) {
         if (synthesis.ou.pickLabel.includes('Xỉu')) return g <= 2;
         if (synthesis.ou.pickLabel.includes('Tài')) return g >= 3;
       }
@@ -300,7 +317,6 @@ export async function downloadSoccerBookMapV2Card(
     .slice(0, 3);
   const displayScores = (filteredScores.length > 0 ? filteredScores : (payload.topBestScores || [])).slice(0, 3);
 
-  // ==================== COMPACT NEAR-SQUARE CANVAS (1080 × 940) ====================
   const W = 1080;
   const H = 940;
   const PAD = 32;
@@ -329,7 +345,7 @@ export async function downloadSoccerBookMapV2Card(
 
   const logoImg = await loadImage('/logo.png');
 
-  // ==================== 1. HEADER ====================
+  // 1. HEADER
   let y = PAD;
   if (logoImg) ctx.drawImage(logoImg, PAD, y + 2, 50, 50);
   const bx = logoImg ? PAD + 62 : PAD;
@@ -351,7 +367,6 @@ export async function downloadSoccerBookMapV2Card(
     y + 76
   );
 
-  // Top-right gold pill
   const pillW = 226;
   drawRoundedRect(ctx, W - PAD - pillW, y + 2, pillW, 56, 12);
   ctx.fillStyle = 'rgba(245, 196, 81, 0.11)';
@@ -363,15 +378,15 @@ export async function downloadSoccerBookMapV2Card(
   ctx.textAlign = 'right';
   setFont(ctx, 10, '700');
   ctx.fillStyle = '#FCD34D';
-  ctx.fillText('BÓNG ĐÁ O/U · TRƯỚC TRẬN', W - PAD - 14, y + 22);
+  ctx.fillText('BÓNG ĐÁ · TRƯỚC TRẬN', W - PAD - 14, y + 22);
   setFont(ctx, 19, '800');
   ctx.fillStyle = '#FEF3C7';
-  ctx.fillText(`Thanh khoản: ${fmtUsd(payload.totalDisplayStakeUsd)}`, W - PAD - 14, y + 46);
+  ctx.fillText(`Tổng trận: ${fmtUsd(payload.totalDisplayStakeUsd)}`, W - PAD - 14, y + 46);
   ctx.textAlign = 'left';
 
   y += 92;
 
-  // ==================== 2. HỘP ĐỊNH HƯỚNG NỔI BẬT ====================
+  // 2. HỘP ĐỊNH HƯỚNG NỔI BẬT
   const leanH = 104;
   drawRoundedRect(ctx, PAD, y, CW, leanH, 14);
   ctx.fillStyle = isLean ? 'rgba(16, 185, 129, 0.14)' : '#0F172A';
@@ -410,10 +425,10 @@ export async function downloadSoccerBookMapV2Card(
 
   y += leanH + 18;
 
-  // ==================== 3. MỤC 1: KỊCH BẢN TỔNG BÀN & MỐC PHỤ 1.5 / 3.5 ====================
+  // 3. MỤC 1: KỊCH BẢN TỔNG BÀN & MỐC PHỤ
   setFont(ctx, 14, '800');
   ctx.fillStyle = '#F8FAFC';
-  ctx.fillText('1. KỊCH BẢN LỜI / LỖ CHỊ CÁI THEO TỔNG BÀN & MỐC PHỤ (1.5 · 2.5 · 3.5)', PAD, y + 12);
+  ctx.fillText(`1. KỊCH BẢN LỜI / LỖ CHỊ CÁI THEO TỔNG BÀN (MỐC ${ouLine} & MỐC PHỤ 1.5 · 3.5)`, PAD, y + 12);
   y += 24;
 
   const sec1H = 296;
@@ -430,9 +445,8 @@ export async function downloadSoccerBookMapV2Card(
   const halfGap = 14;
   const halfW = (innerW - halfGap) / 2;
 
-  // 2 Thanh tổng chính: Xỉu 2.5 vs Tài 2.5
-  const drawBanner = (bx: number, by: number, bw: number, sub: string, val: number, muted: boolean) => {
-    drawRoundedRect(ctx, bx, by, bw, 58, 10);
+  const drawBanner = (bx0: number, by0: number, bw0: number, sub: string, val: number, muted: boolean) => {
+    drawRoundedRect(ctx, bx0, by0, bw0, 58, 10);
     if (muted) {
       ctx.fillStyle = '#111827';
       ctx.strokeStyle = '#334155';
@@ -453,14 +467,14 @@ export async function downloadSoccerBookMapV2Card(
     ctx.textAlign = 'center';
     setFont(ctx, 12, '600');
     ctx.fillStyle = muted ? '#94A3B8' : val >= 0 ? '#A7F3D0' : '#FECDD3';
-    ctx.fillText(sub, bx + bw / 2, by + 22);
+    ctx.fillText(sub, bx0 + bw0 / 2, by0 + 22);
 
     setFont(ctx, 17, '800');
     ctx.fillStyle = muted ? '#CBD5E1' : val >= 0 ? '#6EE7B7' : '#FDA4AF';
     const mainTxt = muted
       ? `Cân bằng (${fmtUsd(val, true)})`
       : `${val >= 0 ? 'Nhà cái lời ' : 'Nhà cái lỗ '}${fmtUsd(val, true)}`;
-    ctx.fillText(mainTxt, bx + bw / 2, by + 46);
+    ctx.fillText(mainTxt, bx0 + bw0 / 2, by0 + 46);
     ctx.textAlign = 'left';
   };
 
@@ -468,18 +482,9 @@ export async function downloadSoccerBookMapV2Card(
   drawBanner(innerX, bY, halfW, tb.underLabel, tb.underHousePl, !synthesis.ouIsMeaningful);
   drawBanner(innerX + halfW + halfGap, bY, halfW, tb.overLabel, tb.overHousePl, !synthesis.ouIsMeaningful);
 
-  // 4 Ô cột tổng bàn (0-1, 2, 3, 4+) thuần trục O/U
   const gY = bY + 72;
   const colGap = 12;
   const colW = (innerW - 3 * colGap) / 4;
-  const underPl = tb.underHousePl || 0;
-  const overPl = tb.overHousePl || 0;
-  const buckets = [
-    { title: '0–1 bàn', sub: '0–0, 1–0, 0–1', val: underPl, isUnder: true },
-    { title: 'Đúng 2 bàn', sub: '2–0, 1–1, 0–2', val: underPl, isUnder: true },
-    { title: 'Đúng 3 bàn', sub: '2–1, 3–0, 1–2', val: overPl, isUnder: false },
-    { title: '4+ bàn', sub: '2–2, 3–1, 3–2...', val: overPl, isUnder: false },
-  ];
 
   buckets.forEach((bk, idx) => {
     const cx = innerX + idx * (colW + colGap);
@@ -507,7 +512,6 @@ export async function downloadSoccerBookMapV2Card(
     ctx.textAlign = 'left';
   });
 
-  // 2 Ô Mốc phụ 1.5 và 3.5
   const sY = gY + 110;
   subLines.forEach((sl, idx) => {
     const sx = innerX + idx * (halfW + halfGap);
@@ -547,7 +551,7 @@ export async function downloadSoccerBookMapV2Card(
 
   y += sec1H + 18;
 
-  // ==================== 4. MỤC 2: DÒNG TIỀN O/U & TỶ SỐ PHÙ HỢP (2 CỘT NGANG) ====================
+  // 4. MỤC 2: DÒNG TIỀN O/U & TỶ SỐ PHÙ HỢP
   setFont(ctx, 14, '800');
   ctx.fillStyle = '#F8FAFC';
   ctx.fillText('2. DÒNG TIỀN TRỤC TỔNG BÀN & TỶ SỐ PHÙ HỢP KỊCH BẢN', PAD, y + 12);
@@ -563,8 +567,6 @@ export async function downloadSoccerBookMapV2Card(
 
   const colLeftX = innerX;
   const colRightX = innerX + halfW + halfGap;
-
-  // Cột trái: Thanh lực O/U + Thông số chuyên môn gọn
   const ovPct = hasTotal && fb ? Math.max(0, Math.min(100, Math.round(fb.totalOverPct))) : 50;
   const unPct = 100 - ovPct;
 
@@ -589,7 +591,6 @@ export async function downloadSoccerBookMapV2Card(
     ctx.fill();
   }
 
-  // Thông tin đối chiếu gọn
   const evalLabel = sEval
     ? sEval.o25_verdict === 'PASS'
       ? 'Đạt chuẩn Tài 2.5'
@@ -602,7 +603,7 @@ export async function downloadSoccerBookMapV2Card(
     ['Đánh giá chuyên môn:', evalLabel, sEval?.o25_verdict === 'PASS' ? '#6EE7B7' : '#FDE68A'],
     [
       'Vị thế Chị cái (O/U):',
-      synthesis.ouIsMeaningful ? tb.houseFavTotalText : 'Cân bằng',
+      synthesis.ouIsMeaningful ? tb.houseFavTotalText : 'Cân bằng (Mỏng)',
       synthesis.ouIsMeaningful ? '#6EE7B7' : '#CBD5E1',
     ],
     [
@@ -624,14 +625,12 @@ export async function downloadSoccerBookMapV2Card(
     ctx.textAlign = 'left';
   });
 
-  // Divider dọc
   ctx.strokeStyle = '#1E293B';
   ctx.beginPath();
   ctx.moveTo(innerX + halfW + halfGap / 2, y + 20);
   ctx.lineTo(innerX + halfW + halfGap / 2, y + sec2H - 20);
   ctx.stroke();
 
-  // Cột phải: 3 Tỷ số phù hợp kịch bản Tổng bàn
   setFont(ctx, 11, '800');
   ctx.fillStyle = '#6EE7B7';
   ctx.fillText('3 TỶ SỐ PHÙ HỢP KỊCH BẢN TỔNG BÀN', colRightX, y + 30);
@@ -650,20 +649,20 @@ export async function downloadSoccerBookMapV2Card(
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      drawRoundedRect(ctx, colRightX + 10, sy + 8, 46, 24, 6);
+      drawRoundedRect(ctx, colRightX + 10, sy + 8, 48, 24, 6);
       ctx.fillStyle = '#1E293B';
       ctx.fill();
       ctx.textAlign = 'center';
       setFont(ctx, 13, '800');
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(sc.label, colRightX + 33, sy + 25);
+      ctx.fillText(sc.label, colRightX + 34, sy + 25);
       ctx.textAlign = 'left';
 
       const desc = `${payload.homeTeam} ${sc.homeGoals} – ${sc.awayGoals} ${payload.awayTeam}`;
-      const fDesc = fitText(ctx, desc, halfW - 140, 14, 12, '600');
+      const fDesc = fitText(ctx, desc, halfW - 144, 14, 12, '600');
       setFont(ctx, fDesc.size, '600');
       ctx.fillStyle = '#E2E8F0';
-      ctx.fillText(fDesc.text, colRightX + 66, sy + 25);
+      ctx.fillText(fDesc.text, colRightX + 68, sy + 25);
 
       ctx.textAlign = 'right';
       setFont(ctx, 12, '700');
@@ -675,7 +674,7 @@ export async function downloadSoccerBookMapV2Card(
 
   y += sec2H + 16;
 
-  // ==================== 5. FOOTER ====================
+  // 5. FOOTER
   setFont(ctx, 12, '500');
   ctx.fillStyle = '#64748B';
   ctx.fillText(
