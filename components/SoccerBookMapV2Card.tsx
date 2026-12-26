@@ -6,6 +6,7 @@ import type { MatchRow } from '@/lib/supabase';
 import { normalizeSoccerLeague } from '@/lib/soccerLeagues';
 import { computeSoccerVipSynthesis } from '@/lib/soccerVipConclusion';
 import {
+  buildOuGoalBuckets,
   buildOuSubLines,
   cleanVipReasonForDisplay,
   downloadSoccerBookMapV2Card,
@@ -76,12 +77,8 @@ export function SoccerBookMapV2Card({
     soccerEval: sEval,
   });
 
-  const subLines = buildOuSubLines({
-    ouRec: synthesis.ou,
-    ouIsMeaningful: synthesis.ouIsMeaningful,
-    houseFavTotalSide: tb.houseFavTotalSide,
-    o25Verdict: sEval?.o25_verdict ?? null,
-  });
+  const subLines = buildOuSubLines({ ouRec: synthesis.ou });
+  const buckets = buildOuGoalBuckets(ouLine, tb.underHousePl || 0, tb.overHousePl || 0);
 
   const isLean = synthesis.ou.level !== 'SKIP';
   const leanReason = cleanVipReasonForDisplay(synthesis.ou);
@@ -100,13 +97,6 @@ export function SoccerBookMapV2Card({
     })
     .slice(0, 3);
   const displayScores = (filteredScores.length > 0 ? filteredScores : (payload.topBestScores || [])).slice(0, 3);
-
-  const buckets = [
-    { title: '0–1 bàn', sub: '0–0, 1–0, 0–1', val: tb.underHousePl || 0 },
-    { title: 'Đúng 2 bàn', sub: '2–0, 1–1, 0–2', val: tb.underHousePl || 0 },
-    { title: 'Đúng 3 bàn', sub: '2–1, 3–0, 1–2', val: tb.overHousePl || 0 },
-    { title: '4+ bàn', sub: '2–2, 3–1, 3–2...', val: tb.overHousePl || 0 },
-  ];
 
   const evalLabel = sEval
     ? sEval.o25_verdict === 'PASS'
@@ -161,7 +151,7 @@ export function SoccerBookMapV2Card({
           )}
           <div className="rounded-xl border border-amber-400/45 bg-amber-500/10 px-3.5 py-1.5 text-right">
             <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-              BÓNG ĐÁ O/U · TRƯỚC TRẬN
+              BÓNG ĐÁ · TRƯỚC TRẬN
             </div>
             <div className="font-mono text-base font-black text-amber-200">
               {fmtUsd(payload.totalDisplayStakeUsd)}
@@ -199,11 +189,11 @@ export function SoccerBookMapV2Card({
         <p className="text-xs leading-relaxed text-slate-300">{leanReason}</p>
       </div>
 
-      {/* 1. Kịch bản Tổng bàn & Mốc phụ 1.5 / 2.5 / 3.5 */}
+      {/* 1. Kịch bản Tổng bàn & Mốc phụ */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-100">
-            1. Kịch bản lời / lỗ Chị cái theo Tổng bàn &amp; Mốc phụ (1.5 · 2.5 · 3.5)
+            1. Kịch bản lời / lỗ Chị cái theo Tổng bàn (Mốc {ouLine} &amp; Mốc phụ 1.5 · 3.5)
           </h3>
           <div className="flex items-center gap-3 text-[11px] text-slate-300">
             <span className="inline-flex items-center gap-1">
@@ -216,7 +206,7 @@ export function SoccerBookMapV2Card({
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-950/65 p-3.5 space-y-3">
-          {/* Mốc chính 2.5 */}
+          {/* Mốc chính */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div
               className={`rounded-lg border px-3 py-2.5 text-center ${bannerStyle(
@@ -252,7 +242,7 @@ export function SoccerBookMapV2Card({
             </div>
           </div>
 
-          {/* 4 cột số bàn */}
+          {/* 4 cột số bàn khớp mốc chính */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {buckets.map((bk) => {
               const muted = !synthesis.ouIsMeaningful;
@@ -278,7 +268,7 @@ export function SoccerBookMapV2Card({
             })}
           </div>
 
-          {/* 2 Mốc phụ 1.5 và 3.5 */}
+          {/* 2 Mốc phụ 1.5 và 3.5 đồng bộ hộp trên */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
             {subLines.map((sl) => (
               <div
@@ -314,7 +304,7 @@ export function SoccerBookMapV2Card({
         </div>
       </div>
 
-      {/* 2. Dòng tiền O/U & 3 Tỷ số phù hợp (2 cột ngang cực gọn) */}
+      {/* 2. Dòng tiền O/U & 3 Tỷ số phù hợp */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
         <div className="space-y-3">
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -341,7 +331,7 @@ export function SoccerBookMapV2Card({
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Vị thế Chị cái (O/U):</span>
               <strong className="text-slate-100">
-                {synthesis.ouIsMeaningful ? tb.houseFavTotalText : 'Cân bằng'}
+                {synthesis.ouIsMeaningful ? tb.houseFavTotalText : 'Cân bằng (Mỏng)'}
               </strong>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -365,14 +355,14 @@ export function SoccerBookMapV2Card({
                   className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-extrabold text-white">
+                    <span className="shrink-0 whitespace-nowrap rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-extrabold text-white">
                       {sc.label}
                     </span>
                     <span className="truncate text-slate-200 font-medium">
                       {payload.homeTeam} {sc.homeGoals} – {sc.awayGoals} {payload.awayTeam}
                     </span>
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] font-bold text-slate-400">
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[11px] font-bold text-slate-400">
                     {sc.homeGoals + sc.awayGoals} bàn
                   </span>
                 </div>
