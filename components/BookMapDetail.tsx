@@ -34,6 +34,7 @@ import {
 } from '@/lib/i18n';
 import { MatrixHeatmap } from './MatrixHeatmap';
 import { NbaModelCard } from './NbaModelCard';
+import { SoccerBookMapV2Card, type SoccerBookMapV2Payload } from './SoccerBookMapV2Card';
 import { downloadMatchBookMapCard } from '@/lib/exportCard';
 
 interface Props {
@@ -56,6 +57,7 @@ function snapshotToMatrix(snap: BookMapSnapshot): BookMapMatrix2D {
     pl: snap.pl ?? null,
     ou: snap.ou ?? null,
     dc_grid: snap.dc_grid ?? null,
+    soccer_v2: snap.soccer_v2 ?? null,
   };
 }
 
@@ -387,6 +389,20 @@ export function BookMapDetail({
         </div>
         <p className="mx-auto mt-3 max-w-md text-xs text-slate-400">{tgHint}</p>
       </div>
+    );
+  }
+
+  const soccerV2 = isSoccer
+    ? ((activeSnap?.soccer_v2 || activeMatrix?.soccer_v2 || bookMap.matrix_2d?.soccer_v2 || null) as SoccerBookMapV2Payload | null)
+    : null;
+
+  if (isSoccer && soccerV2 && soccerV2.grid4) {
+    return (
+      <SoccerBookMapV2Card
+        match={match}
+        payload={soccerV2}
+        isAdmin={isAdmin}
+      />
     );
   }
 
