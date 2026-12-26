@@ -91,13 +91,7 @@ export async function POST(req: NextRequest) {
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const forceAllowAfterKo = Boolean(body.allow_frozen_replay);
-  if (nowMs >= koMs && !forceAllowAfterKo) {
-    return NextResponse.json(
-      { ok: false, error: 'Trận đã tới/quá giờ bóng lăn — hệ thống khóa cứng Pregame, không ghi đè.' },
-      { status: 409 }
-    );
-  }
+  const hasStarted = nowMs >= koMs;
 
   const totalStakeUsd = Math.round(Number(body.totalDisplayStakeUsd) || 0);
   if (totalStakeUsd < 5000) {
@@ -246,7 +240,8 @@ export async function POST(req: NextRequest) {
     total_needs: String(body.totalNeeds || ''),
     expected_pl: expectedPl,
     is_live: false,
-    snapshot_status: 'PREGAME_ONLY',
+    snapshot_status: hasStarted ? 'PREGAME_FROZEN' : 'PREGAME_ONLY',
+    pregame_frozen_at: hasStarted ? kickoffIso : null,
     money_changed_at: nowIso,
   };
 
